@@ -56,6 +56,10 @@ public class ProducerJpaEntity extends BaseEntity {
     @Column(name = "note", length = 500)
     private String note;
 
+    /** V20270421000200: where it prints; null for producers registered before it was asked. */
+    @Column(name = "address", length = 500)
+    private String address;
+
     /**
      * Lazy, and fetched for up to 50 producers in one statement: a page of the catalogue reads them all without a query
      * per producer.
@@ -111,5 +115,11 @@ public class ProducerJpaEntity extends BaseEntity {
     public int getStandardLeadDays() { return standardLeadDays; }
     public Producer.Status getStatus() { return status; }
     public String getNote() { return note; }
+    public String getAddress() { return address; }
+
+    /** The producer's address (never blank, {@code ck_producer_address}). */
+    public void applyAddress(String address) {
+        this.address = address;
+    }
     public List<ProducerPrintMethodJpaEmbeddable> getPrintMethods() { return printMethods; }
 }

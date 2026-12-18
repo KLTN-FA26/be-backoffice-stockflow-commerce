@@ -52,7 +52,7 @@ public final class CostSheetRows {
             jdbc.queryForObject("SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtextextended(?, 0))) AS locked",
                     Integer.class, "cost-sheet:" + sku);
             UUID previous = jdbc.query("SELECT id FROM ordering.sku_cost_sheet WHERE sku = ? AND status = 'ACTIVE' "
-                    + "FOR UPDATE", (rs, i) -> rs.getObject(1, UUID.class), sku).stream().findFirst().orElse(null);
+                    + "AND pricing_request_id IS NULL FOR UPDATE", (rs, i) -> rs.getObject(1, UUID.class), sku).stream().findFirst().orElse(null);
             jdbc.update("""
                     INSERT INTO ordering.sku_cost_sheet (id, customer_sku_id, sku, customer_id, status, valid_from,
                         valid_until, origin, entered_by, entered_at, version, created_at)
@@ -75,6 +75,38 @@ public final class CostSheetRows {
                         + "changed_at, created_at) VALUES (?, ?, ?, 'SUPERSEDED', ?, NOW(), NOW())",
                         Identifiers.newId(), previous, sku, enteredBy);
             }
+        });
+        return id;
+    }
+
+    /**
+     * The cost of {@code sku} in pricing request {@code requestId} (V20270421000300): one break at 1 carton of
+     * {@code unitCost}, on the request's current route, entered now by {@code enteredBy} and valid for a year, written as
+     * rows in its own transaction. The request must be COSTED or QUOTED when that transaction commits
+     * ({@code tg_sku_cost_sheet_request_line}) and have no cost of {@code sku} yet; costing a request through the domain
+     * is {@link PricingRequests#costed}. Its id.
+     */
+    public static UUID coverRequest(JdbcTemplate jdbc, TransactionTemplate tx, UUID requestId, String sku,
+                                    long unitCost, UUID enteredBy) {
+        UUID id = Identifiers.newId();
+        tx.executeWithoutResult(s -> {
+            int written = jdbc.update("""
+                    INSERT INTO ordering.sku_cost_sheet (id, customer_sku_id, sku, customer_id, status, valid_from,
+                        valid_until, origin, entered_by, entered_at, version, created_at, pricing_request_id,
+                        pricing_request_route_id)
+                    SELECT ?, c.id, c.sku, c.customer_id, 'ACTIVE', (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date,
+                           (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + 365, 'ENTERED', ?, NOW(), 0, NOW(), r.id,
+                           r.current_route_id
+                      FROM product.customer_skus c, ordering.pricing_request r
+                     WHERE c.sku = ? AND r.id = ?""", id, enteredBy, sku, requestId);
+            if (written != 1) {
+                throw new IllegalArgumentException("no SKU " + sku + " or no pricing request " + requestId);
+            }
+            jdbc.update("INSERT INTO ordering.sku_cost_break (cost_sheet_id, min_cartons, unit_cost) VALUES (?, 1, ?)",
+                    id, unitCost);
+            jdbc.update("INSERT INTO ordering.sku_cost_sheet_change (id, cost_sheet_id, sku, action, changed_by, "
+                    + "changed_at, created_at) VALUES (?, ?, ?, 'ENTERED', ?, NOW(), NOW())", Identifiers.newId(), id,
+                    sku, enteredBy);
         });
         return id;
     }

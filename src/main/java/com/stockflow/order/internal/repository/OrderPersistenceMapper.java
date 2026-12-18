@@ -53,6 +53,7 @@ final class OrderPersistenceMapper {
                                 Currency.getInstance(line.getCurrency())));
                     }
                     mapped.withRequestedDeliveryDate(line.getRequestedDeliveryDate());
+                    mapped.withPricingRequestLine(line.getPricingRequestLineId());
                     return mapped;
                 })
                 .toList();
@@ -77,6 +78,7 @@ final class OrderPersistenceMapper {
         order.restoreFulfilmentFacts(entity.getPrintingStartedAt(), entity.getPackedAt());
         order.restoreGoodsLeft(entity.getGoodsLeftAt());
         order.restoreContractSigned(entity.getContractSignedAt());
+        order.restorePricingRequest(entity.getPricingRequestId());
         order.restoreShippingWarehouse(entity.getShippingWarehouseId(), entity.getShippingWarehouseChosenAt(),
                 entity.getShippingWarehouseChosenBy());
         order.restorePartialShipment(entity.isAllowPartialShipment());
@@ -143,6 +145,7 @@ final class OrderPersistenceMapper {
         entity.applyFulfilmentFacts(order.printingStartedAt(), order.packedAt());
         entity.applyGoodsLeft(order.goodsLeftAt());
         entity.applyContractSigned(order.contractSignedAt());
+        entity.applyPricingRequest(order.pricingRequestId());
         entity.applyShippingWarehouse(order.shippingWarehouseId(), order.shippingWarehouseChosenAt(),
                 order.shippingWarehouseChosenBy());
         entity.applyPlaced(order.placedAt());
@@ -265,6 +268,7 @@ final class OrderPersistenceMapper {
                     mapped.setRequestedDeliveryDate(line.requestedDeliveryDate());
                     mapped.setCartons(line.uomConversionId(), line.cartons(), line.unitsPerCarton());
                     mapped.setShippingPlan(line.batchCartons(), line.shippingSurchargePerCarton());
+                    mapped.setPricingRequestLineId(line.pricingRequestLineId());
                     mapped.setCartonSurcharge(
                             com.stockflow.order.internal.domain.CartonSurcharge.perCartonOf(line.cartonSurcharge()),
                             com.stockflow.order.internal.domain.CartonSurcharge.reasonOf(line.cartonSurcharge()));

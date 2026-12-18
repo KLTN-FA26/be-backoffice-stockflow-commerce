@@ -19,9 +19,13 @@ public final class CostSheetSpecs {
     private CostSheetSpecs() {
     }
 
-    /** The sheets in force, one per SKU: the list's rows. */
+    /**
+     * The SKU-level sheets in force, one per SKU: the list's rows. A pricing request's sheets (V20270421000300) are that
+     * request's costs, listed with it, not here.
+     */
     public static Specification<SkuCostSheetJpaEntity> active() {
-        return Specs.eq("status", "ACTIVE");
+        Specification<SkuCostSheetJpaEntity> skuLevel = (root, query, cb) -> cb.isNull(root.get("pricingRequestId"));
+        return Specs.<SkuCostSheetJpaEntity>eq("status", "ACTIVE").and(skuLevel);
     }
 
     public static Specification<SkuCostSheetJpaEntity> customer(UUID customerId) {

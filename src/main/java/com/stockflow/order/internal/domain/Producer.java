@@ -55,13 +55,26 @@ public final class Producer {
     private int standardLeadDays;
     private Status status;
     private String note;
+    /**
+     * Where it prints (V20270421000200): what the Accountant prices a pricing request's freight from, so a route names
+     * only a producer that has one. Null for a producer registered before it was asked; set by {@link #changeAddress}.
+     */
+    private String address;
     /** The methods it declares, each with what it states for it; insertion order kept for a stable answer. */
     private Map<UUID, ProducerPrintTerms> printMethods;
     private final long version;
 
-    /** Restores one as stored. */
+    /** Restores one as stored, with no address. */
     public Producer(UUID id, String code, String name, String contactName, String contactPhone, String email,
                     Channel channel, int standardLeadDays, Status status, String note,
+                    Map<UUID, ProducerPrintTerms> printMethods, long version) {
+        this(id, code, name, contactName, contactPhone, email, channel, standardLeadDays, status, note, null,
+                printMethods, version);
+    }
+
+    /** Restores one as stored. */
+    public Producer(UUID id, String code, String name, String contactName, String contactPhone, String email,
+                    Channel channel, int standardLeadDays, Status status, String note, String address,
                     Map<UUID, ProducerPrintTerms> printMethods, long version) {
         this.id = Objects.requireNonNull(id, "id");
         this.code = Objects.requireNonNull(code, "code");
@@ -73,6 +86,7 @@ public final class Producer {
         this.standardLeadDays = standardLeadDays;
         this.status = Objects.requireNonNull(status, "status");
         this.note = note;
+        this.address = address;
         this.printMethods = copy(Objects.requireNonNull(printMethods, "printMethods"));
         this.version = version;
     }
@@ -186,6 +200,25 @@ public final class Producer {
     }
 
     /** Takes no new production order while INACTIVE; those it has are kept. */
+    /**
+     * Where it prints from now on: 1 to 500 characters ({@code ck_producer_address}). A producer's address is never
+     * taken away once given - a route may name it - so a blank one is refused, not stored as none.
+     *
+     * @throws BusinessException {@code VALIDATION_FAILED}
+     */
+    public void changeAddress(String newAddress) {
+        String given = text(newAddress, 500);
+        if (given == null) {
+            throw invalid("A producer's address is 1 to 500 characters");
+        }
+        this.address = given;
+    }
+
+    /** Whether a pricing request's route may name it: ACTIVE, with an address to price the freight from. */
+    public boolean routable() {
+        return status == Status.ACTIVE && address != null;
+    }
+
     public void changeStatus(Status newStatus) {
         this.status = Objects.requireNonNull(newStatus, "status");
     }
@@ -254,6 +287,7 @@ public final class Producer {
     public int standardLeadDays() { return standardLeadDays; }
     public Status status() { return status; }
     public String note() { return note; }
+    public String address() { return address; }
     /** The print methods it declares; empty when it takes every method. */
     public Set<UUID> printMethodIds() { return printMethods.keySet(); }
     /** The print methods it declares with what it states for each; empty when it takes every method. */

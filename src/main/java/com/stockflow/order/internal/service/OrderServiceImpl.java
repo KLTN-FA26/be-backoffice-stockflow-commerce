@@ -186,6 +186,12 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
      * variant each SKU was drawn on, so an order never exists whose SKU inventory does not know, and a conversion that
      * rolls back leaves no item behind. A SKU ordered before keeps its item. A retried conversion returns the order it
      * made before; its items were opened with it.</p>
+     *
+     * <p>An order from a pricing request (quote rework 18/12, D6) names the request and each line its request line. Its
+     * lines in cartons carry a shipping surcharge of 0 when the quote gave none (D8): the request's cost already holds
+     * the freight, so there is no surcharge to add - but the code downstream of the order (invoicing, settlements, the
+     * supplementary quote's rebuild) still reads the surcharge of a line with a delivery plan and must find a figure, not
+     * "unknown". L6 removes the surcharge from the order and this rule with it.</p>
      */
     @Override
     public OrderSummary placeQuotedOrder(PlaceOrderCommand command) {
@@ -219,7 +225,11 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
                 orderLine.withCartons(line.carton().uomConversionId(), line.carton().cartons(),
                         line.carton().unitsPerCarton());
                 // Flow audit 2026-12-03 §6.2: the delivery plan and the surcharge accepted, kept with the line.
-                orderLine.withShippingPlan(line.carton().batchCartons(), line.carton().shippingSurchargePerCarton());
+                java.math.BigDecimal surcharge = line.carton().shippingSurchargePerCarton();
+                if (surcharge == null && command.pricingRequestId() != null) {
+                    surcharge = java.math.BigDecimal.ZERO; // D8: the freight is in the request's cost
+                }
+                orderLine.withShippingPlan(line.carton().batchCartons(), surcharge);
                 // Pricing plan 2026-12-03 section 4: the surcharge per carton accepted, with its reason.
                 orderLine.withCartonSurcharge(line.carton().cartonSurchargePerCarton() == null ? null
                         : new com.stockflow.order.internal.domain.CartonSurcharge(
@@ -230,6 +240,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
                 orderLine.withTax(line.taxRate());
             }
             orderLine.withRequestedDeliveryDate(line.requestedDeliveryDate());
+            orderLine.withPricingRequestLine(line.pricingRequestLineId());
             if (line.designSnapshotId() != null) {
                 orderLine.recordDesignChecksum(designs.verifySnapshotForSku(line.designSnapshotId(), command.customerId(), line.sku().code()).checksum());
             }
@@ -251,6 +262,9 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         } else {
             order = Order.draft(orderNumber, command.customerId(), command.requestId(),
                     lines, clock.instant());
+        }
+        if (command.pricingRequestId() != null) {
+            order.comeFromPricingRequest(command.pricingRequestId());
         }
         // 4B-3: the quote's fee lines (14 BR-09).
         order.attachFees(command.fees().stream().map(fee -> OrderFee.of(deterministicFeeId(command.requestId(),

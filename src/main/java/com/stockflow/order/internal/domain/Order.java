@@ -124,6 +124,12 @@ public final class Order extends AggregateRoot {
     private Instant contractSignedAt;
     /** 4B-7 (17 BR-22): the one warehouse an order of a contract ships from, chosen by Sales once it is CONFIRMED. */
     private UUID shippingWarehouseId;
+    /**
+     * Quote rework 18/12 (D6): the pricing request its quote came from, written once
+     * ({@code tg_customer_order_pricing_request_once}); its current route is the order's warehouse and producers, read
+     * live from the request, never copied. Null for an order of before (D7).
+     */
+    private UUID pricingRequestId;
     private Instant shippingWarehouseChosenAt;
     private UUID shippingWarehouseChosenBy;
     private UUID warehouseId;
@@ -3431,6 +3437,25 @@ public final class Order extends AggregateRoot {
     public void restoreContractSigned(Instant at) {
         this.contractSignedAt = at;
     }
+
+    /**
+     * The pricing request the order comes from: named when it is placed, never changed.
+     *
+     * @throws IllegalStateException when it already names another one
+     */
+    public void comeFromPricingRequest(UUID requestId) {
+        if (pricingRequestId != null && !pricingRequestId.equals(requestId)) {
+            throw new IllegalStateException("Order " + orderNumber + " comes from pricing request " + pricingRequestId);
+        }
+        this.pricingRequestId = requestId;
+    }
+
+    public void restorePricingRequest(UUID requestId) {
+        this.pricingRequestId = requestId;
+    }
+
+    /** The pricing request the order's quote came from; null for an order of before. */
+    public UUID pricingRequestId() { return pricingRequestId; }
 
     public void restoreShippingWarehouse(UUID warehouse, Instant chosenAt, UUID chosenBy) {
         this.shippingWarehouseId = warehouse;

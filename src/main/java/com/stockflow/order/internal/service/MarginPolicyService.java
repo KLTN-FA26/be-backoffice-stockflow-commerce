@@ -428,7 +428,7 @@ public class MarginPolicyService {
                 yield now.withCompany(new PricingPolicy(pair, command.suggestedPriceStep() == null
                         ? company.priceStep() : command.suggestedPriceStep(), company.costValidityDays(),
                         company.costExpiryNoticeDays(), company.costDigestTime(), company.costRequestDueHours(),
-                        company.priceReviewDueHours()));
+                        company.priceReviewDueHours(), company.routeDueHours()));
             }
             case PRODUCT_TYPE -> now.withProductType(type(command.key()).id(), pair);
             case SKU -> {

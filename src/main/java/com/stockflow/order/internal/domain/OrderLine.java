@@ -353,6 +353,21 @@ public final class OrderLine {
     /** The surcharge per carton accepted, with its reason; null when the line has none. */
     public CartonSurcharge cartonSurcharge() { return cartonSurcharge; }
 
+    /**
+     * Quote rework 18/12 (D6): the pricing request line this order line is - of the order's own request, or of a
+     * supplement request amending the order ({@code tg_order_line_pricing_request_line}). Null on a line of before.
+     */
+    private UUID pricingRequestLineId;
+
+    /** The pricing request line, set when the line is placed or read back; null puts none. */
+    public OrderLine withPricingRequestLine(UUID requestLineId) {
+        this.pricingRequestLineId = requestLineId;
+        return this;
+    }
+
+    /** The pricing request line this line is; null when the line has none. */
+    public UUID pricingRequestLineId() { return pricingRequestLineId; }
+
     /** The SKU's carton unit the line was ordered in; null for a line not ordered in cartons. */
     public UUID uomConversionId() { return uomConversionId; }
     /** Cartons ordered; null for a line not ordered in cartons. */

@@ -29,14 +29,25 @@ import java.util.UUID;
  * <p>Reading the cost of a quantity ({@link #costAt}): the largest break at or below the cartons asked - between two
  * breaks the lower one, whose cost is the higher, the safe side; below the lowest break there is no cost
  * ({@link MissingCost#BELOW_LOWEST_BREAK}), never an extrapolation.</p>
+ *
+ * <p><b>A pricing request's sheet</b> (quote rework 18/12, D3; V20270421000300): since the rework the Accountant costs
+ * one line of a {@link PricingRequest} on the route the coordinator locked, freight included - one unit cost, so the
+ * sheet has exactly one break, at 1 carton ({@link #enterForRequest}), and names the request and the route version.
+ * At most one sheet is ACTIVE per SKU <i>and request</i> ({@code uk_sku_cost_sheet_active_per_request}); the SKU-level
+ * sheets of before (no request) count as one more "request" until they are CLOSED. A request with the same fingerprint
+ * as an earlier one of the customer takes that one's sheet ({@link #reusedFor}, D13); an applied route change re-costs
+ * a line ({@link #routeChanged}). {@code tg_sku_cost_sheet_request_line} states the rest at commit.</p>
  */
 public final class CostSheet extends AggregateRoot {
 
     /** The most breaks a sheet has: {@code tg_sku_cost_sheet_has_breaks}. */
     public static final int MAX_BREAKS = 10;
 
-    /** Whether the sheet is the SKU's in force; SUPERSEDED once a newer one is saved, for the record. */
-    public enum Status { ACTIVE, SUPERSEDED }
+    /**
+     * Whether the sheet is in force; SUPERSEDED once a newer one is saved, for the record; CLOSED when it was taken out
+     * of force with no newer one (the SKU-level sheets once every quote prices from a pricing request, D4).
+     */
+    public enum Status { ACTIVE, SUPERSEDED, CLOSED }
 
     /** How the sheet came to be ({@code ck_sku_cost_sheet_origin}). */
     public enum Origin {
@@ -45,8 +56,15 @@ public final class CostSheet extends AggregateRoot {
         /** "Extend the cost" (T1b): the same breaks and costs as the SKU's previous sheet, a new validity. */
         EXTENDED,
         /** A revision reusing the older SKU's plates (T2): the older SKU's sheet, copied; nobody typed it. */
-        COPIED_FROM_PARENT
+        COPIED_FROM_PARENT,
+        /** A pricing request with the fingerprint of an earlier one of the customer: that one's sheet, copied (D13). */
+        REUSED,
+        /** An applied route change re-costed the line: a new cost, superseding the request's sheet of the SKU. */
+        ROUTE_CHANGE
     }
+
+    /** The one break of a pricing request's sheet: a single unit cost prices every carton count. */
+    public static final int REQUEST_BREAK = 1;
 
     /** Why a tier has no cost to measure its price against (KE-HOACH 3.4; the reasons of QUOTE_PRICING_NOT_READY). */
     public enum MissingCost { NO_COST, COST_EXPIRED, BELOW_LOWEST_BREAK }
@@ -80,13 +98,27 @@ public final class CostSheet extends AggregateRoot {
     private UUID supersededById;
     private final String note;
     private final List<CostBreak> breaks;
+    private final UUID pricingRequestId;
+    private final UUID pricingRouteId;
+    private final Instant closedAt;
     private final long version;
+
+    /** Rehydration of a stored SKU-level sheet (no pricing request). */
+    public CostSheet(UUID id, UUID customerSkuId, String sku, UUID customerId, Status status, LocalDate validFrom,
+                     LocalDate validUntil, Origin origin, UUID sourceSheetId, UUID copiedForPlateSetId,
+                     UUID enteredBy, Instant enteredAt, Instant supersededAt, UUID supersededById, String note,
+                     List<CostBreak> breaks, long version) {
+        this(id, customerSkuId, sku, customerId, status, validFrom, validUntil, origin, sourceSheetId,
+                copiedForPlateSetId, enteredBy, enteredAt, supersededAt, supersededById, note, breaks, null, null, null,
+                version);
+    }
 
     /** Rehydration of a stored sheet: every rule was checked when it was saved, the database holds it to them. */
     public CostSheet(UUID id, UUID customerSkuId, String sku, UUID customerId, Status status, LocalDate validFrom,
                      LocalDate validUntil, Origin origin, UUID sourceSheetId, UUID copiedForPlateSetId,
                      UUID enteredBy, Instant enteredAt, Instant supersededAt, UUID supersededById, String note,
-                     List<CostBreak> breaks, long version) {
+                     List<CostBreak> breaks, UUID pricingRequestId, UUID pricingRouteId, Instant closedAt,
+                     long version) {
         this.id = Objects.requireNonNull(id, "id");
         this.customerSkuId = Objects.requireNonNull(customerSkuId, "customerSkuId");
         this.sku = Objects.requireNonNull(sku, "sku");
@@ -103,7 +135,13 @@ public final class CostSheet extends AggregateRoot {
         this.supersededById = supersededById;
         this.note = note;
         this.breaks = sorted(breaks);
+        this.pricingRequestId = pricingRequestId;
+        this.pricingRouteId = pricingRouteId;
+        this.closedAt = closedAt;
         this.version = version;
+        if ((pricingRequestId == null) != (pricingRouteId == null)) {
+            throw new IllegalArgumentException("a request's sheet names its route, and only a request's");
+        }
     }
 
     /**
@@ -124,6 +162,76 @@ public final class CostSheet extends AggregateRoot {
         return new CostSheet(id, entry.customerSkuId(), entry.sku(), entry.customerId(), Status.ACTIVE,
                 entry.validFrom(), entry.validUntil(), Origin.ENTERED, entry.sourceSheetId(), null, entry.enteredBy(),
                 entry.enteredAt(), null, null, note, entry.breaks(), 0);
+    }
+
+    /**
+     * The cost of one line of pricing request {@code requestId}, costed on its route {@code routeId} (D3): what the
+     * Accountant typed - one unit cost, freight included, so exactly one break, at {@value #REQUEST_BREAK} carton - as an
+     * ENTERED sheet ({@link #enter}'s rules otherwise).
+     *
+     * @throws BusinessException {@code COST_SHEET_BREAKS_INVALID} for anything but one break at 1 carton, and as
+     *         {@link #enter}
+     */
+    public static CostSheet enterForRequest(UUID id, Entry entry, UUID requestId, UUID routeId) {
+        Objects.requireNonNull(requestId, "requestId");
+        Objects.requireNonNull(routeId, "routeId");
+        CostSheet typed = enter(id, entry);
+        typed.requireSingleBreak();
+        return typed.ofRequest(id, Origin.ENTERED, typed.sourceSheetId, typed.enteredBy, typed.validFrom,
+                typed.validUntil, typed.note, typed.breaks, requestId, routeId, typed.enteredAt);
+    }
+
+    /**
+     * This sheet, an earlier request's sheet in force, taken by request {@code requestId} whose fingerprint is that
+     * request's (D13): the same cost and last day, from the day of the reuse, origin REUSED, nobody's entry. The
+     * fingerprint is the caller's to compare; {@code tg_sku_cost_sheet_origin} compares it again.
+     *
+     * @throws BusinessException {@code COST_SHEET_SUPERSEDED} for a sheet replaced; {@code COST_SHEET_VALIDITY_INVALID}
+     *         for a sheet past its last day on the day of the reuse
+     */
+    public CostSheet reusedFor(UUID newId, UUID requestId, UUID routeId, Instant at) {
+        Objects.requireNonNull(requestId, "requestId");
+        Objects.requireNonNull(routeId, "routeId");
+        requireInForce();
+        if (pricingRequestId == null || pricingRequestId.equals(requestId)) {
+            throw new IllegalArgumentException("a sheet is reused from another pricing request's");
+        }
+        LocalDate day = BusinessCalendar.date(Objects.requireNonNull(at, "at"));
+        requireValidity(day, validUntil, at);
+        return ofRequest(newId, Origin.REUSED, id, null, day, validUntil, null, breaks, requestId, routeId, at);
+    }
+
+    /**
+     * The cost an applied route change gives this request sheet's line (THIET-KE-BE §1.3): {@code unitCost} at 1 carton,
+     * in force from the day the change was costed ({@code validFrom}) to {@code validUntil}, on the request's new route
+     * version, origin ROUTE_CHANGE, its source this sheet - which the caller {@link #supersede}s with it.
+     *
+     * @throws BusinessException {@code COST_SHEET_SUPERSEDED} for a sheet replaced; as {@link #enter} for the validity
+     */
+    public CostSheet routeChanged(UUID newId, java.math.BigDecimal unitCost, LocalDate validFrom, LocalDate validUntil,
+                                  UUID newRouteId, UUID by, Instant at) {
+        Objects.requireNonNull(by, "by");
+        Objects.requireNonNull(newRouteId, "newRouteId");
+        if (pricingRequestId == null) {
+            throw new IllegalArgumentException("only a pricing request's sheet is re-costed by a route change");
+        }
+        requireInForce();
+        requireValidity(validFrom, validUntil, at);
+        return ofRequest(newId, Origin.ROUTE_CHANGE, id, by, validFrom, validUntil, null,
+                List.of(new CostBreak(REQUEST_BREAK, unitCost)), pricingRequestId, newRouteId, at);
+    }
+
+    private CostSheet ofRequest(UUID newId, Origin newOrigin, UUID source, UUID by, LocalDate from, LocalDate until,
+                                String newNote, List<CostBreak> newBreaks, UUID requestId, UUID routeId, Instant at) {
+        return new CostSheet(newId, customerSkuId, sku, customerId, Status.ACTIVE, from, until, newOrigin, source, null,
+                by, at, null, null, newNote, newBreaks, requestId, routeId, null, 0);
+    }
+
+    private void requireSingleBreak() {
+        if (breaks.size() != 1 || breaks.get(0).minCartons() != REQUEST_BREAK) {
+            throw PricingRefusals.refused(ErrorCode.COST_SHEET_BREAKS_INVALID, "breaks",
+                    "A pricing request's line has one unit cost, at " + REQUEST_BREAK + " carton");
+        }
     }
 
     /**
@@ -148,8 +256,9 @@ public final class CostSheet extends AggregateRoot {
                     + this.validUntil + "; an extension to " + validUntil + " would not lengthen it", List.of(),
                     Map.<String, Object>of("validUntil", this.validUntil.toString()));
         }
+        // An extension keeps the request (and its route) of the sheet it extends: tg_sku_cost_sheet_origin.
         return new CostSheet(newId, customerSkuId, sku, customerId, Status.ACTIVE, validFrom, validUntil,
-                Origin.EXTENDED, id, null, by, at, null, null, null, breaks, 0);
+                Origin.EXTENDED, id, null, by, at, null, null, null, breaks, pricingRequestId, pricingRouteId, null, 0);
     }
 
     /**
@@ -165,6 +274,9 @@ public final class CostSheet extends AggregateRoot {
     public CostSheet copiedFor(UUID newId, UUID revisionSkuId, String revisionSku, UUID revisionCustomerId,
                                UUID plateSetId, Instant at) {
         Objects.requireNonNull(plateSetId, "plateSetId");
+        if (pricingRequestId != null) {
+            throw new IllegalArgumentException("only a SKU-level sheet is copied to a revision (T2)");
+        }
         requireInForce();
         LocalDate day = BusinessCalendar.date(Objects.requireNonNull(at, "at"));
         if (revisionSkuId.equals(customerSkuId)) {
@@ -200,8 +312,9 @@ public final class CostSheet extends AggregateRoot {
             throw new BusinessException(ErrorCode.COST_SHEET_SUPERSEDED, "Cost sheet " + id + " was already replaced",
                     List.of(), Map.<String, Object>of("activeSheetId", String.valueOf(supersededById)));
         }
-        if (!newer.customerSkuId.equals(customerSkuId) || newer.id.equals(id)) {
-            throw new IllegalArgumentException("a sheet is superseded by another sheet of the same SKU");
+        if (!newer.customerSkuId.equals(customerSkuId) || newer.id.equals(id)
+                || !Objects.equals(newer.pricingRequestId, pricingRequestId)) {
+            throw new IllegalArgumentException("a sheet is superseded by another sheet of the same SKU and request");
         }
         status = Status.SUPERSEDED;
         supersededAt = Objects.requireNonNull(at, "at");
@@ -309,6 +422,12 @@ public final class CostSheet extends AggregateRoot {
     public Instant supersededAt() { return supersededAt; }
     public UUID supersededById() { return supersededById; }
     public String note() { return note; }
+    /** The pricing request whose line it costs; null for a SKU-level sheet. */
+    public UUID pricingRequestId() { return pricingRequestId; }
+    /** The route version of the request it was costed on; null for a SKU-level sheet. */
+    public UUID pricingRouteId() { return pricingRouteId; }
+    /** When it was CLOSED; null otherwise. */
+    public Instant closedAt() { return closedAt; }
     /** By carton count, lowest first. */
     public List<CostBreak> breaks() { return breaks; }
     public long version() { return version; }

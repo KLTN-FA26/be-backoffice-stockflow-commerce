@@ -69,6 +69,10 @@ public class SkuCostSheetJpaEntity extends BaseEntity {
     @Column(name = "superseded_at") private Instant supersededAt;
     @Column(name = "superseded_by_id") private UUID supersededById;
     @Column(name = "note", updatable = false, length = 500) private String note;
+    /** V20270421000300: the pricing request whose line it costs, and the route version; null for SKU-level sheets. */
+    @Column(name = "pricing_request_id", updatable = false) private UUID pricingRequestId;
+    @Column(name = "pricing_request_route_id", updatable = false) private UUID pricingRequestRouteId;
+    @Column(name = "closed_at") private Instant closedAt;
 
     @ElementCollection(fetch = FetchType.LAZY)
     @CollectionTable(name = "sku_cost_break", schema = "ordering", joinColumns = @JoinColumn(name = "cost_sheet_id"))
@@ -81,7 +85,17 @@ public class SkuCostSheetJpaEntity extends BaseEntity {
                                  LocalDate validFrom, LocalDate validUntil, String origin, UUID sourceSheetId,
                                  UUID copiedForPlateSetId, UUID enteredBy, Instant enteredAt, String note,
                                  List<Break> breaks) {
+        this(id, customerSkuId, sku, customerId, status, validFrom, validUntil, origin, sourceSheetId,
+                copiedForPlateSetId, enteredBy, enteredAt, note, breaks, null, null);
+    }
+
+    public SkuCostSheetJpaEntity(UUID id, UUID customerSkuId, String sku, UUID customerId, String status,
+                                 LocalDate validFrom, LocalDate validUntil, String origin, UUID sourceSheetId,
+                                 UUID copiedForPlateSetId, UUID enteredBy, Instant enteredAt, String note,
+                                 List<Break> breaks, UUID pricingRequestId, UUID pricingRequestRouteId) {
         super(id);
+        this.pricingRequestId = pricingRequestId;
+        this.pricingRequestRouteId = pricingRequestRouteId;
         this.customerSkuId = customerSkuId;
         this.sku = sku;
         this.customerId = customerId;
@@ -118,5 +132,8 @@ public class SkuCostSheetJpaEntity extends BaseEntity {
     public Instant getSupersededAt() { return supersededAt; }
     public UUID getSupersededById() { return supersededById; }
     public String getNote() { return note; }
+    public UUID getPricingRequestId() { return pricingRequestId; }
+    public UUID getPricingRequestRouteId() { return pricingRequestRouteId; }
+    public Instant getClosedAt() { return closedAt; }
     public List<Break> getBreaks() { return Collections.unmodifiableList(breaks); }
 }

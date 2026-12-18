@@ -57,6 +57,10 @@ public class PricingPolicyJpaEntity extends AuditableEntity {
     @Column(name = "price_review_due_hours", nullable = false)
     private short priceReviewDueHours;
 
+    /** V20270421000600: the routing step's working hours; read only here, no screen edits it yet. */
+    @Column(name = "route_due_hours", nullable = false, insertable = false, updatable = false)
+    private short routeDueHours;
+
     @Column(name = "updated_by")
     private UUID updatedBy;
 
@@ -93,6 +97,7 @@ public class PricingPolicyJpaEntity extends AuditableEntity {
     public LocalTime getCostDigestTime() { return LocalTime.parse(costDigestTime, HOUR); }
     public int getCostRequestDueHours() { return costRequestDueHours; }
     public int getPriceReviewDueHours() { return priceReviewDueHours; }
+    public int getRouteDueHours() { return routeDueHours; }
     public UUID getUpdatedBy() { return updatedBy; }
     public long getVersion() { return version; }
 }

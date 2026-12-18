@@ -201,6 +201,10 @@ public class OrderJpaEntity extends BaseEntity implements ScopedEntity {
     @Column(name = "contract_signed_at")
     private Instant contractSignedAt;
 
+    /** V20270421000500 (D6): the pricing request the order's quote came from, written once. */
+    @Column(name = "pricing_request_id")
+    private UUID pricingRequestId;
+
     /** V20261108002500 (4B-7): the warehouse an order of a contract ships from, who chose it and when. */
     @Column(name = "shipping_warehouse_id")
     private UUID shippingWarehouseId;
@@ -462,6 +466,12 @@ public class OrderJpaEntity extends BaseEntity implements ScopedEntity {
 
     public Instant getGoodsLeftAt() { return goodsLeftAt; }
     public Instant getContractSignedAt() { return contractSignedAt; }
+    public UUID getPricingRequestId() { return pricingRequestId; }
+
+    /** The pricing request the order comes from ({@code tg_customer_order_pricing_request_once}: written once). */
+    public void applyPricingRequest(UUID requestId) {
+        this.pricingRequestId = requestId;
+    }
 
     public void applyCancellationFee(java.math.BigDecimal amount, String reason, String detail,
                                      com.stockflow.order.api.CancellationFeeBearer bearer) {
