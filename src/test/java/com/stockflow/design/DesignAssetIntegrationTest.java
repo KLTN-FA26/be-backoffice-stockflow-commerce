@@ -197,6 +197,38 @@ class DesignAssetIntegrationTest {
                 .content("{\"version\":0,\"document\":" + layout + "}")).andExpect(status().isOk());
     }
 
+    /** Two flat inks side by side: a logo the studio fills in as two inks, not a photo. */
+    private static byte[] twoInkLogo() throws Exception {
+        var picture = new BufferedImage(400, 200, BufferedImage.TYPE_INT_RGB);
+        var pen = picture.createGraphics();
+        pen.setColor(new java.awt.Color(0xC2ABBD));
+        pen.fillRect(0, 0, 200, 200);
+        pen.setColor(new java.awt.Color(0x6B4272));
+        pen.fillRect(200, 0, 200, 200);
+        pen.dispose();
+        var out = new ByteArrayOutputStream();
+        ImageIO.write(picture, "png", out);
+        return out.toByteArray();
+    }
+
+    @Test
+    void theStudioReadsTheServersColourReadingOfAPlacedImage() throws Exception {
+        String id = data(upload(design, "logo.png", "image/png", twoInkLogo(), null)
+                .andExpect(status().isCreated())).get("assetId").asText();
+
+        mvc.perform(get("/api/v1/designs/" + design + "/assets/" + id + "/analysis"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.format").value("PNG"))
+                .andExpect(jsonPath("$.data.outcome").value("ANALYSED"))
+                .andExpect(jsonPath("$.data.tone").value("FLAT"))
+                .andExpect(jsonPath("$.data.colourCount").value(2))
+                .andExpect(jsonPath("$.data.dominantColours.length()").value(2));
+
+        as(customerAccount());
+        mvc.perform(get("/api/v1/designs/" + design + "/assets/" + id + "/analysis"))
+                .andExpect(status().isNotFound());
+    }
+
     @Test
     void aRetryWithTheSameKeyAnswersWithTheSameImageAndAnotherFileIsRefused() throws Exception {
         byte[] png = image("png", 40, 30);
