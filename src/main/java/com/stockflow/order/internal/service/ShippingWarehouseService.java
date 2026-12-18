@@ -438,7 +438,8 @@ public class ShippingWarehouseService {
      * <p>Quote rework 18/12 (THIET-KE-BE D7, HOP-DONG-API §8.2): only for an order without a pricing request. One drawn
      * from a request ships from its locked route's warehouse, chosen by the system when it is confirmed
      * ({@link #chooseFirst}) and moved only by a route change ({@link #followRoute}); choosing by hand would let the
-     * goods leave by another route than the one costed.</p>
+     * goods leave by another route than the one costed - except the first choice of one confirmed without a warehouse
+     * ({@link #awaitsFirstChoice}), which nobody else would make.</p>
      *
      * @throws BusinessException {@code NOT_FOUND}; {@code WAREHOUSE_NOT_FOUND} for no active warehouse of that id;
      *         {@code ORDER_SHIPPING_WAREHOUSE_NOT_ALLOWED}; {@code ORDER_SHIPPING_WAREHOUSE_LOCKED} (BR-22);
@@ -447,7 +448,7 @@ public class ShippingWarehouseService {
     @Auditable(action = AuditAction.UPDATE, resourceType = "order-shipping-warehouse", resourceId = "#orderId")
     public Coverage choose(UUID orderId, UUID warehouseId, UUID by) {
         Order order = lockServingReturnedGoodsFirst(orderId);
-        if (order.pricingRequestId() != null) {
+        if (order.pricingRequestId() != null && !awaitsFirstChoice(order)) {
             throw new BusinessException(ErrorCode.ORDER_SHIPPING_WAREHOUSE_FROM_ROUTE, ("Order %s ships from the "
                     + "warehouse of its pricing request's route; ask for a route change to move it")
                     .formatted(order.orderNumber()));
@@ -461,11 +462,13 @@ public class ShippingWarehouseService {
      * one, {@link OrderShippingWarehouseChanged} published. Joins the caller's transaction, which holds the order's row
      * lock (taken first, before the pricing request's): the order passed in is that locked one.
      *
-     * @return whether the warehouse changed; false for an order with no warehouse yet (chosen when it is confirmed)
+     * @return whether the warehouse changed; false for an order with no warehouse yet that is not CONFIRMED (chosen when
+     *         it is confirmed) - a CONFIRMED one without (its route's warehouse inactive then) takes the new one
      */
     @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
     public boolean followRoute(Order locked, UUID warehouseId, UUID by) {
-        if (locked.shippingWarehouseId() == null || locked.shippingWarehouseId().equals(warehouseId)) {
+        if (locked.shippingWarehouseId() == null ? !awaitsFirstChoice(locked)
+                : locked.shippingWarehouseId().equals(warehouseId)) {
             return false;
         }
         WarehouseDirectory.Warehouse warehouse = activeWarehouse(warehouseId);
@@ -500,6 +503,17 @@ public class ShippingWarehouseService {
             return java.util.Optional.empty();
         }
         return java.util.Optional.of(choose(order, activeWarehouse(warehouseId), by));
+    }
+
+    /**
+     * An order CONFIRMED with no shipping warehouse: the choice made at its confirmation did not happen - its route's
+     * (or quote's) warehouse was no longer active then, or nobody could be named as the chooser. Such an order would
+     * wait for a warehouse nobody may choose, so both repairs take it (L6 F2, 19/12/2026): a route change moves it to the
+     * new route's warehouse ({@link #followRoute}), and Sales may make that first choice by hand ({@link #choose}) even
+     * for an order drawn from a pricing request. Once it has one, only a route change moves it again.
+     */
+    static boolean awaitsFirstChoice(Order order) {
+        return order.shippingWarehouseId() == null && order.status() == OrderStatus.CONFIRMED;
     }
 
     private WarehouseDirectory.Warehouse activeWarehouse(UUID warehouseId) {

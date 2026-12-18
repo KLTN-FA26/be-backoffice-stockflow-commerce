@@ -66,6 +66,7 @@ public class PricingRequestJpaEntity extends BaseEntity {
     @Column(name = "delivery_geo_source", updatable = false, length = 16) private String geoSource;
     @Column(name = "sales_note", updatable = false, length = 1000) private String salesNote;
     @Column(name = "revision_reason", updatable = false, length = 500) private String revisionReason;
+    @Column(name = "below_moq_note", updatable = false, length = 500) private String belowMoqNote;
     @Column(name = "confirmed_by", nullable = false, updatable = false) private UUID confirmedBy;
     @Column(name = "confirmed_at", nullable = false, updatable = false) private Instant confirmedAt;
     @Column(name = "route_due_at", nullable = false, updatable = false) private Instant routeDueAt;
@@ -126,6 +127,11 @@ public class PricingRequestJpaEntity extends BaseEntity {
         this.confirmedAt = confirmedAt;
         this.routeDueAt = routeDueAt;
         this.salesNote = salesNote;
+    }
+
+    /** Why a line is below its SKU's MOQ, set before the first insert; never changed. */
+    public void noteBelowMoq(String note) {
+        this.belowMoqNote = note;
     }
 
     /** The delivery address snapshot, set before the first insert. */
@@ -217,6 +223,7 @@ public class PricingRequestJpaEntity extends BaseEntity {
     public BigDecimal getLongitude() { return longitude; }
     public String getGeoSource() { return geoSource; }
     public String getSalesNote() { return salesNote; }
+    public String getBelowMoqNote() { return belowMoqNote; }
     public String getRevisionReason() { return revisionReason; }
     public UUID getConfirmedBy() { return confirmedBy; }
     public Instant getConfirmedAt() { return confirmedAt; }

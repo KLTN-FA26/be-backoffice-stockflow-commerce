@@ -1,5 +1,6 @@
 package com.stockflow.order.internal.service;
 
+import com.stockflow.catalog.api.CatalogService;
 import com.stockflow.common.api.FieldError;
 import com.stockflow.common.api.PageResponse;
 import com.stockflow.common.domain.BusinessCalendar;
@@ -94,13 +95,31 @@ public class PricingRequestService {
     public record Create(UUID requestId, PricingRequestSource source, UUID customerId, UUID sourceQuoteRequestId,
                          UUID requotedFromQuoteId, UUID requotedFromOrderId, UUID amendsOrderId, int batchCount,
                          LocalDate requestedDeliveryDate, List<LocalDate> deliveryDates, UUID deliveryAddressId,
-                         String salesNote, List<LineInput> lines) {
+                         String salesNote, List<LineInput> lines, String belowMoqNote) {
+
+        /** A confirmation with no note about a line below its MOQ. */
+        public Create(UUID requestId, PricingRequestSource source, UUID customerId, UUID sourceQuoteRequestId,
+                      UUID requotedFromQuoteId, UUID requotedFromOrderId, UUID amendsOrderId, int batchCount,
+                      LocalDate requestedDeliveryDate, List<LocalDate> deliveryDates, UUID deliveryAddressId,
+                      String salesNote, List<LineInput> lines) {
+            this(requestId, source, customerId, sourceQuoteRequestId, requotedFromQuoteId, requotedFromOrderId,
+                    amendsOrderId, batchCount, requestedDeliveryDate, deliveryDates, deliveryAddressId, salesNote,
+                    lines, null);
+        }
     }
 
     /** A revision Sales send again (HOP-DONG-API §2.6): the source stays the request's. */
     public record Revise(long version, String revisionReason, int batchCount, LocalDate requestedDeliveryDate,
                          List<LocalDate> deliveryDates, UUID deliveryAddressId, String salesNote,
-                         List<LineInput> lines) {
+                         List<LineInput> lines, String belowMoqNote) {
+
+        /** A revision with no note about a line below its MOQ. */
+        public Revise(long version, String revisionReason, int batchCount, LocalDate requestedDeliveryDate,
+                      List<LocalDate> deliveryDates, UUID deliveryAddressId, String salesNote,
+                      List<LineInput> lines) {
+            this(version, revisionReason, batchCount, requestedDeliveryDate, deliveryDates, deliveryAddressId,
+                    salesNote, lines, null);
+        }
     }
 
     /** The request confirmed, and whether this call created it (201) or found it (200). */
@@ -138,6 +157,7 @@ public class PricingRequestService {
     private final OrderRepository orders;
     private final SalesContractRepository contracts;
     private final ApplicationEventPublisher events;
+    private final CatalogService catalog;
     private final Clock clock;
 
     PricingRequestService(PricingRequestRepository requests, PricingRequestJpaRepository locks,
@@ -146,7 +166,7 @@ public class PricingRequestService {
                           SkuDesigns skuDesigns, CustomerSkus customerSkus, UomConversionService units,
                           DeliveryAddressSnapshots addresses, MarginPolicyReader policies, QuoteRepository quotes,
                           OrderRepository orders, SalesContractRepository contracts,
-                          ApplicationEventPublisher events, Clock clock) {
+                          ApplicationEventPublisher events, CatalogService catalog, Clock clock) {
         this.requests = requests;
         this.locks = locks;
         this.queries = queries;
@@ -164,6 +184,7 @@ public class PricingRequestService {
         this.orders = orders;
         this.contracts = contracts;
         this.events = events;
+        this.catalog = catalog;
         this.clock = clock;
     }
 
@@ -353,6 +374,7 @@ public class PricingRequestService {
         Map<String, SkuDesign> designs = skus.isEmpty() ? Map.of() : skuDesigns.ofSkus(skus);
         Map<String, CustomerSku> found = skus.isEmpty() ? Map.of() : customerSkus.findAll(skus);
         Map<String, UomConversion> cartons = cartonsOf(skus);
+        Map<String, Integer> moqs = moqsOf(found);
         List<PricingRequestViews.DraftLine> lines = new ArrayList<>();
         for (DraftSeed seed : seeds) {
             if (seed.sku() == null) {
@@ -366,7 +388,7 @@ public class PricingRequestService {
                     seed.designId() != null ? seed.designId() : design == null ? null : design.designId(),
                     seed.designName() != null ? seed.designName() : design == null ? null : design.name(),
                     sku == null ? null : sku.name(), carton == null ? 0 : carton.factor(), count,
-                    DeliveryBatchSplit.even(count, batches), null, seed.amendsOrderLineId()));
+                    DeliveryBatchSplit.even(count, batches), moqs.get(seed.sku()), seed.amendsOrderLineId()));
         }
         String customerName = customers.labels(List.of(customerId)).values().stream().findFirst()
                 .map(com.stockflow.customer.api.CustomerLabel::name).orElse(null);
@@ -465,7 +487,8 @@ public class PricingRequestService {
         PricingRequest.Draft draft = draftOf(user, customer.customerId(), projectId, command.source(),
                 command.sourceQuoteRequestId(), command.requotedFromQuoteId(), command.requotedFromOrderId(),
                 command.amendsOrderId(), command.batchCount(), command.requestedDeliveryDate(),
-                command.deliveryDates(), command.deliveryAddressId(), command.salesNote(), command.lines());
+                command.deliveryDates(), command.deliveryAddressId(), command.salesNote(), command.lines(),
+                command.belowMoqNote(), true);
         Instant now = clock.instant();
         String number = PricingRequest.number(BusinessCalendar.date(now), requests.nextNumberSequence());
         PricingRequest request = PricingRequest.create(Identifiers.newId(), number, draft, BusinessHours.standard(),
@@ -498,7 +521,7 @@ public class PricingRequestService {
         PricingRequest.Draft draft = draftOf(user, old.customerId(), old.projectId(), old.source(),
                 old.sourceQuoteRequestId(), old.requotedFromQuoteId(), old.requotedFromOrderId(), old.amendsOrderId(),
                 command.batchCount(), command.requestedDeliveryDate(), command.deliveryDates(),
-                command.deliveryAddressId(), command.salesNote(), command.lines());
+                command.deliveryAddressId(), command.salesNote(), command.lines(), command.belowMoqNote(), true);
         Instant now = clock.instant();
         PricingRequest revision = old.revise(Identifiers.newId(), draft, command.revisionReason(), quoteStillDraft,
                 BusinessHours.standard(), policies.company().routeDueHours(), now);
@@ -525,7 +548,7 @@ public class PricingRequestService {
         PricingRequest.Draft draft = draftOf(user, old.customerId(), old.projectId(), PricingRequestSource.MERGE,
                 mergeAskId, null, null, null, old.batchCount(), past ? null : old.requestedDeliveryDate(),
                 past ? List.of() : old.deliveryDates(), old.address() == null ? null : old.address().addressId(),
-                old.salesNote(), lines);
+                old.salesNote(), lines, old.belowMoqNote(), false);
         Instant now = clock.instant();
         PricingRequest revision = old.revise(Identifiers.newId(), draft, reason, true, BusinessHours.standard(),
                 policies.company().routeDueHours(), now);
@@ -698,7 +721,8 @@ public class PricingRequestService {
                                          PricingRequestSource source, UUID quoteRequestId, UUID fromQuoteId,
                                          UUID fromOrderId, UUID amendsOrderId, int batchCount,
                                          LocalDate requestedDeliveryDate, List<LocalDate> deliveryDates,
-                                         UUID addressId, String salesNote, List<LineInput> input) {
+                                         UUID addressId, String salesNote, List<LineInput> input,
+                                         String belowMoqNote, boolean noteRequired) {
         List<LineInput> lines = input == null ? List.of() : input;
         if (lines.isEmpty() || lines.size() > 50) {
             throw new BusinessException(ErrorCode.PRICING_REQUEST_LINES_INVALID, "A request has 1 to 50 lines",
@@ -764,9 +788,31 @@ public class PricingRequestService {
         if (!faults.isEmpty()) {
             throw new BusinessException(ErrorCode.PRICING_REQUEST_LINES_INVALID, faults.getFirst().message(), faults);
         }
+        // Owner 18/12/2026: below the MOQ is let through with a note; a merge the customer asked for carries the note
+        // the request had and is never refused for it.
+        Map<String, Integer> moqs = moqsOf(found);
+        List<String> belowMoq = !noteRequired ? List.of() : drafts.stream()
+                .filter(d -> moqs.containsKey(d.sku()) && d.cartons() < moqs.get(d.sku()))
+                .map(PricingRequest.LineDraft::sku).distinct().toList();
         PricingDeliveryAddress address = addresses.snapshot(customerId, addressId);
         return new PricingRequest.Draft(customerId, projectId, source, quoteRequestId, fromQuoteId, fromOrderId,
-                amendsOrderId, batchCount, requestedDeliveryDate, dates, address, salesNote, drafts, user.userId());
+                amendsOrderId, batchCount, requestedDeliveryDate, dates, address, salesNote, drafts, user.userId(),
+                belowMoqNote, belowMoq);
+    }
+
+    /**
+     * Each SKU's minimum order quantity, in cartons: the first break of the standard price of the catalogue variant it
+     * was drawn on ({@code CatalogService.standardPrice}, the reference a quote of it starts from). A SKU whose variant
+     * has no standard price has no MOQ and is never below it.
+     */
+    private Map<String, Integer> moqsOf(Map<String, CustomerSku> skus) {
+        Map<String, Integer> moqs = new HashMap<>();
+        skus.forEach((code, sku) -> {
+            if (sku != null && sku.sourceSku() != null) {
+                catalog.standardPrice(sku.sourceSku()).ifPresent(price -> moqs.put(code, price.moq()));
+            }
+        });
+        return moqs;
     }
 
     private Map<String, UomConversion> cartonsOf(List<String> skus) {

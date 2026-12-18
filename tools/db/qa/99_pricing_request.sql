@@ -319,4 +319,29 @@ SELECT pg_temp.expect_fail_any('P41 a revision reason written afterwards',
     ARRAY['tg_pricing_request_revision_reason_frozen', 'ck_pricing_request_revision_reason'], $q$
     UPDATE ordering.pricing_request SET revision_reason = 'khach doi so thung' WHERE id = md5('qa-pr:r1')::uuid $q$);
 
+
+-- ---- the note below the MOQ (V20270421006300, owner 18/12/2026) -------------------------------------------------
+
+CREATE FUNCTION pg_temp.noted(id UUID, number TEXT, note TEXT) RETURNS TEXT LANGUAGE sql AS $$
+    SELECT format($f$
+        INSERT INTO ordering.pricing_request (id, request_number, revision_no, root_id, customer_id, source, status,
+            batch_count, delivery_recipient_name, delivery_phone, delivery_line1, delivery_ward_code, delivery_ward_name,
+            delivery_province_code, delivery_province_name, delivery_country_code, confirmed_by, confirmed_at,
+            route_due_at, below_moq_note)
+        VALUES (%1$L, %2$L, 1, %1$L, %3$L, 'REORDER', 'AWAITING_ROUTE', 1, 'Nguyen Van Nhan', '0901234567',
+            '12 Nguyen Hue', '26734', 'Phuong Ben Nghe', '79', 'Thanh pho Ho Chi Minh', 'VN', %4$L, NOW(),
+            NOW() + interval '8 hours', %5$L)
+        $f$, id, number, r.customer_id, r.user_a, note) FROM qa_ref r
+$$;
+
+SELECT pg_temp.expect_fail('P42 a blank note below the MOQ', 'ck_pricing_request_below_moq_note',
+    pg_temp.noted(md5('qa-pr:moq-blank')::uuid, 'YCG-20261221-9042', '   '));
+SELECT pg_temp.expect_ok('P43 a request with a note below the MOQ',
+    pg_temp.noted(md5('qa-pr:moq')::uuid, 'YCG-20261221-9043', 'khach chot gia don nho') || ';'
+    || pg_temp.line(md5('qa-pr:moq')::uuid, md5('qa-pr:moq-l1')::uuid, 10, '{10}'));
+SELECT pg_temp.expect_fail('P44 the note rewritten', 'tg_pricing_request_below_moq_note_frozen', $q$
+    UPDATE ordering.pricing_request SET below_moq_note = 'khac' WHERE id = md5('qa-pr:moq')::uuid $q$);
+SELECT pg_temp.expect_fail('P45 the note written afterwards', 'tg_pricing_request_below_moq_note_frozen', $q$
+    UPDATE ordering.pricing_request SET below_moq_note = 'muon' WHERE id = md5('qa-pr:r1')::uuid $q$);
+
 ROLLBACK;

@@ -174,7 +174,7 @@ public class PricingCostService {
                 r.status().name(), r.version(), customer, PricingRequestReads.address(r.address()), r.batchCount(),
                 r.requestedDeliveryDate(), r.deliveryDates(), batches,
                 warehouse == null ? null : PricingRequestReads.warehouseRef(warehouse),
-                route == null ? null : route.productionNote(), producerList, lines, totals, null);
+                route == null ? null : route.productionNote(), r.belowMoqNote(), producerList, lines, totals, null);
         return withCopy(facts);
     }
 
@@ -301,9 +301,13 @@ public class PricingCostService {
         if (f.productionNote() != null) {
             b.append('\n').append(t.getString("pricing.facts.note").formatted(f.productionNote()));
         }
+        if (f.belowMoqNote() != null) {
+            b.append('\n').append(t.getString("pricing.facts.belowMoq").formatted(f.belowMoqNote()));
+        }
         return new PricingRequestViews.CostingFacts(f.pricingRequestId(), f.requestNumber(), f.status(), f.version(),
                 f.customer(), f.deliveryAddress(), f.batchCount(), f.requestedDeliveryDate(), f.deliveryDates(),
-                f.batches(), f.warehouse(), f.productionNote(), f.producers(), f.lines(), f.totals(), b.toString());
+                f.batches(), f.warehouse(), f.productionNote(), f.belowMoqNote(), f.producers(), f.lines(), f.totals(),
+                b.toString());
     }
 
     private static String addressLine(PricingRequestViews.DeliveryAddress a) {

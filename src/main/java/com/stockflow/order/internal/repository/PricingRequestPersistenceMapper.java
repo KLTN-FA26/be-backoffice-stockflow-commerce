@@ -33,7 +33,7 @@ public final class PricingRequestPersistenceMapper {
                 PricingRequestSource.valueOf(row.getSource()), row.getSourceQuoteRequestId(),
                 row.getRequotedFromQuoteId(), row.getRequotedFromOrderId(), row.getAmendsOrderId(),
                 PricingRequestStatus.valueOf(row.getStatus()), row.getBatchCount(), row.getRequestedDeliveryDate(),
-                row.getDeliveryDates(), address, row.getSalesNote(), row.getConfirmedBy(), row.getConfirmedAt(), lines,
+                row.getDeliveryDates(), address, row.getSalesNote(), row.getBelowMoqNote(), row.getConfirmedBy(), row.getConfirmedAt(), lines,
                 versions, row.getFingerprint(), row.getRouteDueAt(), row.getRouteRemindedAt(),
                 row.getRouteOverdueNotifiedAt(), row.getCostDueAt(), row.getCostRemindedAt(),
                 row.getCostOverdueNotifiedAt(), row.getCostedAt(), row.getCostedBy(), row.getCostsReusedFromId(),
@@ -66,6 +66,7 @@ public final class PricingRequestPersistenceMapper {
                 r.requotedFromQuoteId(), r.requotedFromOrderId(), r.amendsOrderId(),
                 PricingRequestStatus.AWAITING_ROUTE.name(), r.batchCount(), r.requestedDeliveryDate(),
                 r.deliveryDates(), r.confirmedBy(), r.confirmedAt(), r.routeDueAt(), r.salesNote(), r.revisionReason());
+        row.noteBelowMoq(r.belowMoqNote());
         PricingDeliveryAddress a = r.address();
         row.deliverTo(a.addressId(), a.recipientName(), a.phone(), a.line1(), a.line2(), a.wardCode(), a.wardName(),
                 a.provinceCode(), a.provinceName(), a.countryCode(), a.postalCode(),

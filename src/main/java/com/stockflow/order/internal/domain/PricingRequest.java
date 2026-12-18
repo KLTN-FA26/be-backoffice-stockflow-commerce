@@ -68,11 +68,23 @@ public final class PricingRequest {
     public record Draft(UUID customerId, UUID projectId, PricingRequestSource source, UUID sourceQuoteRequestId,
                         UUID requotedFromQuoteId, UUID requotedFromOrderId, UUID amendsOrderId, int batchCount,
                         LocalDate requestedDeliveryDate, List<LocalDate> deliveryDates, PricingDeliveryAddress address,
-                        String salesNote, List<LineDraft> lines, UUID confirmedBy) {
+                        String salesNote, List<LineDraft> lines, UUID confirmedBy, String belowMoqNote,
+                        List<String> belowMoqSkus) {
 
         public Draft {
             deliveryDates = deliveryDates == null ? List.of() : List.copyOf(deliveryDates);
             lines = lines == null ? List.of() : List.copyOf(lines);
+            belowMoqSkus = belowMoqSkus == null ? List.of() : List.copyOf(belowMoqSkus);
+        }
+
+        /** A draft with no line below its SKU's MOQ and no note about it. */
+        public Draft(UUID customerId, UUID projectId, PricingRequestSource source, UUID sourceQuoteRequestId,
+                     UUID requotedFromQuoteId, UUID requotedFromOrderId, UUID amendsOrderId, int batchCount,
+                     LocalDate requestedDeliveryDate, List<LocalDate> deliveryDates, PricingDeliveryAddress address,
+                     String salesNote, List<LineDraft> lines, UUID confirmedBy) {
+            this(customerId, projectId, source, sourceQuoteRequestId, requotedFromQuoteId, requotedFromOrderId,
+                    amendsOrderId, batchCount, requestedDeliveryDate, deliveryDates, address, salesNote, lines,
+                    confirmedBy, null, List.of());
         }
     }
 
@@ -126,6 +138,8 @@ public final class PricingRequest {
     private final List<LocalDate> deliveryDates;
     private final PricingDeliveryAddress address;
     private final String salesNote;
+    /** Why Sales send a line below its SKU's MOQ (owner 18/12/2026); null when none is. */
+    private final String belowMoqNote;
     private final UUID confirmedBy;
     private final Instant confirmedAt;
     private final List<PricingRequestLine> lines;
@@ -160,7 +174,7 @@ public final class PricingRequest {
                           UUID requotedFromQuoteId, UUID requotedFromOrderId, UUID amendsOrderId,
                           PricingRequestStatus status, int batchCount, LocalDate requestedDeliveryDate,
                           List<LocalDate> deliveryDates, PricingDeliveryAddress address, String salesNote,
-                          UUID confirmedBy, Instant confirmedAt, List<PricingRequestLine> lines,
+                          String belowMoqNote, UUID confirmedBy, Instant confirmedAt, List<PricingRequestLine> lines,
                           List<PricingRoute> routes, String fingerprint, Instant routeDueAt, Instant routeRemindedAt,
                           Instant routeOverdueNotifiedAt, Instant costDueAt, Instant costRemindedAt,
                           Instant costOverdueNotifiedAt, Instant costedAt, UUID costedBy, UUID costsReusedFromId,
@@ -185,6 +199,7 @@ public final class PricingRequest {
         this.deliveryDates = deliveryDates == null ? List.of() : List.copyOf(deliveryDates);
         this.address = Objects.requireNonNull(address, "address");
         this.salesNote = salesNote;
+        this.belowMoqNote = belowMoqNote;
         this.confirmedBy = Objects.requireNonNull(confirmedBy, "confirmedBy");
         this.confirmedAt = Objects.requireNonNull(confirmedAt, "confirmedAt");
         this.lines = lines.stream().sorted(java.util.Comparator.comparingInt(PricingRequestLine::lineNo)).toList();
@@ -284,10 +299,11 @@ public final class PricingRequest {
         List<PricingRequestLine> lines = lines(draft);
         requireDates(draft);
         String note = text(draft.salesNote(), MAX_NOTE, "salesNote");
+        String belowMoq = belowMoqNote(draft);
         return new PricingRequest(id, number, revisionNo, rootId, revisionOfId, draft.customerId(), draft.projectId(),
                 draft.source(), draft.sourceQuoteRequestId(), draft.requotedFromQuoteId(), draft.requotedFromOrderId(),
                 draft.amendsOrderId(), PricingRequestStatus.AWAITING_ROUTE, draft.batchCount(),
-                draft.requestedDeliveryDate(), draft.deliveryDates(), draft.address(), note, draft.confirmedBy(), at,
+                draft.requestedDeliveryDate(), draft.deliveryDates(), draft.address(), note, belowMoq, draft.confirmedBy(), at,
                 lines, List.of(), null, stepDue(calendar, at, routeDueHours), null, null, null, null, null, null, null,
                 null, null, null, null, null, null, null, null, null, null, null, revisionReason, 0);
     }
@@ -806,6 +822,28 @@ public final class PricingRequest {
         return why;
     }
 
+    /**
+     * Owner decision 18/12/2026: a line below its SKU's MOQ is not refused - Sales may have agreed a price for that
+     * order - but it needs a note saying why ({@code belowMoqSkus}, the caller's reading of the catalogue). A note with
+     * no such line is kept as written: it says nothing false.
+     *
+     * @throws BusinessException {@code PRICING_REQUEST_BELOW_MOQ_NOTE_REQUIRED} (field {@code belowMoqNote}, the SKUs
+     *         in details) for a line below its MOQ without a note; {@code VALIDATION_FAILED} for one over
+     *         {@value #MAX_REASON} characters
+     */
+    private static String belowMoqNote(Draft draft) {
+        String note = text(draft.belowMoqNote(), MAX_REASON, "belowMoqNote");
+        if (note == null && !draft.belowMoqSkus().isEmpty()) {
+            String message = "A line is below its SKU's minimum order quantity (" + String.join(", ",
+                    draft.belowMoqSkus()) + "): say why in belowMoqNote";
+            throw new BusinessException(ErrorCode.PRICING_REQUEST_BELOW_MOQ_NOTE_REQUIRED, message,
+                    List.of(new FieldError("belowMoqNote", message,
+                            ErrorCode.PRICING_REQUEST_BELOW_MOQ_NOTE_REQUIRED.name())),
+                    Map.<String, Object>of("skus", draft.belowMoqSkus()));
+        }
+        return note;
+    }
+
     private static String text(String value, int max, String field) {
         String trimmed = value == null || value.isBlank() ? null : value.strip();
         if (trimmed != null && trimmed.length() > max) {
@@ -846,6 +884,7 @@ public final class PricingRequest {
     public List<LocalDate> deliveryDates() { return deliveryDates; }
     public PricingDeliveryAddress address() { return address; }
     public String salesNote() { return salesNote; }
+    public String belowMoqNote() { return belowMoqNote; }
     public UUID confirmedBy() { return confirmedBy; }
     public Instant confirmedAt() { return confirmedAt; }
     /** By line number. */

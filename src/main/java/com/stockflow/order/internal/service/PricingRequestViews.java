@@ -59,7 +59,7 @@ public final class PricingRequestViews {
                          String amendsOrderNumber, UUID customerId, String customerName, String customerCode,
                          UUID projectId, String projectName, int batchCount, LocalDate requestedDeliveryDate,
                          List<LocalDate> deliveryDates, DeliveryAddress deliveryAddress, String salesNote,
-                         List<Line> lines, List<Batch> batches, Route route, List<RouteVersion> routeHistory,
+                         String belowMoqNote, List<Line> lines, List<Batch> batches, Route route, List<RouteVersion> routeHistory,
                          UserRef confirmedBy, Instant confirmedAt, Instant routeDueAt, Instant costDueAt,
                          boolean overdue, Costed costed, Returned returned, Cancelled cancelled, QuoteRef quote,
                          OpenRouteChange openRouteChange, List<String> actions, long version) {
@@ -124,7 +124,8 @@ public final class PricingRequestViews {
     public record Routing(UUID pricingRequestId, String requestNumber, String status, long version, int totalCartons,
                           BigDecimal totalVolumeM3, BigDecimal totalWeightKg, DeliveryAddress deliveryAddress,
                           List<RoutingBatch> batches, List<RoutingWarehouse> warehouses, List<RoutingLine> lines,
-                          Prefill prefill, Route currentRoute, List<RouteVersion> routeHistory) {
+                          Prefill prefill, Route currentRoute, List<RouteVersion> routeHistory,
+                          String belowMoqNote) {
     }
 
     public record RoutingBatch(int batchNo, int cartons, BigDecimal volumeM3) {
@@ -159,7 +160,8 @@ public final class PricingRequestViews {
     public record CostingFacts(UUID pricingRequestId, String requestNumber, String status, long version,
                                CustomerRef customer, DeliveryAddress deliveryAddress, int batchCount,
                                LocalDate requestedDeliveryDate, List<LocalDate> deliveryDates, List<Batch> batches,
-                               WarehouseRef warehouse, String productionNote, List<ProducerRef> producers,
+                               WarehouseRef warehouse, String productionNote, String belowMoqNote,
+                               List<ProducerRef> producers,
                                List<FactLine> lines, Totals totals, String copyText) {
     }
 

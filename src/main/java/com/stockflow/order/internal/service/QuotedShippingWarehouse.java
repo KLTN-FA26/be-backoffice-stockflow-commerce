@@ -131,8 +131,8 @@ public class QuotedShippingWarehouse {
     private boolean chooseRouted(UUID orderId, PricingRoute route) {
         boolean active = warehouses.active().stream().anyMatch(w -> w.id().equals(route.warehouseId()));
         if (!active) {
-            log.warn("Order {}: its route's warehouse {} is no longer active; a route change moves it", orderId,
-                    route.warehouseId());
+            log.warn("Order {}: its route's warehouse {} is no longer active; a route change or Sales' first choice "
+                    + "gives it one (ShippingWarehouseService.awaitsFirstChoice)", orderId, route.warehouseId());
             return false;
         }
         boolean chosen = shippingWarehouses.chooseFirst(orderId, route.warehouseId(), route.lockedBy()).isPresent();

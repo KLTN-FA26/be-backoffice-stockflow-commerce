@@ -187,7 +187,7 @@ public class PricingRequestReads {
                 at(orderNumbers, r.requotedFromOrderId()), r.amendsOrderId(), at(orderNumbers, r.amendsOrderId()),
                 r.customerId(), label == null ? null : label.name(), label == null ? null : label.code(),
                 r.projectId(), project == null ? null : project.name(), r.batchCount(), r.requestedDeliveryDate(),
-                r.deliveryDates(), address(r.address()), r.salesNote(), lines(r.lines(), measures), batches(r, measures),
+                r.deliveryDates(), address(r.address()), r.salesNote(), r.belowMoqNote(), lines(r.lines(), measures), batches(r, measures),
                 r.currentRoute().map(route -> route(r, route, warehouseViews, producerRefs, producersShown, names))
                         .orElse(null),
                 routeHistory(r, warehouseViews, names), user(r.confirmedBy(), names), r.confirmedAt(), r.routeDueAt(),

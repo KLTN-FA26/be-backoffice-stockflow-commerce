@@ -172,7 +172,7 @@ public class PricingRouteService {
                 PricingRequestReads.totalCartons(r), volume, PricingRequestReads.scale(totalWeight),
                 PricingRequestReads.address(r.address()), batches.stream()
                 .map(b -> new PricingRequestViews.RoutingBatch(b.batchNo(), b.cartons(), b.volumeM3())).toList(),
-                warehouseRows, lines, prefill, detail.route(), detail.routeHistory());
+                warehouseRows, lines, prefill, detail.route(), detail.routeHistory(), r.belowMoqNote());
     }
 
     private List<PricingRequestViews.RoutingWarehouse> warehouseRows(BigDecimal volume) {

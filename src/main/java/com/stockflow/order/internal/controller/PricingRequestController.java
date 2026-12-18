@@ -76,14 +76,16 @@ class PricingRequestController {
                       UUID amendsOrderId, @Min(1) @Max(20) int batchCount, LocalDate requestedDeliveryDate,
                       List<LocalDate> deliveryDates, @NotNull UUID deliveryAddressId,
                       @Size(max = 1000) String salesNote,
-                      @NotNull @Size(min = 1, max = 50) List<@Valid @NotNull LineBody> lines) {
+                      @NotNull @Size(min = 1, max = 50) List<@Valid @NotNull LineBody> lines,
+                      @Size(max = 500) String belowMoqNote) {
     }
 
     @Schema(name = "PricingRequestRevision")
     record ReviseBody(@NotNull Long version, @NotBlank @Size(max = 500) String revisionReason,
                       @Min(1) @Max(20) int batchCount, LocalDate requestedDeliveryDate, List<LocalDate> deliveryDates,
                       @NotNull UUID deliveryAddressId, @Size(max = 1000) String salesNote,
-                      @NotNull @Size(min = 1, max = 50) List<@Valid @NotNull LineBody> lines) {
+                      @NotNull @Size(min = 1, max = 50) List<@Valid @NotNull LineBody> lines,
+                      @Size(max = 500) String belowMoqNote) {
     }
 
     /** A cancellation, or a return to Sales from a step. */
@@ -154,7 +156,8 @@ class PricingRequestController {
     @PostMapping("/api/v1/pricing-requests")
     @Operation(summary = "\"Chốt yêu cầu\": confirm a pricing request and forward it to the coordinator "
             + "(AWAITING_ROUTE); from a design request it closes that request. 201; 200 with the request already "
-            + "confirmed by the same requestId or from the same design request")
+            + "confirmed by the same requestId or from the same design request. A line below its SKU's MOQ is let "
+            + "through with belowMoqNote saying why: 400 PRICING_REQUEST_BELOW_MOQ_NOTE_REQUIRED without one")
     @RequiresPermission(resource = OrderResources.PRICING_REQUESTS, action = Action.CREATE)
     public ResponseEntity<ApiResponse<PricingRequestViews.Detail>> create(@Valid @RequestBody CreateBody body,
                                                                          @AuthenticatedUser CurrentUser user) {
@@ -163,14 +166,15 @@ class PricingRequestController {
                 body.requestId(), body.source(), body.customerId(), body.sourceQuoteRequestId(),
                 body.requotedFromQuoteId(), body.requotedFromOrderId(), body.amendsOrderId(), body.batchCount(),
                 body.requestedDeliveryDate(), body.deliveryDates(), body.deliveryAddressId(), body.salesNote(),
-                body.lines().stream().map(LineBody::input).toList()));
+                body.lines().stream().map(LineBody::input).toList(), body.belowMoqNote()));
         return ResponseEntity.status(confirmed.created() ? HttpStatus.CREATED : HttpStatus.OK)
                 .body(ApiResponse.ok(confirmed.request()));
     }
 
     @PostMapping("/api/v1/pricing-requests/{id}/revisions")
     @Operation(summary = "Sales send a corrected request: a new revision AWAITING_ROUTE, the old one SUPERSEDED. 409 "
-            + "PRICING_REQUEST_STATE_INVALID, PRICING_REQUEST_REVISION_NOT_ALLOWED, OPTIMISTIC_LOCK")
+            + "PRICING_REQUEST_STATE_INVALID, PRICING_REQUEST_REVISION_NOT_ALLOWED, OPTIMISTIC_LOCK; 400 "
+            + "PRICING_REQUEST_BELOW_MOQ_NOTE_REQUIRED for a line below its SKU's MOQ without belowMoqNote")
     @RequiresPermission(resource = OrderResources.PRICING_REQUESTS, action = Action.CREATE)
     public ResponseEntity<ApiResponse<PricingRequestViews.Detail>> revise(@PathVariable UUID id,
                                                                          @Valid @RequestBody ReviseBody body,
@@ -179,7 +183,7 @@ class PricingRequestController {
         PricingRequestViews.Detail revision = requests.revise(user, id, new PricingRequestService.Revise(
                 body.version(), body.revisionReason(), body.batchCount(), body.requestedDeliveryDate(),
                 body.deliveryDates(), body.deliveryAddressId(), body.salesNote(),
-                body.lines().stream().map(LineBody::input).toList()));
+                body.lines().stream().map(LineBody::input).toList(), body.belowMoqNote()));
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.ok(revision));
     }
 

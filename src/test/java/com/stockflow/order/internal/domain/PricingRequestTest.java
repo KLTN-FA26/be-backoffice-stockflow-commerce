@@ -89,6 +89,30 @@ class PricingRequestTest {
         assertThat(request.lines()).extracting(PricingRequestLine::lineNo).containsExactly(1, 2);
     }
 
+    static PricingRequest.Draft belowMoq(String note) {
+        return new PricingRequest.Draft(CUSTOMER, null, PricingRequestSource.REORDER, null, null, null, null, 1, null,
+                List.of(), address(), null, List.of(line("SKU-A", 2, List.of(2))), SALES, note, List.of("SKU-A"));
+    }
+
+    @Test
+    void aLineBelowItsMoqIsLetThroughOnlyWithANoteSayingWhy() {
+        for (String none : new String[] {null, "   "}) {
+            assertThatThrownBy(() -> PricingRequest.create(Identifiers.newId(), "YCG-20261221-0002", belowMoq(none),
+                    BusinessHours.standard(), 8, NOW))
+                    .isInstanceOf(BusinessException.class)
+                    .extracting(e -> ((BusinessException) e).errorCode())
+                    .isEqualTo(ErrorCode.PRICING_REQUEST_BELOW_MOQ_NOTE_REQUIRED);
+        }
+        assertThatThrownBy(() -> PricingRequest.create(Identifiers.newId(), "YCG-20261221-0002",
+                belowMoq("x".repeat(PricingRequest.MAX_REASON + 1)), BusinessHours.standard(), 8, NOW))
+                .extracting(e -> ((BusinessException) e).errorCode()).isEqualTo(ErrorCode.VALIDATION_FAILED);
+
+        PricingRequest request = PricingRequest.create(Identifiers.newId(), "YCG-20261221-0002",
+                belowMoq("  Khach chot gia don nho  "), BusinessHours.standard(), 8, NOW);
+        assertThat(request.belowMoqNote()).isEqualTo("Khach chot gia don nho");
+        assertThat(confirmed().belowMoqNote()).isNull();
+    }
+
     @Test
     void aSkuTwiceIsRefused() {
         assertThatThrownBy(() -> PricingRequest.create(Identifiers.newId(), "YCG-20261221-0001",

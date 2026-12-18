@@ -128,7 +128,8 @@ class ShippingWarehouseController {
             + "changes it, or chooses one when that could not be done. The fee is not repriced. Since the quote rework "
             + "(18/12) the Production Coordinator chooses, and only for an order without a pricing request: 409 "
             + "ORDER_SHIPPING_WAREHOUSE_FROM_ROUTE for one drawn from a request (its route's warehouse; a route change "
-            + "moves it)")
+            + "moves it) - except a first choice for one CONFIRMED without a warehouse, its route's warehouse inactive "
+            + "when it was confirmed")
     @RequiresPermission(resource = OrderResources.SHIPPING_WAREHOUSES, action = Action.UPDATE, scope = DataScope.ALL)
     public ApiResponse<ShippingWarehouseService.Coverage> choose(@PathVariable UUID orderId,
                                                                 @Valid @RequestBody ChooseRequest request,

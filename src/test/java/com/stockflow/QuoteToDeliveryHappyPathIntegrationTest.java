@@ -592,6 +592,10 @@ class QuoteToDeliveryHappyPathIntegrationTest {
         for (JsonNode line : prefill.path("lines")) {
             ObjectNode out = lines.addObject().put("sku", line.path("sku").asText())
                     .put("cartons", line.path("cartons").asInt());
+            if (line.hasNonNull("moq") && line.path("cartons").asInt() < line.path("moq").asInt()) {
+                // Owner 18/12/2026: below the SKU's MOQ is let through with Sales' note why.
+                create.put("belowMoqNote", "Khach chot gia cho don nho");
+            }
             if (line.hasNonNull("designId")) {
                 out.put("designId", line.path("designId").asText());
             }

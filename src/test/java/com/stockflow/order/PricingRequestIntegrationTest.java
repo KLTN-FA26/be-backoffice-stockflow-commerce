@@ -161,6 +161,35 @@ class PricingRequestIntegrationTest {
     }
 
     @Test
+    @DisplayName("owner 18/12: a line below its SKU's MOQ is let through with a note saying why (400 without one); the "
+            + "prefill names the MOQ, the detail and the coordinator's routing view show the note")
+    void belowTheMoqWithANote() throws Exception {
+        String sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 50).sku();
+        tx.executeWithoutResult(s -> jdbc.update("""
+                UPDATE catalog.standard_price_tier t SET min_quantity = 20
+                  FROM catalog.standard_price p, product.customer_skus c JOIN product.variants v ON v.id = c.variant_id
+                 WHERE t.standard_price_id = p.id AND p.sku = v.sku AND c.sku = ?
+                   AND t.min_quantity = (SELECT min(t2.min_quantity) FROM catalog.standard_price_tier t2
+                                          WHERE t2.standard_price_id = p.id)""", sku));
+
+        JsonNode draft = data(http.asRole(Role.SALES_STAFF, sales, get(REQUESTS + "/prefill")
+                .param("customerId", customer.toString()).param("skus", sku)).andExpect(status().isOk()));
+        assertThat(draft.at("/lines/0/moq").asInt()).isEqualTo(20);
+
+        send(Role.SALES_STAFF, sales, post(REQUESTS), create(Identifiers.newId(), "REORDER", Map.of(sku, 10)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("PRICING_REQUEST_BELOW_MOQ_NOTE_REQUIRED"));
+        Map<String, Object> body = create(Identifiers.newId(), "REORDER", Map.of(sku, 10));
+        body.put("belowMoqNote", "Khach chot gia don nho");
+        JsonNode created = data(send(Role.SALES_STAFF, sales, post(REQUESTS), body).andExpect(status().isCreated()));
+        assertThat(created.path("belowMoqNote").asText()).isEqualTo("Khach chot gia don nho");
+        assertThat(data(http.asRole(Role.PRODUCTION_COORDINATOR, coordinator, get(REQUESTS + "/"
+                + created.path("id").asText() + "/routing")).andExpect(status().isOk())).path("belowMoqNote").asText())
+                .isEqualTo("Khach chot gia don nho");
+        assertThat(confirm(Map.of(sku, 20)).path("belowMoqNote").isTextual()).as("at the MOQ: no note").isFalse();
+    }
+
+    @Test
     @DisplayName("returned from routing, revised (the old one SUPERSEDED), returned from costing, cancelled")
     void returnReviseCancel() throws Exception {
         String sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 50).sku();
