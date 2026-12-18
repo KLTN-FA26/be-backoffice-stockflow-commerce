@@ -56,7 +56,7 @@ public final class PricingRequest {
     public static final int MAX_REASON = 500;
     /** Longest note Sales or the coordinator give with the request or its route ({@code varchar(1000)}). */
     public static final int MAX_NOTE = 1000;
-    /** The working hours of one policy day, as for the cost requests before ({@link CostRequest#POLICY_HOURS_PER_DAY}). */
+    /** The working hours of one policy day, as the per-SKU cost requests of before counted them. */
     public static final int POLICY_HOURS_PER_DAY = 8;
 
     private static final DateTimeFormatter NUMBER_DAY = DateTimeFormatter.ofPattern("yyyyMMdd");
@@ -706,7 +706,7 @@ public final class PricingRequest {
     /**
      * When a step started at {@code from} is due: {@code policyHours} of the policy's working hours on {@code calendar},
      * each policy day of {@value #POLICY_HOURS_PER_DAY} hours one whole working day of the calendar - the rule the cost
-     * requests had ({@link CostRequest#dueAt}), kept here so it outlives them.
+     * requests of before had, kept here so it outlives them.
      */
     public static Instant stepDue(BusinessHours calendar, Instant from, int policyHours) {
         Objects.requireNonNull(calendar, "calendar");

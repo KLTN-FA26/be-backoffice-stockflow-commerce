@@ -51,21 +51,13 @@ END $$;
 -- ---- the demo seed ---------------------------------------------------------------------------------------------------
 
 SELECT pg_temp.expect_true('C0 the demo seed has customer SKUs', (SELECT count(*) > 0 FROM product.customer_skus));
--- A SKU with no cost in force waits for one: it has the Accountant's open request (the demo's Bánh Mì Việt cup,
--- V20270420002900), and none other is without.
-SELECT pg_temp.expect_true('C1 every ACTIVE customer SKU has one sheet in force today, from 1 carton, or waits for one', NOT EXISTS (
-    SELECT 1 FROM product.customer_skus c
-     WHERE c.status = 'ACTIVE'
-       AND NOT EXISTS (SELECT 1 FROM ordering.cost_request r WHERE r.customer_sku_id = c.id AND r.status = 'OPEN'
-                          AND NOT EXISTS (SELECT 1 FROM ordering.sku_cost_sheet s
-                                           WHERE s.customer_sku_id = c.id
-                                             AND ordering.cost_sheet_valid(s.id,
-                                                     (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)))
-       AND (SELECT count(*) FROM ordering.sku_cost_sheet s
-             WHERE s.customer_sku_id = c.id
-               AND ordering.cost_sheet_valid(s.id, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)
-               AND EXISTS (SELECT 1 FROM ordering.sku_cost_break b
-                            WHERE b.cost_sheet_id = s.id AND b.min_cartons = 1)) <> 1));
+-- The per-SKU cost requests are gone (V20270421002100): a SKU's cost is now a pricing request line's, so a SKU has at
+-- most one sheet in force per request (or, for the SKU-level sheets of before, none of them), never two.
+SELECT pg_temp.expect_true('C1 no customer SKU has two sheets in force of the same pricing request', NOT EXISTS (
+    SELECT 1 FROM ordering.sku_cost_sheet s
+     WHERE s.status = 'ACTIVE'
+     GROUP BY s.customer_sku_id, s.pricing_request_id
+    HAVING count(*) > 1));
 SELECT pg_temp.expect_true('C2 a demo sheet''s history says who entered it', NOT EXISTS (
     SELECT 1 FROM ordering.sku_cost_sheet s
      WHERE s.id = md5('cost-sheet:' || s.sku)::uuid

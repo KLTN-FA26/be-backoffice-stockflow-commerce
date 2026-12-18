@@ -70,7 +70,7 @@ class PricingRequestNotificationListenerTest {
         assertThat(message.category()).isEqualTo("PRICING_REQUEST_FORWARDED");
         assertThat(message.title())
                 .isEqualTo("Yêu cầu tính giá " + NUMBER + "/2 chờ chốt kho và nhà in, hạn 10:30 16/12");
-        assertThat(message.link()).isEqualTo("/sales/pricing-requests/" + id);
+        assertThat(message.link()).isEqualTo("/admin/pricing-requests/" + id);
         assertThat(message.dedupeKey()).isEqualTo("pricing-request:" + id + ":forwarded:2");
     }
 
@@ -94,6 +94,24 @@ class PricingRequestNotificationListenerTest {
         InboxMessage costed = posted(List.of(confirmer, owner));
         assertThat(costed.title()).isEqualTo("Đã có giá yêu cầu " + NUMBER + ": lập báo giá được rồi");
         assertThat(costed.title()).doesNotContain("giá vốn");
+    }
+
+    @Test
+    @DisplayName("Costed where an earlier cost of a SKU had its own band: the Sales Managers are told which SKUs to look "
+            + "at again, besides Sales' notice")
+    void costedWithEarlierBandsTellsTheManagers() {
+        listener.on(new PricingRequestCosted(id, NUMBER, CUSTOMER, confirmer, null, LocalDate.of(2027, 1, 15),
+                List.of("LY-01", "LY-02"), Instant.now()));
+        ArgumentCaptor<Collection<UUID>> recipients = recipients();
+        ArgumentCaptor<InboxMessage> messages = ArgumentCaptor.forClass(InboxMessage.class);
+        verify(inbox, org.mockito.Mockito.times(2)).post(recipients.capture(), messages.capture());
+        assertThat(recipients.getAllValues().get(0)).containsExactly(confirmer, owner);
+        assertThat(recipients.getAllValues().get(1)).containsExactly(manager);
+        InboxMessage bands = messages.getAllValues().get(1);
+        assertThat(bands.title()).isEqualTo("Yêu cầu xin giá " + NUMBER + " đã có giá vốn mới: LY-01, LY-02 từng có "
+                + "biên riêng - xem lại biên");
+        assertThat(bands.dedupeKey()).isEqualTo("pricing-request:" + id + ":costed:bands");
+        assertThat(bands.link()).isEqualTo("/admin/pricing-requests/" + id);
     }
 
     @Test

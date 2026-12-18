@@ -20,12 +20,16 @@ public final class CostSheetSpecs {
     }
 
     /**
-     * The SKU-level sheets in force, one per SKU: the list's rows. A pricing request's sheets (V20270421000300) are that
-     * request's costs, listed with it, not here.
+     * The sheets in force: the list's rows. Since the quote rework (D4) every sheet in force costs a line of a pricing
+     * request - one per SKU and request - and the SKU-level sheets of before are CLOSED, read on a SKU's own history.
      */
     public static Specification<SkuCostSheetJpaEntity> active() {
-        Specification<SkuCostSheetJpaEntity> skuLevel = (root, query, cb) -> cb.isNull(root.get("pricingRequestId"));
-        return Specs.<SkuCostSheetJpaEntity>eq("status", "ACTIVE").and(skuLevel);
+        return Specs.eq("status", "ACTIVE");
+    }
+
+    /** The sheets of pricing request {@code requestId}; null: every request. */
+    public static Specification<SkuCostSheetJpaEntity> pricingRequest(UUID requestId) {
+        return Specs.eq("pricingRequestId", requestId);
     }
 
     public static Specification<SkuCostSheetJpaEntity> customer(UUID customerId) {

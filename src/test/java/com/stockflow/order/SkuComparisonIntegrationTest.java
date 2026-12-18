@@ -16,7 +16,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -33,13 +32,12 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
  * "Compared with the previous version" over HTTP (ADR-0021; B2.2b; KE-HOACH 3.11.4b; BR-Q31): a revised SKU beside
- * the SKU of the design it revises, from a pricing request, a cost sheet and the SKU itself for whoever reads costs -
+ * the SKU of the design it revises, from a cost sheet and the SKU itself for whoever reads costs -
  * with the previous SKU's last cost sheet - and from a quote line for Sales, with no cost anywhere in the answer.
  */
 @SecuredIntegrationTest
@@ -54,7 +52,6 @@ class SkuComparisonIntegrationTest {
 
     private SecuredMvc http;
     private UUID accountant;
-    private UUID manager;
     private UUID sales;
     private UUID customer;
     private CustomerSkuRows.Issued parent;
@@ -66,7 +63,6 @@ class SkuComparisonIntegrationTest {
         http = new SecuredMvc(mvc, decoder);
         StaffFixtures staff = new StaffFixtures(jdbc, tx, entityManager);
         accountant = staff.staff("ACCOUNTANT");
-        manager = staff.staff("SALES_MANAGER");
         sales = staff.staff("SALES_STAFF");
         customer = tx.execute(s -> ReferenceRows.customer(entityManager));
         parent = CustomerSkuRows.issueApproved(jdbc, tx, entityManager, customer, 50);
@@ -76,7 +72,7 @@ class SkuComparisonIntegrationTest {
 
     @Test
     @DisplayName("A revision beside its previous SKU: plates and inks differ, with that SKU's newest cost sheet - from "
-            + "the SKU, its pricing request and its cost sheet alike")
+            + "the SKU and its cost sheet alike")
     void revisionComparedWithCost() throws Exception {
         CostSheetRows.cover(jdbc, tx, entityManager, parent.sku(), 900);
         UUID newest = CostSheetRows.cover(jdbc, tx, entityManager, parent.sku(), 1200);
@@ -98,14 +94,6 @@ class SkuComparisonIntegrationTest {
         assertThat(kept.at("/plateReuse").asText()).isEqualTo("REUSABLE");
         assertThat(kept.at("/plateCount").asInt()).isEqualTo(4);
         assertThat(kept.at("/cost").decimalValue()).isEqualByComparingTo("1500000");
-
-        JsonNode asked = data(http.asRole(Role.SALES_STAFF, sales, post("/api/v1/cost-requests")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(mapper.writeValueAsString(Map.of("sku", revision.sku(), "cartons", List.of(10)))))
-                .andExpect(status().isOk()));
-        JsonNode ofRequest = data(http.asRole(Role.SALES_MANAGER, manager,
-                get("/api/v1/cost-requests/" + asked.path("id").asText() + "/comparison")).andExpect(status().isOk()));
-        assertThat(ofRequest).isEqualTo(ofSku);
 
         UUID sheet = CostSheetRows.cover(jdbc, tx, entityManager, revision.sku());
         JsonNode ofSheet = data(http.asRole(Role.ACCOUNTANT, accountant,
@@ -132,8 +120,6 @@ class SkuComparisonIntegrationTest {
                 .andExpect(status().isNotFound()).andExpect(jsonPath("$.errorCode").value("CUSTOMER_SKU_NOT_FOUND"));
         http.asRole(Role.ACCOUNTANT, accountant, get("/api/v1/cost-sheets/" + UUID.randomUUID() + "/comparison"))
                 .andExpect(status().isNotFound()).andExpect(jsonPath("$.errorCode").value("COST_SHEET_NOT_FOUND"));
-        http.asRole(Role.ACCOUNTANT, accountant, get("/api/v1/cost-requests/" + UUID.randomUUID() + "/comparison"))
-                .andExpect(status().isNotFound());
     }
 
     @Test
@@ -159,8 +145,6 @@ class SkuComparisonIntegrationTest {
         http.asRole(Role.SALES_STAFF, sales, get("/api/v1/customer-skus/" + revision.sku() + "/comparison"))
                 .andExpect(status().isForbidden());
         http.asRole(Role.SALES_STAFF, sales, get("/api/v1/cost-sheets/" + UUID.randomUUID() + "/comparison"))
-                .andExpect(status().isForbidden());
-        http.asRole(Role.SALES_STAFF, sales, get("/api/v1/cost-requests/" + UUID.randomUUID() + "/comparison"))
                 .andExpect(status().isForbidden());
         UUID coordinator = new StaffFixtures(jdbc, tx, entityManager).staff("PRODUCTION_COORDINATOR");
         http.asRole(Role.PRODUCTION_COORDINATOR, coordinator,

@@ -27,16 +27,16 @@ public class CostSheetNoticeQueries {
     /** The notices that run once a working day. */
     public enum Kind { EXPIRY_REMINDER, DIGEST }
 
-    /** A sheet in force ending soon. */
+    /** A sheet in force ending soon, and the pricing request it costs a line of (every sheet in force has one, D4). */
     public record Ending(UUID sheetId, String sku, UUID customerSkuId, UUID customerId, LocalDate validUntil,
-                         boolean ownBand, long version) {
+                         boolean ownBand, long version, UUID pricingRequestId, String pricingRequestNumber) {
     }
 
     /**
      * A sheet a digest is to list.
      *
-     * @param previousOverride the sheet it replaced carried a SKU band of its own and this one is not an extension
-     *                         (an extension carries the band with it, KE-HOACH T1b)
+     * @param previousOverride a cost typed again (ENTERED, ROUTE_CHANGE) whose SKU's previous sheet carried a band of its
+     *                         own (D15: the band is not carried onto a new cost; an extension or a reuse carries it)
      */
     public record Saved(UUID sheetId, String sku, UUID customerId, String origin, Instant enteredAt,
                         boolean previousOverride) {
@@ -52,18 +52,20 @@ public class CostSheetNoticeQueries {
     public List<Ending> endingBetween(LocalDate from, LocalDate to) {
         return jdbc.query("""
                 SELECT s.id, s.sku, s.customer_sku_id, s.customer_id, s.valid_until, s.version,
-                       EXISTS (SELECT 1 FROM ordering.sku_margin_override o WHERE o.cost_sheet_id = s.id) AS own_band
+                       EXISTS (SELECT 1 FROM ordering.sku_margin_override o WHERE o.cost_sheet_id = s.id) AS own_band,
+                       s.pricing_request_id, r.request_number
                   FROM ordering.sku_cost_sheet s
+                  LEFT JOIN ordering.pricing_request r ON r.id = s.pricing_request_id
                  WHERE s.status = 'ACTIVE' AND s.valid_until BETWEEN :from AND :to
                  ORDER BY s.valid_until, s.sku""", new MapSqlParameterSource("from", from).addValue("to", to),
                 (rs, n) -> new Ending(rs.getObject(1, UUID.class), rs.getString(2), rs.getObject(3, UUID.class),
                         rs.getObject(4, UUID.class), rs.getObject(5, LocalDate.class), rs.getBoolean(7),
-                        rs.getLong(6)));
+                        rs.getLong(6), rs.getObject(8, UUID.class), rs.getString(9)));
     }
 
     /**
-     * Of {@code skus}, those in use (KE-HOACH 3.2c T1): an open pricing request (a quote request or Sales waiting for
-     * its cost), a line of a quote still alive (DRAFT, SENT, CHANGES_REQUESTED, ACCEPTED), or a line of an order placed
+     * Of {@code skus}, those in use (KE-HOACH 3.2c T1): a line of a pricing request not finished (waiting for its route
+     * or cost, costed, or quoted), a line of a quote still alive (DRAFT, SENT, CHANGES_REQUESTED, ACCEPTED), or a line of an order placed
      * since {@code ordersSince} and not cancelled.
      */
     public Set<String> inUse(Collection<String> skus, Instant ordersSince) {
@@ -71,7 +73,9 @@ public class CostSheetNoticeQueries {
             return Set.of();
         }
         return new HashSet<>(jdbc.queryForList("""
-                SELECT r.sku FROM ordering.cost_request r WHERE r.status = 'OPEN' AND r.sku IN (:skus)
+                SELECT l.sku FROM ordering.pricing_request_line l
+                  JOIN ordering.pricing_request r ON r.id = l.pricing_request_id
+                 WHERE l.sku IN (:skus) AND r.status IN ('AWAITING_ROUTE', 'AWAITING_COST', 'COSTED', 'QUOTED')
                 UNION
                 SELECT l.sku FROM ordering.quote_line l JOIN ordering.quote q ON q.id = l.quote_id
                  WHERE l.sku IN (:skus) AND q.status::text IN ('DRAFT', 'SENT', 'CHANGES_REQUESTED', 'ACCEPTED')
@@ -90,10 +94,9 @@ public class CostSheetNoticeQueries {
     public List<Saved> notDigested(Instant floor, Instant until) {
         return jdbc.query("""
                 SELECT s.id, s.sku, s.customer_id, s.origin, s.entered_at,
-                       s.origin <> 'EXTENDED' AND EXISTS (
-                           SELECT 1 FROM ordering.sku_cost_sheet p
-                             JOIN ordering.sku_margin_override o ON o.cost_sheet_id = p.id
-                            WHERE p.superseded_by_id = s.id) AS previous_override
+                       s.origin IN ('ENTERED', 'ROUTE_CHANGE') AND EXISTS (
+                           SELECT 1 FROM ordering.sku_margin_override o WHERE o.cost_sheet_id = (""" + PREVIOUS + """
+                           )) AS previous_override
                   FROM ordering.sku_cost_sheet s
                  WHERE s.entered_at > :from AND s.entered_at <= :until
                    AND NOT EXISTS (SELECT 1 FROM ordering.cost_sheet_digest_item i WHERE i.cost_sheet_id = s.id)
@@ -102,6 +105,30 @@ public class CostSheetNoticeQueries {
                 (rs, n) -> new Saved(rs.getObject(1, UUID.class), rs.getString(2), rs.getObject(3, UUID.class),
                         rs.getString(4), rs.getTimestamp(5).toInstant(), rs.getBoolean(6)));
     }
+
+    /**
+     * Of the sheets {@code sheetIds}, the SKUs whose previous sheet - the latest of the same customer SKU entered before
+     * it, of whichever request or none - carried a band of its own (D15): a cost typed again does not carry it, so the
+     * Sales Manager looks at the SKU's band again. Read in the transaction that saved the sheets.
+     */
+    public List<String> skusWithPreviousBand(Collection<UUID> sheetIds) {
+        if (sheetIds.isEmpty()) {
+            return List.of();
+        }
+        return jdbc.queryForList("""
+                SELECT DISTINCT s.sku FROM ordering.sku_cost_sheet s
+                 WHERE s.id IN (:ids) AND EXISTS (
+                       SELECT 1 FROM ordering.sku_margin_override o WHERE o.cost_sheet_id = (""" + PREVIOUS + """
+                       ))
+                 ORDER BY s.sku""", new MapSqlParameterSource("ids", List.copyOf(sheetIds)), String.class);
+    }
+
+    /** The previous sheet of sheet {@code s}'s customer SKU (a correlated subquery on {@code s}). */
+    private static final String PREVIOUS = """
+            SELECT p.id FROM ordering.sku_cost_sheet p
+             WHERE p.customer_sku_id = s.customer_sku_id AND p.id <> s.id
+               AND (p.entered_at, p.id) < (s.entered_at, s.id)
+             ORDER BY p.entered_at DESC, p.id DESC LIMIT 1""";
 
     /**
      * The start of the first digest's window: the oldest a digest looks, so the sheets saved before there was a digest

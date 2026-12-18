@@ -1,8 +1,8 @@
 package com.stockflow.order;
 
 import com.stockflow.common.domain.BusinessCalendar;
-import com.stockflow.order.internal.domain.CostBreak;
 import com.stockflow.order.internal.service.CostSheetService;
+import com.stockflow.support.CostSheetRows;
 import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
@@ -17,7 +17,6 @@ import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
@@ -56,14 +55,13 @@ class CostSheetDateRoundTripIntegrationTest {
                 LocalDate from = today.minusDays(3);
                 LocalDate until = today.plusDays(5);
 
-                CostSheetService.SheetView saved = costSheets.enter(new CostSheetService.EnterCostSheetCommand(sku,
-                        from, until, List.of(new CostBreak(1, BigDecimal.valueOf(900))), null, null), accountant);
+                UUID saved = CostSheetRows.sheet(jdbc, tx, sku, accountant, from, until, new long[][] {{1, 900}});
 
                 Map<String, Object> column = jdbc.queryForMap("SELECT valid_from::text AS valid_from, "
-                        + "valid_until::text AS valid_until FROM ordering.sku_cost_sheet WHERE id = ?", saved.id());
+                        + "valid_until::text AS valid_until FROM ordering.sku_cost_sheet WHERE id = ?", saved);
                 assertThat(column).as("as stored, JVM in %s", zone)
                         .containsEntry("valid_from", from.toString()).containsEntry("valid_until", until.toString());
-                CostSheetService.SheetView read = costSheets.get(saved.id());
+                CostSheetService.SheetView read = costSheets.get(saved);
                 assertThat(read.validFrom()).as("read back, JVM in %s", zone).isEqualTo(from);
                 assertThat(read.validUntil()).as("read back, JVM in %s", zone).isEqualTo(until);
             }

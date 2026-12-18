@@ -19,10 +19,17 @@ import com.stockflow.order.internal.domain.PricingRequestRepository;
 import com.stockflow.order.internal.domain.PricingRoute;
 import com.stockflow.order.internal.domain.PlateSetStatus;
 import com.stockflow.order.internal.entity.SkuCostSheetChangeJpaEntity;
+import com.stockflow.order.internal.repository.CostSheetNoticeQueries;
 import com.stockflow.order.internal.repository.CostSheetPersistenceMapper;
 import com.stockflow.order.internal.repository.PricingRequestQueries;
 import com.stockflow.order.internal.repository.SkuCostSheetChangeJpaRepository;
 import com.stockflow.order.internal.repository.SkuCostSheetJpaRepository;
+import com.stockflow.product.api.BagModel;
+import com.stockflow.product.api.CupModel;
+import com.stockflow.product.api.CustomerSku;
+import com.stockflow.product.api.PrintConfig;
+import com.stockflow.product.api.PrintConfigs;
+import com.stockflow.product.api.ProductModel;
 import com.stockflow.warehouse.api.WarehouseService;
 import com.stockflow.warehouse.api.WarehouseView;
 import org.slf4j.Logger;
@@ -84,6 +91,8 @@ public class PricingCostService {
     private final DesignPrints prints;
     private final DesignService designs;
     private final PlateSetService plateSets;
+    private final PrintConfigs printConfigs;
+    private final CostSheetNoticeQueries sheetNotices;
     private final ApplicationEventPublisher events;
     private final Clock clock;
 
@@ -91,8 +100,8 @@ public class PricingCostService {
                        PricingRequestQueries queries, PricingRequestReads reads, SkuCostSheetJpaRepository sheets,
                        SkuCostSheetChangeJpaRepository sheetChanges, MarginPolicyReader policies,
                        CustomerService customers, WarehouseService warehouses, DesignPrints prints,
-                       DesignService designs, PlateSetService plateSets, ApplicationEventPublisher events,
-                       Clock clock) {
+                       DesignService designs, PlateSetService plateSets, PrintConfigs printConfigs,
+                       CostSheetNoticeQueries sheetNotices, ApplicationEventPublisher events, Clock clock) {
         this.requests = requests;
         this.requestService = requestService;
         this.queries = queries;
@@ -105,6 +114,8 @@ public class PricingCostService {
         this.prints = prints;
         this.designs = designs;
         this.plateSets = plateSets;
+        this.printConfigs = printConfigs;
+        this.sheetNotices = sheetNotices;
         this.events = events;
         this.clock = clock;
     }
@@ -122,6 +133,7 @@ public class PricingCostService {
                 : reads.producerRefs(route.lines().stream().map(PricingRoute.RouteLine::producerId).toList());
         Map<UUID, DesignPrint> printOf = prints.ofSnapshots(r.lines().stream()
                 .map(PricingRequestLine::designSnapshotId).toList());
+        Map<String, String> materials = materials(measures.skus().values());
         List<PricingRequestViews.FactLine> lines = new ArrayList<>();
         BigDecimal volume = BigDecimal.ZERO;
         BigDecimal weight = BigDecimal.ZERO;
@@ -142,7 +154,7 @@ public class PricingCostService {
                     .map(PricingRoute.RouteLine::producerId).orElse(null);
             var sku = measures.skus().get(line.sku());
             lines.add(new PricingRequestViews.FactLine(line.id(), line.lineNo(), line.sku(),
-                    sku == null ? null : sku.name(), sku == null ? null : sku.sourceSku(), null,
+                    sku == null ? null : sku.name(), sku == null ? null : sku.sourceSku(), materials.get(line.sku()),
                     print == null ? null : print.methodCode(), print == null ? null : print.methodName(),
                     print == null ? null : print.layout(), print == null ? null : print.colourCount(),
                     print == null ? List.of() : print.inks().stream().map(i -> new PricingRequestViews.Ink(i.hex(),
@@ -164,6 +176,41 @@ public class PricingCostService {
                 warehouse == null ? null : PricingRequestReads.warehouseRef(warehouse),
                 route == null ? null : route.productionNote(), producerList, lines, totals, null);
         return withCopy(facts);
+    }
+
+    /**
+     * The material of each SKU's product (kraft, white paper, clear PET...), from the active template of the variant it
+     * was drawn on ({@code product :: api PrintConfigs}: the template's model carries it). A SKU whose variant has no
+     * active template any more has none here; one read per product.
+     */
+    private Map<String, String> materials(java.util.Collection<CustomerSku> skus) {
+        Map<UUID, List<PrintConfig>> byProduct = new HashMap<>();
+        Map<String, String> materials = new HashMap<>();
+        for (CustomerSku sku : skus) {
+            if (sku.productId() == null || sku.sourceVariantId() == null) {
+                continue;
+            }
+            List<PrintConfig> configs = byProduct.computeIfAbsent(sku.productId(), this::activeTemplates);
+            configs.stream().filter(c -> sku.sourceVariantId().equals(c.variantId())).findFirst()
+                    .map(c -> materialOf(c.model())).ifPresent(m -> materials.put(sku.sku(), m));
+        }
+        return materials;
+    }
+
+    private List<PrintConfig> activeTemplates(UUID productId) {
+        try {
+            return printConfigs.activeOfProduct(productId);
+        } catch (RuntimeException unavailable) {
+            log.debug("Templates of product {} not available: {}", productId, unavailable.getMessage());
+            return List.of();
+        }
+    }
+
+    static String materialOf(ProductModel model) {
+        if (model instanceof BagModel bag) {
+            return bag.material();
+        }
+        return model instanceof CupModel cup ? cup.material() : null;
     }
 
     private PricingRequestViews.FactPlateSet plateSet(String sku, UUID customerId) {
@@ -294,8 +341,10 @@ public class PricingCostService {
             sheetChanges.save(new SkuCostSheetChangeJpaEntity(Identifiers.newId(), sheet.id(), sheet.sku(),
                     CostSheet.Origin.ENTERED.name(), user.userId(), now, sheet.note()));
         }
+        // D15: a cost typed again carries no SKU band; the Sales Manager is told which SKUs had one on their last cost.
+        List<String> bandsToReview = sheetNotices.skusWithPreviousBand(entered.stream().map(CostSheet::id).toList());
         events.publishEvent(new PricingRequestCosted(request.id(), request.requestNumber(), request.customerId(),
-                request.confirmedBy(), null, validUntil, List.of(), now));
+                request.confirmedBy(), null, validUntil, bandsToReview, now));
         log.info("Pricing request {} costed ({} line(s), valid until {})", request.requestNumber(), entered.size(),
                 validUntil);
         return costs(user, id);

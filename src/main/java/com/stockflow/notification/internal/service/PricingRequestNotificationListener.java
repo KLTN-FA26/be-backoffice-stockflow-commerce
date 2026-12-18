@@ -37,7 +37,9 @@ import java.util.UUID;
  *   <li>{@code PRICING_REQUEST_ROUTED}: the route was locked or corrected and costs are awaited - the Accountants,
  *       holders of {@value #ACCOUNTANT}; a route whose costs were reused tells nobody here, the costed notice does;</li>
  *   <li>{@code PRICING_REQUEST_COSTED} and {@code PRICING_REQUEST_RETURNED}: Sales - whoever looks after the customer
- *       today ({@link SalesNotices}) and the one who confirmed it;</li>
+ *       today ({@link SalesNotices}) and the one who confirmed it; a costed request whose new cost leaves behind a SKU
+ *       band an earlier sheet of the same SKU had (D15: a cost typed again is looked at again) also tells the Sales
+ *       Managers, naming those SKUs;</li>
  *   <li>{@code PRICING_REQUEST_DUE_SOON} / {@code _OVERDUE}: the holders of the step it waits in; an overdue one also the
  *       Sales Managers, who watch the queues.</li>
  * </ul>
@@ -55,7 +57,8 @@ class PricingRequestNotificationListener {
     static final String COORDINATOR = "production-pricing-routes:UPDATE";
     /** Who costs: the Accountant (and the System Admin). */
     static final String ACCOUNTANT = "sales-cost-sheets:CREATE";
-    static final String LINK = "/sales/pricing-requests/";
+    /** The back office's screen of one request, as the other notices of this module link theirs ({@code /admin/...}). */
+    static final String LINK = "/admin/pricing-requests/";
     static final String SOURCE = "PRICING_REQUEST";
 
     private static final Locale VI = Locale.forLanguageTag("vi");
@@ -89,6 +92,10 @@ class PricingRequestNotificationListener {
     public void on(PricingRequestCosted event) {
         post(salesOf(event.customerId(), event.confirmedBy()), costed(event),
                 "Pricing request " + event.pricingRequestId() + " costed");
+        if (!event.skusWithPreviousOverride().isEmpty()) {
+            post(sales.managers(), bandsToReview(event), "Pricing request " + event.pricingRequestId()
+                    + " costed (SKU bands)");
+        }
     }
 
     @ApplicationModuleListener
@@ -157,6 +164,14 @@ class PricingRequestNotificationListener {
     static InboxMessage costed(PricingRequestCosted event) {
         return message("PRICING_REQUEST_COSTED", InboxSeverity.INFO, event.pricingRequestId(),
                 texts().getString("inbox.pricing.costed.title").formatted(event.requestNumber()), "costed");
+    }
+
+    /** What the Sales Manager reads: which SKUs had a band of their own on an earlier cost. SKUs only, no figure. */
+    static InboxMessage bandsToReview(PricingRequestCosted event) {
+        return message("PRICING_REQUEST_COSTED", InboxSeverity.INFO, event.pricingRequestId(),
+                texts().getString("inbox.pricing.costed-bands.title").formatted(event.requestNumber(),
+                        String.join(", ", event.skusWithPreviousOverride().stream().map(LogSafe::text).toList())),
+                "costed:bands");
     }
 
     static InboxMessage returned(PricingRequestReturned event) {

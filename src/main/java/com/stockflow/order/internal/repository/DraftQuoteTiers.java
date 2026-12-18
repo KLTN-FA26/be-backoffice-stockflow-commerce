@@ -40,23 +40,4 @@ public class DraftQuoteTiers {
         return rows.stream().map(r -> new DraftTier((UUID) r[0], (String) r[1], (UUID) r[2], (UUID) r[3],
                 (String) r[4], ((Number) r[5]).intValue(), (BigDecimal) r[6])).toList();
     }
-
-    /**
-     * The DRAFT quotes not waiting for a price review with a line of {@code sku} not priced yet (B2.3: what a cost newly
-     * published can price), oldest number first. A KEEP line is never priced again.
-     */
-    public List<UUID> unpricedDraftsOf(String sku) {
-        @SuppressWarnings("unchecked")
-        List<Object> rows = entityManager.createNativeQuery("""
-                SELECT DISTINCT q.id, q.quote_number
-                  FROM ordering.quote q
-                  JOIN ordering.quote_line l ON l.quote_id = q.id
-                 WHERE q.status = 'DRAFT' AND q.price_review = 'NONE'
-                   AND l.sku = :sku AND l.cartons IS NOT NULL
-                   AND l.line_role IS DISTINCT FROM 'KEEP'
-                   AND NOT EXISTS (SELECT 1 FROM ordering.quote_price_tier t WHERE t.quote_line_id = l.id)
-                 ORDER BY q.quote_number
-                """).setParameter("sku", sku).getResultList();
-        return rows.stream().map(r -> (UUID) ((Object[]) r)[0]).toList();
-    }
 }

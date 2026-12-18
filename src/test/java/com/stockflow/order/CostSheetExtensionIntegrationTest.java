@@ -6,15 +6,17 @@ import com.stockflow.common.domain.BusinessCalendar;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.security.Role;
-import com.stockflow.contracts.CostSheetPublished;
-import com.stockflow.order.internal.domain.CostBreak;
 import com.stockflow.order.internal.domain.MarginPair;
+import com.stockflow.order.internal.domain.PricingRequest;
+import com.stockflow.order.internal.domain.PricingRequestRepository;
+import com.stockflow.order.internal.repository.SkuCostSheetJpaRepository;
 import com.stockflow.order.internal.service.CostSheetService;
 import com.stockflow.order.internal.service.MarginPolicyService;
 import com.stockflow.support.CostSheetRows;
 import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
+import com.stockflow.support.PricingRequests;
 import com.stockflow.support.RedisContainer;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.SecuredMvc;
@@ -31,8 +33,6 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.springframework.test.context.event.ApplicationEvents;
-import org.springframework.test.context.event.RecordApplicationEvents;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -59,14 +59,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * "Gia hạn giá vốn" over HTTP with security on (ADR-0021; KE-HOACH 3.2c T1b; BR-Q36; B2.8): one click keeps the
- * figures, gives a new validity from today, records who clicked, carries the SKU band, fulfils the open pricing
- * request; only the Accountant (and the administrator) may; an extension racing an entry of the same SKU leaves one
- * sheet in force.
+ * figures, gives a new validity from today, records who clicked, carries the SKU band; a pricing request's sheet only
+ * while the request is COSTED or QUOTED (quote rework §4.4); only the Accountant (and the administrator) may; two
+ * extensions racing leave one sheet in force.
  */
 @IntegrationTest
 @Import({PostgresContainer.class, RedisContainer.class})
 @AutoConfigureMockMvc
-@RecordApplicationEvents
 @TestPropertySource(properties = {"stockflow.security.enabled=true", "stockflow.upload-inspection.enabled=false",
         "stockflow.catalog.projection-retry-ms=3600000"})
 class CostSheetExtensionIntegrationTest {
@@ -77,7 +76,8 @@ class CostSheetExtensionIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired TransactionTemplate tx;
     @Autowired EntityManager entityManager;
-    @Autowired ApplicationEvents events;
+    @Autowired PricingRequestRepository requests;
+    @Autowired SkuCostSheetJpaRepository sheetRows;
     @Autowired CostSheetService costSheets;
     @Autowired MarginPolicyService marginPolicies;
 
@@ -147,14 +147,6 @@ class CostSheetExtensionIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.margin_policy_change WHERE cost_sheet_id = ? "
                 + "AND changed_by = ?", Long.class, id, accountant)).as("the band history says who moved it")
                 .isEqualTo(2L);
-        assertThat(events.stream(CostSheetPublished.class).filter(e -> e.costSheetId().equals(id)))
-                .singleElement().satisfies(e -> {
-                    assertThat(e.origin()).isEqualTo("EXTENDED");
-                    assertThat(e.enteredBy()).isEqualTo(accountant);
-                    assertThat(e.previousOverride()).as("the band came along: nothing to look at again").isFalse();
-                    assertThat(e.sourceSku()).isNull();
-                });
-
         // The old sheet is replaced: extending it again names the sheet in force.
         extend(Role.ACCOUNTANT, accountant, old, version + 1).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("COST_SHEET_SUPERSEDED"))
@@ -162,25 +154,40 @@ class CostSheetExtensionIntegrationTest {
     }
 
     @Test
-    @DisplayName("An expired sheet is extended: valid again from today; the open pricing request it now prices is "
-            + "fulfilled by it")
-    void expiredSheetExtendedFulfilsTheRequest() throws Exception {
+    @DisplayName("An expired sheet is extended: valid again from today, no band to carry")
+    void expiredSheetExtended() throws Exception {
         UUID old = CostSheetRows.sheet(jdbc, tx, sku, accountant, today.minusDays(40), today.minusDays(5),
                 new long[][] {{1, 900}});
-        UUID request = UUID.fromString(data(http.asRole(Role.SALES_STAFF, sales, post("/api/v1/cost-requests")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"sku\":\"" + sku + "\",\"cartons\":[10]}"))
-                .andExpect(status().isOk())).at("/id").asText());
-        assertThat(statusOf(request)).isEqualTo("OPEN");
-
         JsonNode extended = data(extend(Role.SYSTEM_ADMIN, staffOf("SYSTEM_ADMIN"), old, 0)
                 .andExpect(status().isOk()));
-        UUID id = UUID.fromString(extended.at("/id").asText());
         assertThat(extended.at("/state").asText()).isEqualTo("VALID");
         assertThat(absent(extended.at("/override"))).as("the old sheet had no band").isTrue();
-        assertThat(statusOf(request)).isEqualTo("FULFILLED");
-        assertThat(events.stream(CostSheetPublished.class).filter(e -> e.costSheetId().equals(id)))
-                .singleElement().satisfies(e -> assertThat(e.fulfilledRequestIds()).containsExactly(request));
+    }
+
+    @Test
+    @DisplayName("§4.4: a pricing request's sheet is extended while the request is COSTED - the extension stays the "
+            + "request's - and refused once the request is no longer COSTED or QUOTED")
+    void aRequestsSheetExtendsWhileCosted() throws Exception {
+        PricingRequests fixture = new PricingRequests(requests, sheetRows, tx, jdbc, entityManager);
+        PricingRequest routed = fixture.routed(fixture.confirmed(customer, sku), com.stockflow.support.DemoData
+                .WAREHOUSE_HCM, Map.of(sku, fixture.producer()));
+        PricingRequest costed = fixture.costed(routed, Map.of(sku, 1300L), today.plusDays(5));
+        UUID old = jdbc.queryForObject("SELECT id FROM ordering.sku_cost_sheet WHERE pricing_request_id = ? AND sku = ?",
+                UUID.class, costed.id(), sku);
+
+        JsonNode extended = data(extend(Role.ACCOUNTANT, accountant, old, 0).andExpect(status().isOk()));
+        UUID id = UUID.fromString(extended.at("/id").asText());
+        assertThat(extended.at("/origin").asText()).isEqualTo("EXTENDED");
+        assertThat(extended.at("/pricingRequestId").asText()).isEqualTo(costed.id().toString());
+        assertThat(extended.at("/pricingRequestNumber").asText()).isEqualTo(costed.requestNumber());
+        assertThat(jdbc.queryForObject("SELECT pricing_request_id FROM ordering.sku_cost_sheet WHERE id = ?",
+                UUID.class, id)).isEqualTo(costed.id());
+
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE ordering.pricing_request SET status = 'CANCELLED', "
+                + "cancelled_at = NOW(), cancelled_by = ?, cancel_reason = 'khach thoi' WHERE id = ?", accountant,
+                costed.id()));
+        extend(Role.ACCOUNTANT, accountant, id, 0).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("PRICING_REQUEST_STATE_INVALID"));
     }
 
     @Test
@@ -218,8 +225,8 @@ class CostSheetExtensionIntegrationTest {
         extend(Role.SALES_MANAGER, manager, old, 0).andExpect(status().isForbidden());
         extend(Role.PRODUCTION_COORDINATOR, staffOf("PRODUCTION_COORDINATOR"), old, 0)
                 .andExpect(status().isForbidden());
-        for (String read : List.of("/api/v1/cost-sheets/expiring", "/api/v1/customer-skus/" + sku
-                + "/cost-copy-candidates", "/api/v1/cost-requests/by-quote-request/" + UUID.randomUUID())) {
+        for (String read : List.of("/api/v1/cost-sheets/expiring",
+                "/api/v1/customer-skus/" + sku + "/cost-copy-candidates")) {
             http.asRole(Role.SALES_STAFF, sales, get(read)).andExpect(status().isForbidden());
         }
         extend(Role.ACCOUNTANT, accountant, old, 7).andExpect(status().isConflict())
@@ -240,47 +247,38 @@ class CostSheetExtensionIntegrationTest {
     }
 
     @Test
-    @DisplayName("An extension races an entry of the same SKU: they queue on cost-sheet:<sku>, no deadlock, one sheet "
-            + "in force at the end - the later one, or the extension refused because the entry replaced its sheet")
-    void extensionRacesAnEntry() throws Exception {
-        for (int round = 0; round < 3; round++) {
-            UUID old = CostSheetRows.sheet(jdbc, tx, sku, accountant, today, today.plusDays(5),
-                    new long[][] {{1, 700 + round}});
-            CyclicBarrier start = new CyclicBarrier(2);
-            ExecutorService pool = Executors.newFixedThreadPool(2);
-            try {
-                Future<UUID> extension = pool.submit(() -> {
+    @DisplayName("Two extensions of one sheet at the same moment: the sheet's row lock queues them, the first is in "
+            + "force, the second refused (its version is stale, or its sheet replaced), nothing doubled")
+    void twoExtensionsAtOnce() throws Exception {
+        UUID old = CostSheetRows.sheet(jdbc, tx, sku, accountant, today, today.plusDays(5), new long[][] {{1, 700}});
+        CyclicBarrier start = new CyclicBarrier(2);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            List<Future<UUID>> runs = new ArrayList<>();
+            for (int i = 0; i < 2; i++) {
+                runs.add(pool.submit(() -> {
                     start.await(10, TimeUnit.SECONDS);
                     return costSheets.extend(old, 0, accountant).id();
-                });
-                Future<UUID> entry = pool.submit(() -> {
-                    start.await(10, TimeUnit.SECONDS);
-                    return costSheets.enter(new CostSheetService.EnterCostSheetCommand(sku, today, today.plusDays(20),
-                            List.of(new CostBreak(1, BigDecimal.valueOf(650))), null, null), accountant).id();
-                });
-                UUID entered = entry.get(30, TimeUnit.SECONDS);
-                UUID extended = null;
-                try {
-                    extended = extension.get(30, TimeUnit.SECONDS);
-                } catch (ExecutionException refused) {
-                    assertThat(refused.getCause()).isInstanceOf(BusinessException.class);
-                    assertThat(((BusinessException) refused.getCause()).errorCode())
-                            .isEqualTo(ErrorCode.COST_SHEET_SUPERSEDED);
-                }
-                List<UUID> active = jdbc.queryForList("SELECT id FROM ordering.sku_cost_sheet WHERE sku = ? AND "
-                        + "status = 'ACTIVE'", UUID.class, sku);
-                assertThat(active).hasSize(1);
-                if (extended == null) {
-                    assertThat(active).containsExactly(entered);
-                } else {
-                    // Both saved in turn: whichever came second is in force, and replaced the first.
-                    UUID first = active.get(0).equals(entered) ? extended : entered;
-                    assertThat(jdbc.queryForObject("SELECT superseded_by_id FROM ordering.sku_cost_sheet WHERE id = ?",
-                            UUID.class, first)).isEqualTo(active.get(0));
-                }
-            } finally {
-                pool.shutdownNow();
+                }));
             }
+            List<UUID> saved = new ArrayList<>();
+            int refused = 0;
+            for (Future<UUID> run : runs) {
+                try {
+                    saved.add(run.get(30, TimeUnit.SECONDS));
+                } catch (ExecutionException e) {
+                    assertThat(e.getCause()).isInstanceOf(BusinessException.class);
+                    assertThat(((BusinessException) e.getCause()).errorCode())
+                            .isIn(ErrorCode.OPTIMISTIC_LOCK, ErrorCode.COST_SHEET_SUPERSEDED);
+                    refused++;
+                }
+            }
+            assertThat(saved).hasSize(1);
+            assertThat(refused).isEqualTo(1);
+            assertThat(jdbc.queryForList("SELECT id FROM ordering.sku_cost_sheet WHERE sku = ? AND status = 'ACTIVE'",
+                    UUID.class, sku)).containsExactlyElementsOf(saved);
+        } finally {
+            pool.shutdownNow();
         }
     }
 
@@ -289,10 +287,6 @@ class CostSheetExtensionIntegrationTest {
     private ResultActions extend(Role role, UUID user, UUID sheet, long version) throws Exception {
         return http.asRole(role, user, post("/api/v1/cost-sheets/" + sheet + "/extension")
                 .contentType(MediaType.APPLICATION_JSON).content("{\"version\":" + version + "}"));
-    }
-
-    private String statusOf(UUID request) {
-        return jdbc.queryForObject("SELECT status FROM ordering.cost_request WHERE id = ?", String.class, request);
     }
 
     private UUID staffOf(String role) {

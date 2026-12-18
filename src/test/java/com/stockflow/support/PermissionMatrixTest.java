@@ -771,10 +771,7 @@ class PermissionMatrixTest {
             Map.entry("production-plate-sets:READ", Set.of(Role.SALES_MANAGER, Role.ACCOUNTANT,
                     Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
             Map.entry("production-plate-sets:UPDATE", Set.of(Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
-            Map.entry("sales-cost-requests:READ", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER, Role.ACCOUNTANT,
-                    Role.SYSTEM_ADMIN)),
-            Map.entry("sales-cost-requests:CREATE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
-            Map.entry("sales-cost-requests:UPDATE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            // sales-cost-requests:* went with the per-SKU cost requests (V20270421002100).
             // V20270421000700 (quote rework 18/12): Sales confirm pricing requests; the coordinator routes them and asks
             // for route changes; the Accountant costs them; the Sales Manager approves a change whose cost rose. Sales
             // Staff never read a route: it names the producer (B6).

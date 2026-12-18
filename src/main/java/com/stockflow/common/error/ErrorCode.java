@@ -472,11 +472,6 @@ public enum ErrorCode {
     PLATE_SET_INVALID("The plate set details are not valid", 400),
     /** ADR-0021 (3.11.8): no plate set with this id. */
     PLATE_SET_NOT_FOUND("Plate set not found", 404),
-    /**
-     * ADR-0021 (BR-Q20): the pricing request is no longer open - priced or cancelled already. Sales see it, so the
-     * message names no cost. {@code details.status}.
-     */
-    COST_REQUEST_NOT_OPEN("This pricing request is no longer open", 409),
     // --- Quote rework 18/12: pricing requests, their routes and route changes (THIET-KE-BE §6) ---
     /** No pricing request by that id, or not one the caller may see. */
     PRICING_REQUEST_NOT_FOUND("Pricing request not found", 404),
@@ -1423,8 +1418,6 @@ public enum ErrorCode {
     /** HOP-DONG-API-2 LE: a delivery batch is estimated only while nothing of it was handed over and it is not closed. */
     LOAD_ESTIMATE_BATCH_NOT_ELIGIBLE("Only a delivery batch with nothing handed over and not closed can be estimated",
             409),
-    /** HOP-DONG-API-2 SE: the Sales shipping estimate of a quote, before any order exists. */
-    QUOTE_SHIPPING_ESTIMATE_NOTHING_ESTIMABLE("No line has a carton with a size and weight to estimate", 422),
     QUOTE_SHIPPING_ESTIMATE_NO_VEHICLE_TYPE("No active vehicle type to estimate with", 409),
     QUOTE_SHIPPING_ESTIMATE_TOO_MANY_CARTONS("Too many cartons to estimate at once", 422),
     // ---- The shipping fee from the vehicle budget (shipping fee plan 2026-12-01, HOP-DONG-API §3.1; VC-1 .. VC-15)
@@ -1432,9 +1425,6 @@ public enum ErrorCode {
     QUOTE_DELIVERY_ADDRESS_REQUIRED("Choose the delivery address before sending the quote", 422),
     /** VC-7, O-22: the order needs a recipient, a phone and a ward ({@code OrderAddressSnapshot}), so the quote does. */
     QUOTE_DELIVERY_ADDRESS_INCOMPLETE("The delivery address needs a recipient, a phone number and a ward", 422),
-    /** VC-9: the warehouse the goods should leave from gives the route the vehicles are priced on. */
-    QUOTE_ORIGIN_WAREHOUSE_REQUIRED("Choose the warehouse the goods should leave from before sending the quote", 422),
-    QUOTE_ORIGIN_WAREHOUSE_INACTIVE("The warehouse chosen is no longer active", 409),
     /** VC-1, VC-2: the fee line is the sum of the lines' surcharges per carton, so it is never typed beside them. */
     QUOTE_SHIPPING_FEE_DERIVED("The shipping fee is the sum of the per-carton surcharges of the lines; it is not typed",
             400),
@@ -1444,12 +1434,6 @@ public enum ErrorCode {
      */
     QUOTE_CARTON_PRICE_NOT_DIVISIBLE("The price of a carton does not divide by its pieces; choose a price that does",
             400),
-    /** VC-2: every carton line carries its surcharge (0 allowed) before the quote is sent. */
-    QUOTE_SHIPPING_SURCHARGE_MISSING("Every line needs its shipping surcharge per carton (0 is allowed) before sending",
-            422),
-    /** VC-14, HOP-DONG-API §1.8: the budget snapshotted at send must be of the offer as it is. */
-    QUOTE_SHIPPING_ESTIMATE_STALE("Estimate the shipping budget again: the lines, the batches, the address or the "
-            + "warehouse changed since", 409),
     /**
      * VC-16: the customer accepts the offer at the cartons Sales set, or asks for a revision; the shipping fee and its
      * budget were reckoned on exactly those cartons and batches.

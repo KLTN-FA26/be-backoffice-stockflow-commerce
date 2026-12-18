@@ -245,14 +245,6 @@ public final class OrderResources {
     public static final String MARGIN_POLICIES = "sales-margin-policies";
 
     /**
-     * Pricing requests, the Accountant's queue (ADR-0021, BR-Q20): READ for Sales (their own customers, checked by the
-     * service as for quotes), the Sales Manager, the Accountant and the administrator; CREATE ("ask for a cost") and
-     * UPDATE (cancel) for Sales, the Sales Manager and the administrator. Seeded by V20270420000400; declared by
-     * {@code CostRequestController}.
-     */
-    public static final String COST_REQUESTS = "sales-cost-requests";
-
-    /**
      * A customer's sales history, the short card with no cost (owner's table LUONG-NGHIEP-VU §6, decision 16/12/2026):
      * READ for Sales Staff (the customers they act for, checked by the service), the Sales Manager, the Accountant and
      * the administrator; never the Production Coordinator nor the customer. Seeded by V20270420002410; declared by

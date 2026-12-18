@@ -40,10 +40,8 @@ SELECT pg_temp.expect_true('MP4 the plate sets are read as the costs are, kept b
     AND pg_temp.holders('production-plate-sets:READ')
         = ARRAY['ACCOUNTANT', 'PRODUCTION_COORDINATOR', 'SALES_MANAGER', 'SYSTEM_ADMIN']
     AND pg_temp.holders('production-plate-sets:UPDATE') = ARRAY['PRODUCTION_COORDINATOR', 'SYSTEM_ADMIN']);
-SELECT pg_temp.expect_true('MP5 Sales ask for and cancel pricing requests; the Accountant reads them',
-    pg_temp.holders('sales-cost-requests:READ') = ARRAY['ACCOUNTANT', 'SALES_MANAGER', 'SALES_STAFF', 'SYSTEM_ADMIN']
-    AND pg_temp.holders('sales-cost-requests:CREATE') = ARRAY['SALES_MANAGER', 'SALES_STAFF', 'SYSTEM_ADMIN']
-    AND pg_temp.holders('sales-cost-requests:UPDATE') = ARRAY['SALES_MANAGER', 'SALES_STAFF', 'SYSTEM_ADMIN']);
+SELECT pg_temp.expect_true('MP5 the per-SKU cost requests'' permission is gone (V20270421002100)',
+    NOT EXISTS (SELECT 1 FROM identity.permission WHERE resource = 'sales-cost-requests'));
 SELECT pg_temp.expect_true('MP6 the margin report is the Sales Manager''s, the Accountant''s and the admin''s',
     pg_temp.holders('reporting-margins:VIEW_PAGE') = ARRAY['ACCOUNTANT', 'SALES_MANAGER', 'SYSTEM_ADMIN']
     AND pg_temp.holders('reporting-margins:READ') = ARRAY['ACCOUNTANT', 'SALES_MANAGER', 'SYSTEM_ADMIN']);
@@ -53,12 +51,12 @@ SELECT pg_temp.expect_true('MP7 Sales Staff hold neither the costs, the percents
                   JOIN identity.permission p ON p.id = rp.permission_id
                  WHERE r.code = 'SALES_STAFF' AND p.resource IN ('sales-cost-sheets', 'sales-margin-policies',
                                                                  'production-plate-sets', 'reporting-margins')));
-SELECT pg_temp.expect_true('MP8 the customer holds none of the five resources',
+SELECT pg_temp.expect_true('MP8 the customer holds none of the four resources',
     NOT EXISTS (SELECT 1 FROM identity.role_permission rp
                   JOIN identity.app_role r ON r.id = rp.role_id
                   JOIN identity.permission p ON p.id = rp.permission_id
                  WHERE r.code = 'CUSTOMER' AND p.resource IN ('sales-cost-sheets', 'sales-margin-policies',
-                     'production-plate-sets', 'sales-cost-requests', 'reporting-margins')));
+                     'production-plate-sets', 'reporting-margins')));
 SELECT pg_temp.expect_true('MP9 sales-pricing-settings is gone with B2.5 (V20270420002110)',
     NOT EXISTS (SELECT 1 FROM identity.permission WHERE resource = 'sales-pricing-settings'));
 -- A fresh database keeps no "before"; here: each role that gained a grant was last stamped by a migration.
