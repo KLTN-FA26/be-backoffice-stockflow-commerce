@@ -142,6 +142,23 @@ public class ProductionOrderService {
     private final ProductionNeedBy needBy;
     private final ProducerPrintCapability printCapability;
     private final PlateSetService plateSets;
+    /** Quote rework 18/12 (D7): the producer a pricing request's route gives an order line. */
+    private com.stockflow.order.internal.repository.RouteProducerQueries routeQueries;
+
+    /** Set by the container; a service built by hand (unit tests) reads no route - every line is free. */
+    @org.springframework.beans.factory.annotation.Autowired
+    void routes(com.stockflow.order.internal.repository.RouteProducerQueries routeQueries) {
+        this.routeQueries = routeQueries;
+    }
+
+    /** Order line id to its routed producer; empty for lines no route names. */
+    private final RoutedProducers routes = lineIds -> routeQueries == null || lineIds.isEmpty() ? Map.of()
+            : routeQueries.producersOf(lineIds);
+
+    @FunctionalInterface
+    private interface RoutedProducers {
+        Map<UUID, UUID> producersOf(java.util.Collection<UUID> orderLineIds);
+    }
 
     ProductionOrderService(ProductionOrderRepository productionOrders, ProductionOrderReceiptRepository receipts,
                            ProductionOrderSearch search, OrderRepository orders, SalesContractRepository contracts,
@@ -210,13 +227,24 @@ public class ProductionOrderService {
         DeliveryBatch batch = contract.schedule().stream().filter(b -> b.seq() == batchSeq).findFirst()
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "Order %s has no delivery batch %d"
                         .formatted(order.orderNumber(), batchSeq)));
-        Producer producer = activeProducer(producerId);
         Map<UUID, Integer> lacking = lacking(order, contract.schedule(), batch, null);
         if (lacking.values().stream().noneMatch(cartons -> cartons > 0)) {
             throw new BusinessException(ErrorCode.PRODUCTION_ORDER_NOTHING_SHORT, ("Delivery batch %d of order %s lacks "
                     + "nothing: its stock is held, or on its way").formatted(batchSeq, order.orderNumber()));
         }
         List<Candidate> candidates = candidatesFor(order, lacking);
+        // Quote rework 18/12 (D7): a line routed by its pricing request goes to the route's producer, read after the
+        // order's lock - which a route change takes first too, so the route cannot move under this draw-up.
+        Map<UUID, UUID> routed = routes.producersOf(candidates.stream().map(c -> c.line().id()).toList());
+        if (!routed.isEmpty()) {
+            producerId = routedProducer(order, batchSeq, candidates, routed, producerId);
+            UUID chosen = producerId;
+            candidates = candidates.stream().filter(c -> !routed.containsKey(c.line().id())
+                    || chosen.equals(routed.get(c.line().id()))).toList();
+        } else if (producerId == null) {
+            throw producerRequired(order, batchSeq, List.of());
+        }
+        Producer producer = activeProducer(producerId);
         // Task 3.5, decision QC: the lines this producer cannot print are left lacking, for a production order of their
         // own to another producer - checked before their print files, which are that other order's to check.
         List<ProducerPrintCapability.Unmade> unmade = printCapability.unmade(producer, candidates.stream()
@@ -248,6 +276,60 @@ public class ProductionOrderService {
         log.info("Production order {} drawn up for batch {} of order {}: {} line(s), producer {}", saved.code(),
                 batchSeq, order.orderNumber(), made.size(), producer.code());
         return saved;
+    }
+
+    /**
+     * The producer a draw-up goes to on an order whose lines are routed (HOP-DONG-API §8.3): the one named, if the
+     * route gives it a line the batch lacks; with none named, the route's only producer of those lines.
+     *
+     * @throws BusinessException {@code PRODUCTION_ORDER_PRODUCER_REQUIRED} (details.producerIds) when none is named and
+     *         the route gives the lacking lines several; {@code PRODUCTION_ORDER_PRODUCER_NOT_ROUTED} when the one named
+     *         is given none of them
+     */
+    private static UUID routedProducer(Order order, int batchSeq, List<Candidate> candidates, Map<UUID, UUID> routed,
+                                       UUID named) {
+        List<UUID> producers = candidates.stream().map(c -> routed.get(c.line().id())).filter(java.util.Objects::nonNull)
+                .distinct().sorted().toList();
+        if (named == null) {
+            if (producers.size() == 1) {
+                return producers.getFirst();
+            }
+            throw producerRequired(order, batchSeq, producers);
+        }
+        if (!producers.contains(named)) {
+            throw new BusinessException(ErrorCode.PRODUCTION_ORDER_PRODUCER_NOT_ROUTED, ("The route of order %s gives "
+                    + "producer %s no line delivery batch %d lacks").formatted(order.orderNumber(), named, batchSeq),
+                    List.of(), Map.<String, Object>of("producerIds", producers.stream().map(UUID::toString).toList()));
+        }
+        return named;
+    }
+
+    /**
+     * The one producer the route gives {@code lineIds}; null when none of them is routed (the producer is free).
+     *
+     * @throws BusinessException {@code PRODUCTION_ORDER_PRODUCER_FROM_ROUTE} when the lines are routed to several
+     *         producers, some are routed and some not, or {@code named} is another producer
+     */
+    private UUID fromRoute(Order order, List<UUID> lineIds, UUID named) {
+        Map<UUID, UUID> routed = routes.producersOf(lineIds);
+        if (routed.isEmpty()) {
+            return null;
+        }
+        Set<UUID> producers = new java.util.HashSet<>(routed.values());
+        if (producers.size() != 1 || routed.size() != new java.util.HashSet<>(lineIds).size()
+                || named != null && !producers.contains(named)) {
+            throw new BusinessException(ErrorCode.PRODUCTION_ORDER_PRODUCER_FROM_ROUTE, ("The producer of order %s's "
+                    + "production orders comes from its pricing request's route").formatted(order.orderNumber()),
+                    List.of(), Map.<String, Object>of("producerIds", producers.stream().map(UUID::toString).sorted()
+                    .toList()));
+        }
+        return producers.iterator().next();
+    }
+
+    private static BusinessException producerRequired(Order order, int batchSeq, List<UUID> producers) {
+        return new BusinessException(ErrorCode.PRODUCTION_ORDER_PRODUCER_REQUIRED, ("Name the producer of delivery batch "
+                + "%d of order %s").formatted(batchSeq, order.orderNumber()), List.of(),
+                Map.<String, Object>of("producerIds", producers.stream().map(UUID::toString).toList()));
     }
 
     /** An order line to make cartons of, with its customer SKU: the design it is printed to. */
@@ -398,10 +480,13 @@ public class ProductionOrderService {
                     + "earliest short of the cartons written off, lacks none of %s: draw their write-offs up in a "
                     + "replacement of their own").formatted(batch.seq(), order.orderNumber(), unmade));
         }
-        Producer producer = activeProducer(producerId == null ? replaced.producerId() : producerId);
+        List<Candidate> candidates = candidatesFor(order, cartons);
+        // Quote rework 18/12 (HOP-DONG-API §8.4): routed lines are remade by the route's producer, never another.
+        UUID routedProducer = fromRoute(order, candidates.stream().map(c -> c.line().id()).toList(), producerId);
+        Producer producer = activeProducer(routedProducer != null ? routedProducer
+                : producerId == null ? replaced.producerId() : producerId);
         // Task 3.5: a replacement remakes exactly the cartons written off, so it is not split - its producer must
         // print every line of it.
-        List<Candidate> candidates = candidatesFor(order, cartons);
         printCapability.requirePrints(producer, candidates.stream().map(Candidate::printed).toList());
         Instant now = clock.instant();
         ProductionOrder drawn = ProductionOrder.drawUpReplacement(productionOrders.nextCode(LocalDate.ofInstant(now,
@@ -467,6 +552,18 @@ public class ProductionOrderService {
     @Auditable(action = AuditAction.UPDATE, resourceType = "production-order", resourceId = "#id")
     public ProductionOrder edit(UUID id, long version, ProductionOrder.Draft draft) {
         Locked locked = lockedWithOrder(id, version);
+        UUID current = locked.production().producerId();
+        if (draft.producerId() == null) {
+            // Quote rework 18/12 (HOP-DONG-API §8.4): no producer sent keeps the one it has.
+            draft = new ProductionOrder.Draft(current, draft.needByDate(), draft.note(),
+                    draft.sampleApprovalRequired(), draft.sampleWaiverReason(), draft.lines(), draft.by());
+        }
+        if (!draft.producerId().equals(current) && !routes.producersOf(locked.production().lines().stream()
+                .map(ProductionOrder.Line::orderLineId).toList()).isEmpty()) {
+            throw new BusinessException(ErrorCode.PRODUCTION_ORDER_PRODUCER_FROM_ROUTE, ("Production order %s goes to "
+                    + "the producer of its pricing request's route; ask for a route change to move it")
+                    .formatted(locked.production().code()));
+        }
         Producer producer = activeProducer(draft.producerId());
         if (!producer.id().equals(locked.production().producerId())) {
             // Task 3.5: another producer takes the lines as they are; the one it had is checked again when it is sent.
@@ -885,7 +982,14 @@ public class ProductionOrderService {
         java.util.Set<String> skus = new java.util.HashSet<>();
         card.lines().stream().filter(line -> shortOf.containsKey(line.orderLineId()))
                 .forEach(line -> skus.add(line.sku()));
-        java.util.Optional<UUID> producer = ofOrder.stream()
+        // Quote rework 18/12: lines routed by a pricing request are made up by the route's one producer; lines routed
+        // to several are left to the coordinator, one production order per producer.
+        Map<UUID, UUID> routed = routes.producersOf(shortOf.keySet());
+        Set<UUID> routedProducers = new java.util.HashSet<>(routed.values());
+        java.util.Optional<UUID> producer = !routed.isEmpty()
+                ? (routedProducers.size() == 1 && routed.size() == shortOf.size()
+                        ? java.util.Optional.of(routedProducers.iterator().next()) : java.util.Optional.empty())
+                : ofOrder.stream()
                 .filter(p -> p.status() != com.stockflow.order.internal.domain.ProductionOrderStatus.CANCELLED)
                 .filter(p -> p.lines().stream().anyMatch(line -> skus.contains(line.sku())))
                 .reduce((first, second) -> second).map(ProductionOrder::producerId);

@@ -76,7 +76,23 @@ public class ProducerService {
     @Auditable(action = AuditAction.CREATE, resourceType = "producer", resourceId = "#result?.id()")
     public Producer register(String code, Producer.Details details, Set<UUID> printMethodIds,
                              Map<UUID, ProducerPrintTerms> printMethods) {
+        return register(code, details, printMethodIds, printMethods, null);
+    }
+
+    /**
+     * Quote rework 18/12 (HOP-DONG-API §9): with the address goods are collected from, which a route needs - a
+     * producer without one is not routable ({@link Producer#routable()}). Required on the HTTP body; the service
+     * overloads without it stay for fixtures registering producers no route names.
+     *
+     * @param address where goods are collected; null leaves it unset
+     */
+    @Auditable(action = AuditAction.CREATE, resourceType = "producer", resourceId = "#result?.id()")
+    public Producer register(String code, Producer.Details details, Set<UUID> printMethodIds,
+                             Map<UUID, ProducerPrintTerms> printMethods, String address) {
         Producer producer = Producer.register(code, details);
+        if (address != null) {
+            producer.changeAddress(address);
+        }
         declare(producer, printMethodIds, printMethods);
         if (producers.codeTaken(producer.code())) {
             throw codeTaken(producer.code());
@@ -117,12 +133,25 @@ public class ProducerService {
     @Auditable(action = AuditAction.UPDATE, resourceType = "producer", resourceId = "#id")
     public Producer update(UUID id, long version, Producer.Details details, Producer.Status status,
                            Set<UUID> printMethodIds, Map<UUID, ProducerPrintTerms> printMethods) {
+        return update(id, version, details, status, printMethodIds, printMethods, null);
+    }
+
+    /**
+     * Quote rework 18/12 (HOP-DONG-API §9): an edit carrying the producer's address.
+     *
+     * @param address where goods are collected; null keeps the one recorded
+     */
+    public Producer update(UUID id, long version, Producer.Details details, Producer.Status status,
+                           Set<UUID> printMethodIds, Map<UUID, ProducerPrintTerms> printMethods, String address) {
         Producer producer = find(id);
         if (producer.version() != version) {
             throw new BusinessException(ErrorCode.OPTIMISTIC_LOCK,
                     "Producer %s changed since it was read".formatted(producer.code()));
         }
         producer.edit(details);
+        if (address != null) {
+            producer.changeAddress(address);
+        }
         if (status != null) {
             producer.changeStatus(status);
         }

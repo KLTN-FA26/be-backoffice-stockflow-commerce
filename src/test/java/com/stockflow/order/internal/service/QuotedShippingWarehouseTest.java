@@ -33,7 +33,12 @@ class QuotedShippingWarehouseTest {
     private final QuoteSearch quotes = mock(QuoteSearch.class);
     private final WarehouseDirectory warehouses = mock(WarehouseDirectory.class);
     private final ShippingWarehouseService shippingWarehouses = mock(ShippingWarehouseService.class);
-    private final QuotedShippingWarehouse quoted = new QuotedShippingWarehouse(quotes, warehouses, shippingWarehouses);
+    private final com.stockflow.order.internal.domain.OrderRepository orders =
+            mock(com.stockflow.order.internal.domain.OrderRepository.class);
+    private final com.stockflow.order.internal.domain.PricingRequestRepository requests =
+            mock(com.stockflow.order.internal.domain.PricingRequestRepository.class);
+    private final QuotedShippingWarehouse quoted = new QuotedShippingWarehouse(quotes, warehouses, shippingWarehouses,
+            orders, requests);
 
     private void quote(UUID origin, UUID owner, UUID drafter, UUID sender) {
         when(quotes.quoteOfOrder(ORDER)).thenReturn(Optional.of(new QuoteSearch.QuoteOfOrder(QUOTE, "QT-1", origin,

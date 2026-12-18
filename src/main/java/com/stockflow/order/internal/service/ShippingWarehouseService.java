@@ -435,13 +435,46 @@ public class ShippingWarehouseService {
      * choosing the warehouse already chosen publish nothing - no estimate is made before a warehouse is chosen, and
      * nothing changed.</p>
      *
+     * <p>Quote rework 18/12 (THIET-KE-BE D7, HOP-DONG-API §8.2): only for an order without a pricing request. One drawn
+     * from a request ships from its locked route's warehouse, chosen by the system when it is confirmed
+     * ({@link #chooseFirst}) and moved only by a route change ({@link #followRoute}); choosing by hand would let the
+     * goods leave by another route than the one costed.</p>
+     *
      * @throws BusinessException {@code NOT_FOUND}; {@code WAREHOUSE_NOT_FOUND} for no active warehouse of that id;
-     *         {@code ORDER_SHIPPING_WAREHOUSE_NOT_ALLOWED}; {@code ORDER_SHIPPING_WAREHOUSE_LOCKED} (BR-22)
+     *         {@code ORDER_SHIPPING_WAREHOUSE_NOT_ALLOWED}; {@code ORDER_SHIPPING_WAREHOUSE_LOCKED} (BR-22);
+     *         {@code ORDER_SHIPPING_WAREHOUSE_FROM_ROUTE} for an order drawn from a pricing request
      */
     @Auditable(action = AuditAction.UPDATE, resourceType = "order-shipping-warehouse", resourceId = "#orderId")
     public Coverage choose(UUID orderId, UUID warehouseId, UUID by) {
         Order order = lockServingReturnedGoodsFirst(orderId);
+        if (order.pricingRequestId() != null) {
+            throw new BusinessException(ErrorCode.ORDER_SHIPPING_WAREHOUSE_FROM_ROUTE, ("Order %s ships from the "
+                    + "warehouse of its pricing request's route; ask for a route change to move it")
+                    .formatted(order.orderNumber()));
+        }
         return choose(order, activeWarehouse(warehouseId), by);
+    }
+
+    /**
+     * Quote rework 18/12 (THIET-KE-BE §1.4): a route change applied moves the order to the route's new warehouse, as
+     * {@link #choose} would - refused while stock is held or a production order was sent, the drafts received at the new
+     * one, {@link OrderShippingWarehouseChanged} published. Joins the caller's transaction, which holds the order's row
+     * lock (taken first, before the pricing request's): the order passed in is that locked one.
+     *
+     * @return whether the warehouse changed; false for an order with no warehouse yet (chosen when it is confirmed)
+     */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public boolean followRoute(Order locked, UUID warehouseId, UUID by) {
+        if (locked.shippingWarehouseId() == null || locked.shippingWarehouseId().equals(warehouseId)) {
+            return false;
+        }
+        WarehouseDirectory.Warehouse warehouse = activeWarehouse(warehouseId);
+        Set<Sku> skus = new java.util.TreeSet<>(Comparator.comparing(Sku::code));
+        locked.lines().forEach(line -> skus.add(line.sku()));
+        // The SKU locks every hold takes, after the order's, the request's and the production orders' rows.
+        inventory.prepareReservation(skus);
+        choose(locked, warehouse, by);
+        return true;
     }
 
     /**
