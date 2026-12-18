@@ -521,6 +521,8 @@ public enum ErrorCode {
     ROUTE_CHANGE_PRODUCTION_SENT("A production order this change touches was already sent", 409),
     /** A line's current cost moved since the change was costed: cost it again. */
     ROUTE_CHANGE_STALE("A cost changed since this route change was costed: cost it again", 409),
+    /** No route change of that id. */
+    ROUTE_CHANGE_NOT_FOUND("Route change not found", 404),
     /** Four eyes: whoever asked for or costed a route change does not decide it. */
     ROUTE_CHANGE_SAME_PERSON("Whoever asked for or costed this change cannot decide it", 403),
     /** An order from a pricing request ships from its route's warehouse; it is not chosen by hand. */

@@ -292,8 +292,7 @@ public final class OrderResources {
      * Route change requests of costed pricing requests: VIEW_PAGE and READ for the Production Coordinator, the Accountant,
      * the Sales Manager and the administrator; CREATE (ask, withdraw) for the Production Coordinator, UPDATE (cost the
      * change) for the Accountant, APPROVE (approve or reject a change whose cost rose) for the Sales Manager - and every
-     * action for the administrator. Seeded by V20270421000700; declared by {@code RouteChangesResourceDeclaration} until
-     * its controller exists (L3).
+     * action for the administrator. Seeded by V20270421000700; declared by {@link RouteChangeController}.
      */
     public static final String ROUTE_CHANGES = "production-route-changes";
 }

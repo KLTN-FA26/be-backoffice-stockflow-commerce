@@ -290,12 +290,28 @@ class QuoteToDeliveryHappyPathIntegrationTest {
                 jdbc.queryForObject("SELECT shipping_warehouse_id FROM ordering.customer_order WHERE id = ?",
                         UUID.class, order)));
 
-        // 6. Production order, receipt, putaway.
+        // Quote rework 18/12 (L3): the order follows its locked route, read-only - the coordinator reads the
+        // producers, Sales do not; nobody chooses the warehouse by hand.
         UUID producer = jdbc.queryForObject("SELECT id FROM ordering.producer WHERE code = 'INDN'", UUID.class);
+        JsonNode route = ok(send(coordinator, get("/api/v1/orders/" + order + "/route")));
+        assertThat(route.path("fromRoute").asBoolean()).isTrue();
+        assertThat(route.at("/warehouse/id").asText()).isEqualTo(warehouseDni.toString());
+        assertThat(route.at("/lines/0/producer/id").asText()).isEqualTo(producer.toString());
+        JsonNode salesProducer = okNoCost(send(sales, get("/api/v1/orders/" + order + "/route"))).at("/lines/0/producer");
+        assertThat(salesProducer.isNull() || salesProducer.isMissingNode())
+                .as("Sales never learn the producer (D10)").isTrue();
+        MockHttpServletResponse manual = send(coordinator, body(put("/api/v1/orders/" + order + "/shipping-warehouse"),
+                "{\"warehouseId\":\"" + warehouseDni + "\"}"));
+        assertThat(manual.getStatus()).isEqualTo(409);
+        assertThat(manual.getContentAsString(StandardCharsets.UTF_8)).contains("ORDER_SHIPPING_WAREHOUSE_FROM_ROUTE");
+
+        // 6. Production order (its producer the route's: none named), receipt, putaway.
         JsonNode production = ok(send(coordinator, body(post("/api/v1/production-orders"), "{\"salesOrderId\":\""
-                + order + "\",\"deliveryBatchSeq\":1,\"producerId\":\"" + producer + "\"}")));
+                + order + "\",\"deliveryBatchSeq\":1}")));
         UUID productionId = UUID.fromString(production.path("id").asText());
         assertThat(production.path("status").asText()).isEqualTo("DRAFT");
+        assertThat(production.path("producerId").asText()).isEqualTo(producer.toString());
+        assertThat(production.path("fromRoute").asBoolean()).isTrue();
         assertThat(production.path("lines").get(0).path("cartons").asInt()).isEqualTo(CARTONS);
         if (production.path("sampleApprovalRequired").asBoolean()) {
             production = ok(send(coordinator, body(put("/api/v1/production-orders/" + productionId), "{\"version\":"
@@ -307,6 +323,20 @@ class QuoteToDeliveryHappyPathIntegrationTest {
                 version(production.path("version").asLong()))));
         assertThat(production.path("status").asText()).isEqualTo("SENT");
         assertThat(orderStatus(order)).isEqualTo("AWAITING_STOCK");
+        // A route change moving the line's producer is refused once its production order was sent (§1.4).
+        UUID requestLine = jdbc.queryForObject("SELECT pricing_request_line_id FROM ordering.order_line WHERE id = ?",
+                UUID.class, orderLine);
+        UUID otherProducer = UUID.randomUUID();
+        jdbc.update("INSERT INTO ordering.producer (id, code, name, channel, status, address) VALUES (?, ?, "
+                + "'Xuong in khac', 'PDF', 'ACTIVE', 'KCN Bien Hoa 2, Dong Nai')", otherProducer,
+                "HP-" + otherProducer.toString().substring(24).toUpperCase(Locale.ROOT));
+        MockHttpServletResponse moved = send(coordinator, body(post("/api/v1/pricing-requests/" + pricingRequest
+                + "/route-changes"), "{\"version\":" + jdbc.queryForObject("SELECT version FROM "
+                + "ordering.pricing_request WHERE id = ?", Long.class, pricingRequest) + ",\"lines\":[{\"lineId\":\""
+                + requestLine + "\",\"producerId\":\"" + otherProducer + "\"}],\"reason\":\"Doi xuong\"}"));
+        assertThat(moved.getStatus()).isEqualTo(409);
+        assertThat(moved.getContentAsString(StandardCharsets.UTF_8)).contains("ROUTE_CHANGE_PRODUCTION_SENT")
+                .contains(productionId.toString());
         production = ok(send(coordinator, body(post("/api/v1/production-orders/" + productionId + "/acceptance"),
                 "{\"version\":" + production.path("version").asLong() + ",\"expectedCompletionDate\":\""
                         + today.plusDays(7) + "\"}")));

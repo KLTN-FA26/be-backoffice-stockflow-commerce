@@ -224,6 +224,18 @@ public class CostSheetService {
     }
 
     /**
+     * Quote rework 18/12 (THIET-KE-BE §1.3): the sheet an applied route change gives a request line, saved in place of
+     * the one in force ({@code old}) in the caller's transaction - which holds the pricing request's lock and then the
+     * sheet's ({@link RouteChangeService}) - exactly as an extension replaces its sheet: history, band carried.
+     */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void replaceForRouteChange(CostSheet routeChanged, CostSheet old, UUID actor, Instant now) {
+        SkuCostSheetJpaEntity row = sheets.findByIdForUpdate(old.id()).orElseThrow(() -> new BusinessException(
+                ErrorCode.COST_SHEET_NOT_FOUND, "Cost sheet " + old.id() + " not found"));
+        save(routeChanged, old, row, actor, now);
+    }
+
+    /**
      * {@code extension} saved in place of {@code old} (its row {@code oldRow}, locked by the caller): the old sheet
      * superseded, the history written by {@code actor}, the old sheet's SKU band carried.
      */

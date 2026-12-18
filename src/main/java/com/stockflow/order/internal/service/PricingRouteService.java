@@ -245,7 +245,8 @@ public class PricingRouteService {
      * What the lock checks and only this service can read: the warehouse ACTIVE (and, for a supplement, the order's),
      * each producer's state and address, the lines whose producer does not print their method.
      */
-    private PricingRequest.RouteFacts facts(PricingRequest request, UUID warehouseId, Map<UUID, UUID> byLine) {
+    /** Also read by {@link RouteChangeService}: a route change checks its route as a lock does. */
+    PricingRequest.RouteFacts facts(PricingRequest request, UUID warehouseId, Map<UUID, UUID> byLine) {
         if (warehouseId == null) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "The route names its warehouse",
                     List.of(com.stockflow.common.api.FieldError.of("warehouseId", "required")));

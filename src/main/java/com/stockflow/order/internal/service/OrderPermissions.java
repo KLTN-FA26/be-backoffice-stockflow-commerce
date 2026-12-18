@@ -34,7 +34,7 @@ public final class OrderPermissions {
      */
     public static final String PRICING_ROUTES = "production-pricing-routes";
 
-    /** Route changes: CREATE asks one (lane L3). */
+    /** Route changes ({@code RouteChangeController}): CREATE asks or withdraws one. */
     public static final String ROUTE_CHANGES = "production-route-changes";
 
     /** Production dispatch: its READ holders see which producer prints a customer's goods (D10). */
