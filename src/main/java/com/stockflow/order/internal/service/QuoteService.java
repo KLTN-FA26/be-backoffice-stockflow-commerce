@@ -257,8 +257,13 @@ class QuoteService implements Quotes {
             }
         }
         List<Line> lines = new ArrayList<>();
+        java.util.Set<UUID> removing = new java.util.HashSet<>(edit.removedOrderLineIds() == null ? List.of()
+                : edit.removedOrderLineIds());
         for (QuoteLine line : quote.offer().lines()) {
             if (line.amendment() != null && line.amendment().role() == QuoteLine.LineRole.KEEP) {
+                if (removing.contains(line.amendment().orderLineId())) {
+                    continue;   // a supplement removing the order line it kept (6.2): not sent back as kept
+                }
                 lines.add(new Line(line.sku().code(), line.quantity(), List.of(), true, line.batchCartons(), null,
                         null, line.amendment().orderLineId()));
                 continue;
@@ -3081,7 +3086,14 @@ class QuoteService implements Quotes {
         for (int i = 0; i < kept.size(); i++) {
             QuoteLine line = kept.get(i);
             QuoteLine.Amendment role = roles.get(i);
-            if (role.role() == QuoteLine.LineRole.CHANGE && !com.stockflow.order.internal.domain.SupplementRules.changes(
+            // An order line the SUPPLEMENT request names is a change by definition (D16): it stays CHANGE while Sales
+            // have not priced it yet, or change only its price or its surcharge - folded back to KEEP it would leave
+            // the request's line off the quote. Any other line sent back unchanged is folded back, as before.
+            UUID changedLine = role.orderLineId();
+            boolean named = request != null && changedLine != null && request.lines().stream()
+                    .anyMatch(requestLine -> changedLine.equals(requestLine.amendsOrderLineId()));
+            if (!named && role.role() == QuoteLine.LineRole.CHANGE
+                    && !com.stockflow.order.internal.domain.SupplementRules.changes(
                     order.findLine(role.orderLineId()).orElseThrow(), line.quantity(),
                     line.shownPriceFor(line.quantity()).amount(), line.shippingSurchargePerCarton(),
                     line.cartonSurcharge())) {

@@ -587,10 +587,10 @@ public final class Quote {
             throw lineNotFromRequest(missing, "Every line of pricing request " + request.requestNumber()
                     + " is on the quote");
         }
-        if (standard && !Objects.equals(offer.plannedDeliveryBatches(), request.batchCount())
+        if (standard && (!Objects.equals(offer.plannedDeliveryBatches(), request.batchCount())
                 || offer.originWarehouseId() != null
                 || offer.fees().stream().anyMatch(fee -> fee.kind() == com.stockflow.order.api.FeeKind.SHIPPING_FEE)
-                || !sameAddress(offer.deliveryAddress(), request.address())) {
+                || !sameAddress(offer.deliveryAddress(), request.address()))) {
             throw lineNotFromRequest(null, "The batches and delivery address are pricing request "
                     + request.requestNumber() + "'s, with no origin warehouse and no shipping fee");
         }

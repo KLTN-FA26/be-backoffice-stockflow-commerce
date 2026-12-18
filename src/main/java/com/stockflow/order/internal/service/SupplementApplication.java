@@ -161,7 +161,12 @@ class SupplementApplication {
                     + line.id()).getBytes(StandardCharsets.UTF_8));
             OrderLine next = Order.line(id, line.sku(), line.acceptedUnits(), line.acceptedUnitPrice(), null)
                     .withCartons(line.uomConversionId(), line.acceptedQuantity(), line.unitsPerCarton())
-                    .withShippingPlan(line.batchCartons(), line.shippingSurchargePerCarton())
+                    // D8 (ADR-0022): a line drawn from the supplement's pricing request carries no shipping
+                    // surcharge, its cost includes the freight - 0 on the order, as placeQuotedOrder writes it, so the
+                    // order still has its shipping plan for the next supplement and for invoicing until L6.
+                    .withShippingPlan(line.batchCartons(), line.shippingSurchargePerCarton() == null
+                            && supplement.pricingRequestId() != null ? java.math.BigDecimal.ZERO
+                            : line.shippingSurchargePerCarton())
                     // Pricing plan section 4: the surcharge as the supplement accepted it; its fee comes with the fees.
                     .withCartonSurcharge(line.cartonSurcharge());
             if (line.taxRate() != null) {

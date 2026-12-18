@@ -188,8 +188,17 @@ from the code and these notes, not from the old docs. Where the flows live:
 
 ### Quotation → contract → order
 
-There is no cart and no checkout (team plan 5-2, 4B-10). Sales draw up a quote for a customer's own SKUs, by the
-carton; the customer accepts it; `QuoteService.accept` checks, under the quote's row lock, the version the customer
+There is no cart and no checkout (team plan 5-2, 4B-10). A quote is drawn only from a costed **pricing request**
+(ADR-0022, decided 2026-12-18), because what a cup costs depends on who prints it and where it ships from, and nobody
+had chosen either when costs were per SKU: Sales confirm the request (SKUs, cartons, address, batches - frozen from
+then on), the Production Coordinator locks its route (warehouse, a producer per line; the system proposes nothing),
+the Accountant types one unit cost per line on that route, freight included (`PricingRequestService`,
+`PricingRouteService`, `PricingCostService`). `QuoteFromPricingRequestService.draw` copies the request's lines and
+address into a DRAFT and marks the request QUOTED; Sales then change only prices, plate fees and a surcharge, and a
+newer revision (a merge ask absorbed, changes asked) reaches the draft by a rebase. The quote carries no freight of its
+own - no origin warehouse, surcharge or SHIPPING_FEE (`tg_quote_no_freight`) - and is sent only while its request is
+QUOTED (`quote_send_ready()`); the SKU-level cost sheets of before are CLOSED. The customer accepts it;
+`QuoteService.accept` checks, under the quote's row lock, the version the customer
 saw, the validity and the payment term, and `convert` calls `OrderServiceImpl.placeQuotedOrder` in the same
 transaction: a DRAFT order that holds nothing, with a request id derived from the quote, so a second call returns the
 same order. `SalesContracts` (`order/internal/service/`) draws the contract up for that order (delivery batches,

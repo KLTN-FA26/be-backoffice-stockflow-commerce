@@ -47,7 +47,7 @@ UPDATE ordering.quote_price_review r
  WHERE r.quote_id = c.id AND r.outcome = 'PENDING';
 
 UPDATE ordering.quote q
-   SET status = 'CANCELLED',
+   SET status = 'CANCELLED', price_review = 'NONE',
        cancellation_reason = 'Quote rework 18/12: a quote is drawn from a costed pricing request; draw it again from one',
        version = q.version + 1, last_modified_at = NOW(), last_modified_by = 'flyway'
   FROM quote_rework_cancelled c
@@ -241,9 +241,15 @@ CREATE FUNCTION ordering.check_quote_no_freight() RETURNS trigger
     AS $$
 DECLARE
     quote ordering.quote%ROWTYPE;
+    quote_key UUID;
 BEGIN
-    SELECT * INTO quote FROM ordering.quote q
-     WHERE q.id = CASE WHEN TG_TABLE_NAME = 'quote' THEN NEW.id ELSE NEW.quote_id END;
+    -- Two statements, not a CASE: PL/pgSQL resolves NEW.quote_id even in a branch not taken, and a quote row has none.
+    IF TG_TABLE_NAME = 'quote' THEN
+        quote_key := NEW.id;
+    ELSE
+        quote_key := NEW.quote_id;
+    END IF;
+    SELECT * INTO quote FROM ordering.quote q WHERE q.id = quote_key;
     IF NOT FOUND OR quote.pricing_request_id IS NULL OR quote.kind <> 'STANDARD' THEN
         RETURN NULL;
     END IF;

@@ -596,7 +596,9 @@ CREATE TRIGGER tg_pricing_request_route_line_append_only BEFORE DELETE OR UPDATE
     FOR EACH ROW EXECUTE FUNCTION platform.append_only('ordering.pricing_request_route', 'route_id');
 
 -- The warehouse is ACTIVE when the route is locked and, for a supplement, the warehouse the base order ships from:
--- its own request's current route warehouse, or its chosen shipping warehouse when it has no request.
+-- its own request's current route warehouse, or its chosen shipping warehouse when it has no request. An order of
+-- before with neither (a DRAFT order chooses its warehouse only once CONFIRMED) leaves the coordinator free, as
+-- PricingRequest.lockRoute does.
 CREATE FUNCTION ordering.check_pricing_request_route_warehouse() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
@@ -615,7 +617,7 @@ BEGIN
           LEFT JOIN ordering.pricing_request base ON base.id = o.pricing_request_id
           LEFT JOIN ordering.pricing_request_route base_route ON base_route.id = base.current_route_id
          WHERE o.id = request.amends_order_id;
-        IF base_warehouse IS DISTINCT FROM NEW.warehouse_id THEN
+        IF base_warehouse IS NOT NULL AND base_warehouse <> NEW.warehouse_id THEN
             RAISE EXCEPTION 'pricing request %: a supplement ships from warehouse % of the order it amends, not %',
                 request.request_number, base_warehouse, NEW.warehouse_id
                 USING ERRCODE = 'check_violation', CONSTRAINT = 'tg_pricing_request_route_warehouse';

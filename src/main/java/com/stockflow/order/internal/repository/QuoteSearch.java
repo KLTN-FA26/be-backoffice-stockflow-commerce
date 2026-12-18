@@ -148,7 +148,9 @@ public interface QuoteSearch {
      * Owner decision 2026-12-06: what the order's own quote - the standard quote converted into it, never a supplement -
      * says about where the order ships from and who drew it up, in one statement.
      *
-     * @param originWarehouseId the warehouse its freight was priced from (VC-9); null on a quote sent before VC-9
+     * @param originWarehouseId the warehouse its freight was priced from: its own (VC-9), else - a quote drawn from a
+     *                          pricing request carries none, its cost includes the freight (ADR-0022) - the warehouse
+     *                          of its request's locked route; null on a quote with neither
      * @param salesOwnerId      the customer's Sales owner when it was drawn up (14 BR-26); null when it had none
      * @param draftedBy         who drew it up: the user of its first history row (into DRAFT); null if unrecorded
      * @param sentBy            who sent it last

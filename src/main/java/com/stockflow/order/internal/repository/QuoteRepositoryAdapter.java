@@ -436,12 +436,15 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
     public Optional<QuoteOfOrder> quoteOfOrder(UUID orderId) {
         @SuppressWarnings("unchecked")
         List<Object[]> rows = entityManager.createNativeQuery("""
-                        SELECT q.id, q.quote_number, q.origin_warehouse_id, q.sales_owner_id,
+                        SELECT q.id, q.quote_number, coalesce(q.origin_warehouse_id, route.warehouse_id),
+                               q.sales_owner_id,
                                (SELECT h.changed_by FROM ordering.quote_status_history h
                                  WHERE h.quote_id = q.id AND h.from_status IS NULL AND h.to_status = 'DRAFT'
                                  ORDER BY h.changed_at LIMIT 1),
                                q.sent_by
                           FROM ordering.quote q
+                          LEFT JOIN ordering.pricing_request request ON request.id = q.pricing_request_id
+                          LEFT JOIN ordering.pricing_request_route route ON route.id = request.current_route_id
                          WHERE q.converted_order_id = :order AND q.kind = 'STANDARD'
                          ORDER BY q.converted_at DESC NULLS LAST LIMIT 1""")
                 .setParameter("order", orderId)

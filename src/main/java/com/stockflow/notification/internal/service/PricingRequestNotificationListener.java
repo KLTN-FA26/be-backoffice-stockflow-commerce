@@ -59,6 +59,11 @@ class PricingRequestNotificationListener {
     static final String ACCOUNTANT = "sales-cost-sheets:CREATE";
     /** The back office's screen of one request, as the other notices of this module link theirs ({@code /admin/...}). */
     static final String LINK = "/admin/pricing-requests/";
+    /**
+     * The back office's costing screen of one request: what the Accountant is told about opens where the cost is typed,
+     * not the request's own page.
+     */
+    static final String COSTING_LINK = "/admin/cost-sheets/pricing-requests/";
     static final String SOURCE = "PRICING_REQUEST";
 
     private static final Locale VI = Locale.forLanguageTag("vi");
@@ -158,7 +163,7 @@ class PricingRequestNotificationListener {
     static InboxMessage routed(PricingRequestRouted event) {
         return message("PRICING_REQUEST_ROUTED", InboxSeverity.INFO, event.pricingRequestId(),
                 texts().getString("inbox.pricing.routed.title").formatted(event.requestNumber(),
-                        time(event.costDueAt())), "routed:" + event.routeNo());
+                        time(event.costDueAt())), "routed:" + event.routeNo(), COSTING_LINK);
     }
 
     static InboxMessage costed(PricingRequestCosted event) {
@@ -185,18 +190,28 @@ class PricingRequestNotificationListener {
         ResourceBundle texts = texts();
         return message("PRICING_REQUEST_DUE_SOON", InboxSeverity.INFO, event.pricingRequestId(),
                 texts.getString("inbox.pricing.due-soon.title").formatted(step(texts, event.step()),
-                        event.requestNumber(), time(event.dueAt())), "due-soon:" + event.step());
+                        event.requestNumber(), time(event.dueAt())), "due-soon:" + event.step(), linkOf(event.step()));
     }
 
     static InboxMessage overdue(PricingRequestStepOverdue event) {
         ResourceBundle texts = texts();
         return message("PRICING_REQUEST_OVERDUE", InboxSeverity.WARN, event.pricingRequestId(),
                 texts.getString("inbox.pricing.overdue.title").formatted(step(texts, event.step()),
-                        event.requestNumber(), time(event.dueAt())), "overdue:" + event.step());
+                        event.requestNumber(), time(event.dueAt())), "overdue:" + event.step(), linkOf(event.step()));
+    }
+
+    /** The costing step's notices open the costing screen; the routing step's the request's page. */
+    static String linkOf(String step) {
+        return "COSTING".equals(step) ? COSTING_LINK : LINK;
     }
 
     private static InboxMessage message(String kind, InboxSeverity severity, UUID id, String title, String fact) {
-        return new InboxMessage(kind, severity, CostNotificationListener.fit(title), null, LINK + id, SOURCE,
+        return message(kind, severity, id, title, fact, LINK);
+    }
+
+    private static InboxMessage message(String kind, InboxSeverity severity, UUID id, String title, String fact,
+                                        String link) {
+        return new InboxMessage(kind, severity, CostNotificationListener.fit(title), null, link + id, SOURCE,
                 id.toString(), "pricing-request:%s:%s".formatted(id, fact));
     }
 
