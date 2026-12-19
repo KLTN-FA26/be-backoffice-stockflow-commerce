@@ -845,6 +845,29 @@ public class DesignProjectQuoteRequestService {
         return views(List.of(request)).getFirst();
     }
 
+    /**
+     * Decision of 19/12/2026: Sales cancelled the pricing request confirmed from this request (cancelled, not superseded
+     * by a revision): nothing answers it any more, so it is OPEN again - Sales confirm it anew, and the customer's
+     * progress reads "Đang chốt yêu cầu" again instead of ending there. In the cancellation's transaction, under the
+     * project's lock. It stays as it is when it is open already, when it was merged into a quote, or when the customer
+     * asked again meanwhile with another request open for the same project and address (at most one:
+     * {@code uk_design_project_quote_request_open_address}) - that one is what Sales confirm.
+     *
+     * @return whether it opened again
+     * @throws BusinessException 404 for no such request
+     */
+    public boolean reopenAfterPricingCancelled(UUID requestId) {
+        LockedRequest locked = lockProjectRequest(requestId);
+        DesignProjectQuoteRequestJpaEntity request = locked.request();
+        if (request.getStatus() != QuoteRequestStatus.CLOSED || request.getMergedIntoQuoteId() != null
+                || requests.findOpen(request.getProjectId(), request.getAddressKey()).isPresent()) {
+            return false;
+        }
+        request.reopen();
+        requests.saveAndFlush(request);
+        return true;
+    }
+
     /** 14 BR-25, audit round 2 Q4: who may close a request of the customer; set after construction. */
     private com.stockflow.customer.api.SalesOwnership salesOwnership;
 

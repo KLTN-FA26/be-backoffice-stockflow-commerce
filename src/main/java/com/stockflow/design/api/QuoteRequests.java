@@ -171,6 +171,15 @@ public interface QuoteRequests {
      */
     void closeProject(UUID requestId, UUID salesUserId);
 
+    /**
+     * Decision of 19/12/2026: the pricing request Sales confirmed from the project request was cancelled (not superseded
+     * by a revision): the request is OPEN again, in the caller's transaction, so Sales confirm it anew. Nothing changes
+     * for a request open already, merged into a quote, or whose project has another request open for the same address.
+     *
+     * @return whether it opened again
+     */
+    boolean reopenProject(UUID requestId);
+
     // ---- merge asks (flow audit 2026-12-03 §4)
 
     /** A line of a merge ask; {@code onExisting} REPLACE / ADD for a design already on the quote, else null. */

@@ -75,7 +75,9 @@ import java.util.UUID;
  * <p><b>Lock order</b> (THIET-KE-BE §3). Confirming: {@code pricing-request-create:<client key>} first, then - from a
  * design request - the design request under its project's lock ({@link QuoteRequests#lockProjectRequest}) and
  * {@code pricing-request-source:<design request>}; the request is inserted and the design request closed in the same
- * transaction. Every other write: the request {@code FOR UPDATE} first ({@link PricingRequestRepository#findForUpdate}).
+ * transaction. Every other write: the request {@code FOR UPDATE} first ({@link PricingRequestRepository#findForUpdate});
+ * a cancellation of a request confirmed from a design request then opens that design request again under its
+ * project's lock (decision of 19/12/2026) - confirming takes no pricing request's row lock, so the two never cross.
  * Events are published inside the transaction and delivered after commit.</p>
  *
  * <p><b>Who.</b> A Sales Staff acts only for the customers they act for (14 BR-25): another customer's request reads as
@@ -562,6 +564,11 @@ public class PricingRequestService {
 
     // ---- cancelling and returning (§2.7, §2.8) ----------------------------------------------------------------------
 
+    /**
+     * Sales cancel the request, with a reason. One confirmed from a customer's design request opens that request again
+     * in the same transaction (decision of 19/12/2026), so Sales confirm it anew; a revision superseded or a quoted
+     * request is never cancelled, so neither reopens anything.
+     */
     @Transactional
     public PricingRequestViews.Detail cancel(CurrentUser user, UUID id, long version, String reason) {
         PricingRequest request = lockedReadable(user, id);
@@ -570,6 +577,10 @@ public class PricingRequestService {
         Instant now = clock.instant();
         request.cancel(reason, user.userId(), now);
         requests.save(request);
+        if (request.source() == PricingRequestSource.QUOTE_REQUEST && request.sourceQuoteRequestId() != null) {
+            // Decision of 19/12/2026: nothing answers the customer's design request any more - it is open again.
+            quoteRequests.reopenProject(request.sourceQuoteRequestId());
+        }
         events.publishEvent(new PricingRequestCancelled(request.id(), request.requestNumber(), request.customerId(),
                 now));
         return get(user, id);

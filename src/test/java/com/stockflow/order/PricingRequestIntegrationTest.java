@@ -240,6 +240,50 @@ class PricingRequestIntegrationTest {
     }
 
     @Test
+    @DisplayName("decision of 19/12: cancelling a request confirmed from a design request opens the design request "
+            + "again in the same step (a revision does not); Sales confirm it anew")
+    void cancelReopensTheDesignRequest() throws Exception {
+        CustomerSkuRows.Issued issued = CustomerSkuRows.issueApproved(jdbc, tx, entityManager, customer, 50);
+        UUID project = ReferenceRows.designProject(jdbc, customer);
+        UUID design = CustomerSkuRows.designOf(jdbc, issued);
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE design.design_draft SET project_id = ? WHERE id = ?",
+                project, design));
+        UUID designRequest = designRequest(project, design, 40);
+        Map<String, Object> body = create(Identifiers.newId(), "QUOTE_REQUEST", Map.of(issued.sku(), 40));
+        body.put("sourceQuoteRequestId", designRequest);
+        JsonNode first = data(send(Role.SALES_STAFF, sales, post(REQUESTS), body).andExpect(status().isCreated()));
+        UUID id = UUID.fromString(first.path("id").asText());
+
+        JsonNode returned = data(send(Role.PRODUCTION_COORDINATOR, coordinator, post(REQUESTS + "/" + id
+                + "/route-return"), Map.of("version", first.path("version").asLong(), "reason", "Thieu ngay giao"))
+                .andExpect(status().isOk()));
+        Map<String, Object> revision = create(null, null, Map.of(issued.sku(), 45));
+        revision.keySet().removeAll(List.of("requestId", "source", "customerId"));
+        revision.put("version", returned.path("version").asLong());
+        revision.put("revisionReason", "Khach tang so thung");
+        JsonNode second = data(send(Role.SALES_STAFF, sales, post(REQUESTS + "/" + id + "/revisions"), revision)
+                .andExpect(status().isCreated()));
+        assertThat(designRequestStatus(designRequest)).as("a revision answers it still").isEqualTo("CLOSED");
+
+        send(Role.SALES_STAFF, sales, post(REQUESTS + "/" + second.path("id").asText() + "/cancellation"),
+                Map.of("version", second.path("version").asLong(), "reason", "Khach doi y")).andExpect(status().isOk());
+        assertThat(designRequestStatus(designRequest)).isEqualTo("OPEN");
+        assertThat(jdbc.queryForObject("SELECT closed_at IS NULL AND closed_by IS NULL AND close_reason IS NULL "
+                + "FROM design.design_project_quote_request WHERE id = ?", Boolean.class, designRequest)).isTrue();
+
+        Map<String, Object> again = create(Identifiers.newId(), "QUOTE_REQUEST", Map.of(issued.sku(), 40));
+        again.put("sourceQuoteRequestId", designRequest);
+        JsonNode anew = data(send(Role.SALES_STAFF, sales, post(REQUESTS), again).andExpect(status().isCreated()));
+        assertThat(anew.path("id").asText()).isNotEqualTo(second.path("id").asText());
+        assertThat(designRequestStatus(designRequest)).isEqualTo("CLOSED");
+    }
+
+    private String designRequestStatus(UUID designRequest) {
+        return jdbc.queryForObject("SELECT status FROM design.design_project_quote_request WHERE id = ?", String.class,
+                designRequest);
+    }
+
+    @Test
     @DisplayName("an identical request routed the same way takes the earlier costs at the lock: COSTED, REUSED")
     void identicalRequestReusesCosts() throws Exception {
         String sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 50).sku();

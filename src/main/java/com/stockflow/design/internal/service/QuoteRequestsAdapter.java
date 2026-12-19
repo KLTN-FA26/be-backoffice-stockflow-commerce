@@ -110,4 +110,9 @@ class QuoteRequestsAdapter implements QuoteRequests {
     public void closeProject(UUID requestId, UUID salesUserId) {
         projectRequests.close(requestId, salesUserId);
     }
+
+    @Override
+    public boolean reopenProject(UUID requestId) {
+        return requestId != null && projectRequests.reopenAfterPricingCancelled(requestId);
+    }
 }

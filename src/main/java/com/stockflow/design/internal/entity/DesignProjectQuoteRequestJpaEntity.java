@@ -238,6 +238,19 @@ public class DesignProjectQuoteRequestJpaEntity extends BaseEntity {
         }
     }
 
+    /**
+     * Open again (decision of 19/12/2026): the pricing request Sales confirmed from it was cancelled, so nothing answers
+     * it any more and Sales confirm it anew. What closed it is forgotten; an open request changes nothing.
+     */
+    public void reopen() {
+        if (status == QuoteRequestStatus.CLOSED) {
+            status = QuoteRequestStatus.OPEN;
+            closedAt = null;
+            closedBy = null;
+            closeReason = null;
+        }
+    }
+
     public UUID getProjectId() { return projectId; }
     public UUID getRequestedBy() { return requestedBy; }
     public LocalDate getDesiredDeliveryDate() { return desiredDeliveryDate; }
