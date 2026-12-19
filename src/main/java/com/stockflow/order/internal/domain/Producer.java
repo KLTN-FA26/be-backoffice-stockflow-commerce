@@ -228,16 +228,21 @@ public final class Producer {
         if (given == null) {
             throw invalid("A producer's address is 1 to 500 characters");
         }
-        if ((newLatitude == null) != (newLongitude == null)) {
+        if (newLatitude == null && newLongitude == null) {
+            this.address = given;
+            this.latitude = null;
+            this.longitude = null;
+            return;
+        }
+        if (newLatitude == null || newLongitude == null) {
             throw invalid("A producer's address has both coordinates or neither");
         }
-        if (newLatitude != null && (newLatitude.abs().compareTo(MAX_LATITUDE) > 0
-                || newLongitude.abs().compareTo(MAX_LONGITUDE) > 0)) {
+        if (newLatitude.abs().compareTo(MAX_LATITUDE) > 0 || newLongitude.abs().compareTo(MAX_LONGITUDE) > 0) {
             throw invalid("Latitude is -90 to 90 and longitude -180 to 180 degrees");
         }
         this.address = given;
-        this.latitude = newLatitude == null ? null : newLatitude.setScale(6, RoundingMode.HALF_UP);
-        this.longitude = newLongitude == null ? null : newLongitude.setScale(6, RoundingMode.HALF_UP);
+        this.latitude = newLatitude.setScale(6, RoundingMode.HALF_UP);
+        this.longitude = newLongitude.setScale(6, RoundingMode.HALF_UP);
     }
 
     /** Whether a pricing request's route may name it: ACTIVE, with an address to price the freight from. */
