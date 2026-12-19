@@ -132,7 +132,9 @@ public class RouteChangeService {
     /**
      * The coordinator asks. The new route is checked now as a lock checks it (warehouse active, producers active with
      * an address, each printing its lines), on a copy of the request read apart, and the order's production orders are
-     * checked as applying will check them - so a change that could never apply is refused at once, not after costing.
+     * checked as applying will check them - so a change that could never apply is refused at once, not after costing;
+     * so is one moving the warehouse while stock is held for the order at the old one (decision of 19/12/2026,
+     * {@code ORDER_SHIPPING_WAREHOUSE_LOCKED}, as applying answers).
      *
      * @throws BusinessException {@code PRICING_REQUEST_NOT_FOUND}; {@code OPTIMISTIC_LOCK} (the request's version);
      *         {@code ROUTE_CHANGE_NOT_ALLOWED} (details.reason NOT_COSTED, ALREADY_OPEN, NOTHING_CHANGES);
@@ -151,8 +153,11 @@ public class RouteChangeService {
         Instant now = clock.instant();
         RouteChangeRequest change = RouteChangeRequest.ask(Identifiers.newId(), request, command.warehouseId(),
                 producerByLine, changes.openExists(requestId), command.reason(), by, now);
-        queries.orderOf(requestId).flatMap(id -> orders.findById(new OrderId(id)))
-                .ifPresent(order -> requireOrderAllows(order, request, change, false));
+        queries.orderOf(requestId).flatMap(id -> orders.findById(new OrderId(id))).ifPresent(order -> {
+            requireOrderAllows(order, request, change, false);
+            // Decision of 19/12/2026: stock held at the old warehouse refuses the move here, as applying would.
+            shippingWarehouses.requireRouteMovable(order, change.warehouseId());
+        });
         PricingRequest copy = requests.findById(requestId).orElseThrow(PricingRequestService::notFound);
         copy.changeRoute(Identifiers.newId(), change, facts(copy, change), by, now);
         RouteChangeRequest saved = changes.save(change);

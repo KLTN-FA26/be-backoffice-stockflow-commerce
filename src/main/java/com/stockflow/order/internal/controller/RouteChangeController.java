@@ -138,8 +138,9 @@ class RouteChangeController {
     @ResponseStatus(HttpStatus.CREATED)
     @Operation(summary = "Ask to change a COSTED or QUOTED request's warehouse and/or some lines' producers, with a "
             + "reason (Production Coordinator). 409 ROUTE_CHANGE_NOT_ALLOWED (details.reason NOT_COSTED, ALREADY_OPEN, "
-            + "NOTHING_CHANGES), ROUTE_CHANGE_PRODUCTION_SENT (details.productionOrderIds), the route lock's refusals, "
-            + "OPTIMISTIC_LOCK (the request's version)")
+            + "NOTHING_CHANGES), ROUTE_CHANGE_PRODUCTION_SENT (details.productionOrderIds), "
+            + "ORDER_SHIPPING_WAREHOUSE_LOCKED (another warehouse while stock is held at the order's), the route lock's "
+            + "refusals, OPTIMISTIC_LOCK (the request's version)")
     @RequiresPermission(resource = OrderResources.ROUTE_CHANGES, action = Action.CREATE)
     public ApiResponse<RouteChangeReads.View> ask(@PathVariable UUID id, @Valid @RequestBody AskBody body,
                                                   @AuthenticatedUser CurrentUser user) {

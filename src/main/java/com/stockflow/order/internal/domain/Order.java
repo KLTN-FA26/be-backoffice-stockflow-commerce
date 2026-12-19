@@ -3453,14 +3453,27 @@ public final class Order extends AggregateRoot {
         if (warehouse.equals(shippingWarehouseId)) {
             return false;
         }
-        if (shippingWarehouseId != null && holdsStock) {
-            throw new BusinessException(ErrorCode.ORDER_SHIPPING_WAREHOUSE_LOCKED, ("Order %s holds stock at its "
-                    + "shipping warehouse; release those holds before choosing another").formatted(orderNumber));
-        }
+        requireShippingWarehouseMovable(warehouse, holdsStock);
         this.shippingWarehouseId = warehouse;
         this.shippingWarehouseChosenAt = java.util.Objects.requireNonNull(at, "at");
         this.shippingWarehouseChosenBy = java.util.Objects.requireNonNull(by, "by");
         return true;
+    }
+
+    /**
+     * BR-22: the order may leave its shipping warehouse for {@code warehouse} only while nothing is held for it there -
+     * the refusal {@link #chooseShippingWarehouse} gives, asked also before a route change moving the warehouse is
+     * asked (decision of 19/12/2026), so the coordinator is told at the ask, not only when it would apply. The same
+     * warehouse, or none chosen yet, is never refused here.
+     *
+     * @param holdsStock whether any stock is held for the order now
+     * @throws BusinessException {@code ORDER_SHIPPING_WAREHOUSE_LOCKED}
+     */
+    public void requireShippingWarehouseMovable(UUID warehouse, boolean holdsStock) {
+        if (shippingWarehouseId != null && !shippingWarehouseId.equals(warehouse) && holdsStock) {
+            throw new BusinessException(ErrorCode.ORDER_SHIPPING_WAREHOUSE_LOCKED, ("Order %s holds stock at its "
+                    + "shipping warehouse; release those holds before choosing another").formatted(orderNumber));
+        }
     }
 
     /** 4B-7: more cartons held for a line at the shipping warehouse - stock that arrived after the first holds. */

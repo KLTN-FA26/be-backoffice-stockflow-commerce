@@ -198,7 +198,13 @@ the Accountant types one unit cost per line on that route, freight included (`Pr
 address into a DRAFT and marks the request QUOTED; Sales then change only prices, plate fees and a surcharge, and a
 newer revision (a merge ask absorbed, changes asked) reaches the draft by a rebase. The quote carries no freight of its
 own - no origin warehouse, surcharge or SHIPPING_FEE (`tg_quote_no_freight`) - and is sent only while its request is
-QUOTED (`quote_send_ready()`); the SKU-level cost sheets of before are CLOSED. The customer accepts it;
+QUOTED (`quote_send_ready()`); the SKU-level cost sheets of before are CLOSED. Decisions of 19/12/2026: a request
+confirmed from a customer's design request and then cancelled (never a superseded revision, never a QUOTED one) opens
+that design request again in the same transaction (`QuoteRequests.reopenProject`), so Sales confirm it anew; a route
+change (`RouteChangeService`) that moves the warehouse while stock is held for the order at the old one is refused at
+the ask with the apply's own `ORDER_SHIPPING_WAREHOUSE_LOCKED` (`Order.requireShippingWarehouseMovable`); and the day
+"Khuôn lưu đến" is one day for Sales' quote screen and the customer's portal, `PlateFees.keptUntil` - the earliest
+keep-until of the sets the SKU prints with (`PlateFeeRule.keptUntil`). The customer accepts it;
 `QuoteService.accept` checks, under the quote's row lock, the version the customer
 saw, the validity and the payment term, and `convert` calls `OrderServiceImpl.placeQuotedOrder` in the same
 transaction: a DRAFT order that holds nothing, with a request id derived from the quote, so a second call returns the
@@ -561,6 +567,8 @@ told (`CustomerFaultFeeAwaited`). The Accountant enters it once, 0 allowed
 `GET /orders/address-changes/surcharges-pending`); the ADDRESS_CHANGE_FEE item opens at the entry. The row stays
 append-only but for that one update, pending to entered with who and when, every other column as it was
 (`tg_order_address_change_surcharge_entry`). The surcharge is invoiced on the next goods invoice drawn after its entry.
+Neither fee is entered on a CANCELLED order (decision of 19/12/2026, V20270421009200): 409
+`ORDER_FEE_ENTRY_ORDER_CANCELLED`, stated again in both entry triggers, and such rows leave both worklists.
 
 **A delivery with exceptions gets a "Giao thiếu N thùng" card (P7b, V20270401000300-700; 17 §4.16, §5.8).**
 `ShortfallCardListener` (after commit, on `ShipmentDeliveredWithExceptions` and `DeliveryOutcomeCorrected`) calls

@@ -46,6 +46,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * decides (four eyes), and each step is refused to the roles that do not hold it.
  */
 @SecuredIntegrationTest
+@org.springframework.test.context.TestPropertySource(properties = "stockflow.upload-inspection.enabled=false")
 class RouteChangeIntegrationTest {
 
     @Autowired MockMvc mvc;
@@ -56,6 +57,7 @@ class RouteChangeIntegrationTest {
     @Autowired ObjectMapper json;
     @Autowired PricingRequestRepository requests;
     @Autowired SkuCostSheetJpaRepository sheetRows;
+    @Autowired org.springframework.context.ApplicationContext context;
 
     private SecuredMvc http;
     private PricingRequests fixtures;
@@ -212,6 +214,37 @@ class RouteChangeIntegrationTest {
                 + followed.id() + "/route-changes"), body).andExpect(status().isCreated()));
         assertThat(asked.path("orderId").asText()).isEqualTo(order.get("id").toString());
         assertThat(asked.path("orderNumber").asText()).isEqualTo(order.get("order_number"));
+    }
+
+    @Test
+    @DisplayName("decision of 19/12: a change moving the warehouse while stock is held for the order at the old one is "
+            + "refused at the ask - 409 ORDER_SHIPPING_WAREHOUSE_LOCKED, as applying answers; nothing is asked")
+    void warehouseMoveRefusedAtTheAskWhileStockIsHeld() throws Exception {
+        UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
+        CustomerSkuRows.Issued cup = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 10);
+        CustomerSkuRows.stock(jdbc, tx, cup.sku(), 2 * 10);
+        com.stockflow.support.ConfirmedOrders orders = new com.stockflow.support.ConfirmedOrders(context);
+        UUID orderId = orders.confirmed(customer, com.stockflow.support.ConfirmedOrders.Line.cartons(cup, 2, 2_000))
+                .orderId();
+        orders.ship(orderId, com.stockflow.support.DemoData.WAREHOUSE_HCM);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM inventory.stock_reservation WHERE order_id = ? "
+                + "AND status = 'HELD'", Long.class, orderId)).as("stock held at HCM").isPositive();
+        PricingRequest followed = fixtures.costedForSkus(customer, cup.sku());
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE ordering.customer_order SET pricing_request_id = ? "
+                + "WHERE id = ?", followed.id(), orderId));
+        UUID other = jdbc.queryForObject("SELECT id FROM warehouse.warehouse WHERE status = 'ACTIVE' AND id <> ? "
+                + "ORDER BY prefix LIMIT 1", UUID.class, com.stockflow.support.DemoData.WAREHOUSE_HCM);
+
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("version", followed.version());
+        body.put("warehouseId", other);
+        body.put("lines", List.of());
+        body.put("reason", "Chuyen kho xuat");
+        send(Role.PRODUCTION_COORDINATOR, coordinator, post("/api/v1/pricing-requests/" + followed.id()
+                + "/route-changes"), body).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("ORDER_SHIPPING_WAREHOUSE_LOCKED"));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.route_change_request WHERE pricing_request_id = ?",
+                Long.class, followed.id())).isZero();
     }
 
     private Map<String, Object> ask(long version) {

@@ -481,6 +481,22 @@ public class ShippingWarehouseService {
     }
 
     /**
+     * Decision of 19/12/2026: a route change moving the order to {@code warehouseId} is refused at the ask while stock is
+     * held for the order at its present warehouse - the refusal {@link #followRoute} gives when it applies
+     * ({@code Order.requireShippingWarehouseMovable}). Reads only; applying checks again under the order's lock.
+     *
+     * @throws BusinessException {@code ORDER_SHIPPING_WAREHOUSE_LOCKED}
+     */
+    public void requireRouteMovable(Order order, UUID warehouseId) {
+        if (warehouseId == null || order.shippingWarehouseId() == null
+                || order.shippingWarehouseId().equals(warehouseId)) {
+            return;
+        }
+        order.requireShippingWarehouseMovable(warehouseId,
+                heldUnitsByLine(order).values().stream().anyMatch(units -> units > 0));
+    }
+
+    /**
      * Owner decision 2026-12-06: the order just CONFIRMED ships from the warehouse its quote's freight was priced from,
      * chosen by the system in Sales' name ({@code by}, the quote's salesperson) - exactly as {@link #choose} would, the
      * stock held there per delivery batch and the shortages announced ({@link OrderStockHeld}), even where another
