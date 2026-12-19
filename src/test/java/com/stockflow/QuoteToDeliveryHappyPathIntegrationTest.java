@@ -327,9 +327,10 @@ class QuoteToDeliveryHappyPathIntegrationTest {
         UUID requestLine = jdbc.queryForObject("SELECT pricing_request_line_id FROM ordering.order_line WHERE id = ?",
                 UUID.class, orderLine);
         UUID otherProducer = UUID.randomUUID();
-        jdbc.update("INSERT INTO ordering.producer (id, code, name, channel, status, address) VALUES (?, ?, "
-                + "'Xuong in khac', 'PDF', 'ACTIVE', 'KCN Bien Hoa 2, Dong Nai')", otherProducer,
-                "HP-" + otherProducer.toString().substring(24).toUpperCase(Locale.ROOT));
+        // Committed: the route change at the end of the flow reads it in its own transaction.
+        tx.executeWithoutResult(t -> jdbc.update("INSERT INTO ordering.producer (id, code, name, channel, status, "
+                + "address) VALUES (?, ?, 'Xuong in khac', 'PDF', 'ACTIVE', 'KCN Bien Hoa 2, Dong Nai')", otherProducer,
+                "HP-" + otherProducer.toString().substring(24).toUpperCase(Locale.ROOT)));
         MockHttpServletResponse moved = send(coordinator, body(post("/api/v1/pricing-requests/" + pricingRequest
                 + "/route-changes"), "{\"version\":" + jdbc.queryForObject("SELECT version FROM "
                 + "ordering.pricing_request WHERE id = ?", Long.class, pricingRequest) + ",\"lines\":[{\"lineId\":\""
@@ -451,6 +452,24 @@ class QuoteToDeliveryHappyPathIntegrationTest {
                 "SELECT count(*) FROM invoicing.einvoice WHERE order_id = ? AND shipment_id = ?", Long.class, order,
                 shipment) > 0);
         assertThat(ok(send(accountant, get("/api/v1/orders/" + order))).path("status").asText()).isEqualTo("DELIVERED");
+
+        // Review 19/12 (V20270421009100): the production order is RECEIVED, so a route change may now move its line to
+        // another producer - and the order, saved again afterwards as Hibernate saves it (every column, the producer
+        // unchanged), is not judged against the new route at commit.
+        JsonNode change = ok(send(coordinator, body(post("/api/v1/pricing-requests/" + pricingRequest
+                + "/route-changes"), "{\"version\":" + jdbc.queryForObject("SELECT version FROM "
+                + "ordering.pricing_request WHERE id = ?", Long.class, pricingRequest) + ",\"lines\":[{\"lineId\":\""
+                + requestLine + "\",\"producerId\":\"" + otherProducer + "\"}],\"reason\":\"Dot sau in xuong khac\"}")));
+        JsonNode applied = ok(send(accountant, body(post("/api/v1/route-changes/" + change.path("id").asText()
+                + "/costing"), "{\"version\":" + change.path("version").asLong() + ",\"lines\":[{\"lineId\":\""
+                + requestLine + "\",\"unitCost\":600}]}")));
+        assertThat(applied.path("status").asText()).isEqualTo("APPLIED");
+        assertThat(jdbc.queryForObject("SELECT status FROM ordering.production_order WHERE id = ?", String.class,
+                productionId)).isEqualTo("RECEIVED");
+        tx.executeWithoutResult(t -> jdbc.update("UPDATE ordering.production_order SET producer_id = producer_id, "
+                + "last_modified_at = now() WHERE id = ?", productionId));
+        assertThat(jdbc.queryForObject("SELECT producer_id FROM ordering.production_order WHERE id = ?", UUID.class,
+                productionId)).isEqualTo(producer);
     }
 
     // ---- walk 2: the returning customer ---------------------------------------------------------------------------

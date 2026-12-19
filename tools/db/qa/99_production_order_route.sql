@@ -3,7 +3,8 @@
 -- current route gives its lines (quote rework 18/12, decision 7; V20270421003100, tg_production_order_route_producer
 -- and tg_production_order_line_route_producer, both judged at commit). Refused: another producer on insert, the
 -- producer changed to another, a routed line added to an order of another producer. Allowed: the route's producer, a
--- line that names no pricing request line (an order of before), a production order cancelled.
+-- line that names no pricing request line (an order of before), a production order cancelled, an order saved again
+-- with its producer unchanged after the route moved on (V20270421009100).
 -- Needs the demo seed. Rolled back at the end.
 -- =============================================================================
 \set ON_ERROR_STOP on
@@ -208,5 +209,27 @@ SELECT pg_temp.expect_ok('POR6 a production order of the routed line to producer
     UPDATE ordering.production_order SET status = 'CANCELLED', cancelled_at = NOW(),
            cancelled_by = md5('demo:user:editor')::uuid, cancellation_reason = 'ROUTE_CHANGED qa'
      WHERE id = md5('qa:por:po-cancelled')::uuid $q$);
+
+-- V20270421009100: judged on insert and when the producer really changes, never on a save that leaves it alone. A
+-- route change may move a line whose production order is RECEIVED or CLOSED; Hibernate writes every column, so the
+-- next save of that order (closing it) must not be judged against the new route.
+SET LOCAL session_replication_role = replica;
+UPDATE ordering.pricing_request_route_line SET producer_id = md5('qa:por:producer-b')::uuid
+ WHERE route_id = md5('qa:por:route')::uuid AND pricing_request_line_id = md5('qa:por:req:line')::uuid;
+SET LOCAL session_replication_role = origin;
+INSERT INTO ordering.producer (id, code, name, channel, status, address)
+VALUES (md5('qa:por:producer-c')::uuid, 'QA-POR-C', 'QA xuong C', 'PDF', 'ACTIVE', 'KCN Hiep Phuoc');
+
+\echo '--- allowed: the route moved on, the order saved again with its producer as it was'
+SELECT pg_temp.expect_ok('POR7 producer A''s order saved again (producer written unchanged) after the route moved the '
+    || 'line to B', $q$
+    UPDATE ordering.production_order SET producer_id = producer_id, need_by_date = need_by_date + 1
+     WHERE id = md5('qa:por:po-a')::uuid $q$);
+
+\echo '--- refused: the producer changed against the route'
+SELECT pg_temp.expect_fail_by('POR8 producer A''s order changed to producer C while the route gives the line to B',
+    'tg_production_order_route_producer', $q$
+    UPDATE ordering.production_order SET producer_id = md5('qa:por:producer-c')::uuid
+     WHERE id = md5('qa:por:po-a')::uuid $q$);
 
 ROLLBACK;
