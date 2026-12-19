@@ -330,6 +330,13 @@ public class RouteChangeService {
         LocalDate costedOn = BusinessCalendar.date(change.costedAt());
         for (RouteChangeRequest.Line line : change.lines()) {
             CostSheet current = locked.sheetByLine().get(line.pricingRequestLineId());
+            if (current == null) {
+                // The costing and the approval refuse a line with no sheet in force before this point (PRICING_COSTS_
+                // INCOMPLETE, ROUTE_CHANGE_STALE); stated here too, so a later path cannot answer a 500.
+                throw new BusinessException(ErrorCode.ROUTE_CHANGE_STALE, "Line " + line.pricingRequestLineId()
+                        + " of route change " + change.id() + " has no cost in force", List.of(),
+                        Map.<String, Object>of("lineId", line.pricingRequestLineId().toString()));
+            }
             CostSheet changed = current.routeChanged(Identifiers.newId(), line.proposedUnitCost(), costedOn,
                     change.costValidUntil(), route.id(), by, now);
             costSheets.replaceForRouteChange(changed, current, by, now);

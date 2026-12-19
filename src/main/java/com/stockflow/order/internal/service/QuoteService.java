@@ -288,16 +288,18 @@ class QuoteService implements Quotes {
      * HOP-DONG-API 6.3 (D12): a DRAFT taken onto a newer COSTED revision of its own request - after changes were asked
      * or a merge ask was absorbed. Its lines become the revision's; a line keeps its carton price where its SKU stays,
      * a new one starts at its suggested price; plate fees and surcharges carry over by SKU. Lock order: quote, then the
-     * target request, then the current one.
+     * target request, then the current one - both locked before they are read, so the revision checks
+     * ({@link Quote#rebase}) judge the rows as they stand.
      */
     @Override
     @Auditable(action = AuditAction.UPDATE, resourceType = "quote", resourceId = "#quoteId")
     public QuoteView rebase(CurrentUser user, UUID quoteId, long version, UUID pricingRequestId) {
         return backOffice(user, quoteId, version, quote -> {
-            com.stockflow.order.internal.domain.PricingRequest newer = pricingRequests.findById(pricingRequestId)
+            com.stockflow.order.internal.domain.PricingRequest newer = pricingRequests.findForUpdate(pricingRequestId)
                     .orElseThrow(() -> new NotFoundException("pricing-request", pricingRequestId));
             com.stockflow.order.internal.domain.PricingRequest current = quote.pricingRequestId() == null ? null
-                    : pricingRequests.findById(quote.pricingRequestId()).orElse(null);
+                    : quote.pricingRequestId().equals(newer.id()) ? newer
+                    : pricingRequests.findForUpdate(quote.pricingRequestId()).orElse(null);
             Map<String, QuoteLine> kept = new java.util.HashMap<>();
             quote.offer().lines().forEach(line -> kept.put(line.sku().code(), line));
             List<Line> lines = newer.lines().stream().map(asked -> {
@@ -325,10 +327,8 @@ class QuoteService implements Quotes {
             requireActiveSkus(quote.quoteNumber(), offer);
             quote.rebase(current, newer, offer);
             // The revision is now the quote's (QUOTED); the one it leaves was superseded by it already.
-            com.stockflow.order.internal.domain.PricingRequest locked = pricingRequests.findForUpdate(newer.id())
-                    .orElseThrow();
-            locked.quoted(clock.instant());
-            pricingRequests.save(locked);
+            newer.quoted(clock.instant());
+            pricingRequests.save(newer);
         }, null);
     }
 
