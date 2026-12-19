@@ -202,8 +202,8 @@ class ChatCardListener {
     }
 
     /**
-     * WF-05 Q-2 / Q-19: a shipment the carrier brought back, or lost, was settled - its value and its share of the
-     * shipping fee came off the order's installments - so its transfer cards show what is left, as for a closed rest.
+     * WF-05 Q-2: a shipment the carrier brought back, or lost, was settled - its value came off the order's
+     * installments - so its transfer cards show what is left, as for a closed rest.
      */
     @ApplicationModuleListener
     public void on(com.stockflow.contracts.ShipmentReturnSettled event) {

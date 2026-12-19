@@ -94,7 +94,7 @@ public class QuotePriceReview {
             List<QuotePriceBands.Asked> asked = quote.lines().stream()
                     .filter(line -> line.sku() != null && line.cartons() != null && line.cartons() > 0)
                     .map(line -> new QuotePriceBands.Asked(line.sku(), line.cartons())).distinct().toList();
-            today = asked.isEmpty() ? Map.of() : bands.bandsOf(asked);
+            today = asked.isEmpty() ? Map.of() : bands.bandsOf(quote.id(), asked);
         } else {
             sent = bands.sentBandsOf(quote.id());
         }

@@ -6,7 +6,6 @@ import com.stockflow.common.security.DataScope;
 import com.stockflow.common.security.Role;
 import com.stockflow.design.api.DesignPrints;
 import com.stockflow.order.internal.domain.PlateSetStatus;
-import com.stockflow.order.internal.repository.CostRequestJpaRepository;
 import com.stockflow.order.internal.repository.PlateUsageQuery;
 import com.stockflow.order.internal.repository.SkuCostSheetJpaRepository;
 import com.stockflow.product.api.CustomerSku;
@@ -52,7 +51,7 @@ class SkuComparisonPlateSetsTest {
     private final PlateSetService plateSets = mock(PlateSetService.class);
     private final PlateUsageQuery usage = mock(PlateUsageQuery.class);
     private final SkuComparisonService service = new SkuComparisonService(customerSkus, revisions, prints,
-            mock(SkuCostSheetJpaRepository.class), mock(CostRequestJpaRepository.class),
+            mock(SkuCostSheetJpaRepository.class),
             mock(CustomerOwnership.class), plateSets, usage);
 
     @BeforeEach

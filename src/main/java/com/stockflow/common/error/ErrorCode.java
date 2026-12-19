@@ -472,11 +472,69 @@ public enum ErrorCode {
     PLATE_SET_INVALID("The plate set details are not valid", 400),
     /** ADR-0021 (3.11.8): no plate set with this id. */
     PLATE_SET_NOT_FOUND("Plate set not found", 404),
+    // --- Quote rework 18/12: pricing requests, their routes and route changes (THIET-KE-BE §6) ---
+    /** No pricing request by that id, or not one the caller may see. */
+    PRICING_REQUEST_NOT_FOUND("Pricing request not found", 404),
+    /** A SKU of a pricing request that is not the customer's active SKU any more. {@code details.skus}. */
+    SKU_NOT_ACTIVE("This SKU is not an active SKU of the customer", 409),
+    /** A move the pricing request's state does not allow (THIET-KE-BE §1.1). {@code details.status}. */
+    PRICING_REQUEST_STATE_INVALID("The pricing request does not allow this in its current state", 409),
     /**
-     * ADR-0021 (BR-Q20): the pricing request is no longer open - priced or cancelled already. Sales see it, so the
-     * message names no cost. {@code details.status}.
+     * What a pricing request would be drawn from cannot give one: a design request not open, a merge pending, a design
+     * not approved. {@code details.reason}, {@code details.designIds}.
      */
-    COST_REQUEST_NOT_OPEN("This pricing request is no longer open", 409),
+    PRICING_REQUEST_SOURCE_INVALID("A pricing request cannot be drawn from this", 422),
+    /** A line twice, a SKU not the customer's or not active, cartons below the method's minimum (field errors). */
+    PRICING_REQUEST_LINES_INVALID("The pricing request's lines are not valid", 400),
+    /** The delivery batches break DeliveryBatchSplit's rules (field errors {@code lines[i].batchCartons}). */
+    PRICING_REQUEST_BATCHES_INVALID("The pricing request's delivery batches are not valid", 400),
+    /** A line below its SKU's MOQ and no note saying why (owner 18/12/2026; field {@code belowMoqNote}). */
+    PRICING_REQUEST_BELOW_MOQ_NOTE_REQUIRED("A line below its minimum order quantity needs a note saying why", 400),
+    /** Not a shipping address of the customer, or one missing a recipient, a phone, a street, a ward or a province. */
+    PRICING_REQUEST_ADDRESS_INVALID("The pricing request's delivery address is not valid", 400),
+    /** A request whose quote was sent, accepted or converted is not revised: withdraw, supplement or requote. */
+    PRICING_REQUEST_REVISION_NOT_ALLOWED("This pricing request can no longer be revised", 409),
+    /** A route's producer does not print the method of a line's design. {@code details.lines[{lineId, producerId, methodCode}]}. */
+    PRICING_ROUTE_PRODUCER_CANNOT_PRINT("A producer of the route does not print the method of a line", 409),
+    /** A route's producer is inactive or has no address. {@code details.reason} INACTIVE / NO_ADDRESS, {@code producerId}. */
+    PRICING_ROUTE_PRODUCER_INVALID("A producer of the route cannot take it", 409),
+    /** The warehouse is inactive, or not the warehouse of the order a supplement amends. {@code details.reason}. */
+    PRICING_ROUTE_WAREHOUSE_INVALID("The route's warehouse cannot take it", 409),
+    /** A line of the request has no producer in the route (field errors). */
+    PRICING_ROUTE_INCOMPLETE("Every line of the request needs a producer", 400),
+    /** A route is corrected only before any cost: a costed request's route changes by a route change request. */
+    PRICING_ROUTE_ALREADY_COSTED("The request is costed: ask for a route change instead", 409),
+    /** A line of the request has no unit cost (field errors). */
+    PRICING_COSTS_INCOMPLETE("Every line of the request needs a unit cost", 400),
+    /** A quote is drawn, rebased or supplemented only from a costed request. {@code details.status}. */
+    PRICING_REQUEST_NOT_COSTED("The pricing request is not costed yet", 409),
+    /** A quote edit changing what its pricing request fixed: a SKU, cartons, batches, the address. {@code details.lineId}. */
+    QUOTE_LINE_FROM_PRICING_REQUEST("This is fixed by the quote's pricing request", 422),
+    /** The quote's pricing request was revised: rebase the quote on the newer revision first. */
+    QUOTE_PRICING_REQUEST_SUPERSEDED("The quote's pricing request was revised: rebase the quote first", 409),
+    /** A quote is rebased only on a newer revision of its own pricing request. */
+    QUOTE_PRICING_REQUEST_NOT_A_REVISION("That pricing request is not a newer revision of the quote's", 409),
+    /**
+     * A route change asked of a request not costed or quoted, with one already open, or changing nothing.
+     * {@code details.reason} NOT_COSTED / ALREADY_OPEN / NOTHING_CHANGES.
+     */
+    ROUTE_CHANGE_NOT_ALLOWED("The route cannot be changed this way now", 409),
+    /** A production order the change touches was sent already (THIET-KE-BE §1.4). {@code details.productionOrderIds}. */
+    ROUTE_CHANGE_PRODUCTION_SENT("A production order this change touches was already sent", 409),
+    /** A line's current cost moved since the change was costed: cost it again. */
+    ROUTE_CHANGE_STALE("A cost changed since this route change was costed: cost it again", 409),
+    /** No route change of that id. */
+    ROUTE_CHANGE_NOT_FOUND("Route change not found", 404),
+    /** Four eyes: whoever asked for or costed a route change does not decide it. */
+    ROUTE_CHANGE_SAME_PERSON("Whoever asked for or costed this change cannot decide it", 403),
+    /** An order from a pricing request ships from its route's warehouse; it is not chosen by hand. */
+    ORDER_SHIPPING_WAREHOUSE_FROM_ROUTE("This order ships from its route's warehouse", 409),
+    /** The batch's lines have several producers in the route: name one. {@code details.producerIds}. */
+    PRODUCTION_ORDER_PRODUCER_REQUIRED("Name the producer: the route gives this batch several", 400),
+    /** The producer named is the route's producer of no line the batch lacks. */
+    PRODUCTION_ORDER_PRODUCER_NOT_ROUTED("The route gives this producer no line the batch lacks", 409),
+    /** A route order's production order takes its producer from the route, never another. */
+    PRODUCTION_ORDER_PRODUCER_FROM_ROUTE("This production order's producer comes from the route", 409),
     /**
      * ADR-0021 (KE-HOACH 4.3): a quote is drawn up again only from an accepted quote or an order of the same customer,
      * on SKUs still active. {@code details.reason} NOT_ACCEPTED, CANCELLED, OTHER_CUSTOMER or SKU_INACTIVE.
@@ -914,6 +972,13 @@ public enum ErrorCode {
     DELIVERY_FAILURE_FEE_NOT_IN_CONTRACT("This order's contract has no failed-delivery clause; its redelivery fee "
             + "is 0", 409),
     /**
+     * Owner decision 18/12/2026: the Accountant enters a redelivery fee only on a redelivery for the customer's fault
+     * under the failed-delivery clause - a seller's fault, a hold or a termination expects none.
+     */
+    DELIVERY_FAILURE_FEE_NOT_EXPECTED("This decision expects no redelivery fee", 409),
+    /** Owner decision 18/12/2026: a redelivery fee is entered once (0 included); it never changes afterwards. */
+    DELIVERY_FAILURE_FEE_ALREADY_ENTERED("The redelivery fee of this decision was entered already", 409),
+    /**
      * WF-05 redelivery round 6 m6-2: a contract numbers its fee items 21 to 40 (after its plan's 20 rows), shared by
      * cancellation, address-change and redelivery fees; a redelivery fee charged again after it was dropped takes a
      * new number each time. Past the last one nothing more can be charged on the contract: the action that would charge
@@ -1083,8 +1148,18 @@ public enum ErrorCode {
      * AC: a signed contract priced its shipping; a new address states the surcharge agreed with the customer, before
      * VAT, 0 when there is none, so nobody forgets to ask or charges by accident.
      */
-    ORDER_ADDRESS_CHANGE_SURCHARGE_REQUIRED("After signing, state the shipping surcharge agreed with the customer, "
-            + "before VAT, 0 for none", 400),
+    /**
+     * Owner decision 18/12/2026: the Accountant enters an address-change surcharge only on a change made after signing;
+     * a change of a DRAFT order has none.
+     */
+    ORDER_ADDRESS_CHANGE_SURCHARGE_NOT_EXPECTED("This address change has no surcharge to enter", 409),
+    /** Owner decision 18/12/2026: an address-change surcharge is entered once (0 included). */
+    ORDER_ADDRESS_CHANGE_SURCHARGE_ALREADY_ENTERED("The surcharge of this address change was entered already", 409),
+    /**
+     * Decision of 19/12/2026: the Accountant enters no redelivery fee and no address-change surcharge on a cancelled
+     * order; such entries leave the two pending lists.
+     */
+    ORDER_FEE_ENTRY_ORDER_CANCELLED("The order is cancelled: no fee is entered on it", 409),
     /** SCRUM-466: a task is picked in one warehouse; the order's stock is held in more than one, or elsewhere. */
     FULFILLMENT_HOLDS_OUTSIDE_WAREHOUSE("Stock held for this order is in another warehouse", 409),
     /** SCRUM-267 (docs 07 step 6): the bin scanned is not the one this pick line takes its goods from. */
@@ -1364,18 +1439,11 @@ public enum ErrorCode {
     /** HOP-DONG-API-2 LE: a delivery batch is estimated only while nothing of it was handed over and it is not closed. */
     LOAD_ESTIMATE_BATCH_NOT_ELIGIBLE("Only a delivery batch with nothing handed over and not closed can be estimated",
             409),
-    /** HOP-DONG-API-2 SE: the Sales shipping estimate of a quote, before any order exists. */
-    QUOTE_SHIPPING_ESTIMATE_NOTHING_ESTIMABLE("No line has a carton with a size and weight to estimate", 422),
-    QUOTE_SHIPPING_ESTIMATE_NO_VEHICLE_TYPE("No active vehicle type to estimate with", 409),
-    QUOTE_SHIPPING_ESTIMATE_TOO_MANY_CARTONS("Too many cartons to estimate at once", 422),
     // ---- The shipping fee from the vehicle budget (shipping fee plan 2026-12-01, HOP-DONG-API §3.1; VC-1 .. VC-15)
     /** VC-7: a quote is sent only with the delivery address the customer will accept with it. */
     QUOTE_DELIVERY_ADDRESS_REQUIRED("Choose the delivery address before sending the quote", 422),
     /** VC-7, O-22: the order needs a recipient, a phone and a ward ({@code OrderAddressSnapshot}), so the quote does. */
     QUOTE_DELIVERY_ADDRESS_INCOMPLETE("The delivery address needs a recipient, a phone number and a ward", 422),
-    /** VC-9: the warehouse the goods should leave from gives the route the vehicles are priced on. */
-    QUOTE_ORIGIN_WAREHOUSE_REQUIRED("Choose the warehouse the goods should leave from before sending the quote", 422),
-    QUOTE_ORIGIN_WAREHOUSE_INACTIVE("The warehouse chosen is no longer active", 409),
     /** VC-1, VC-2: the fee line is the sum of the lines' surcharges per carton, so it is never typed beside them. */
     QUOTE_SHIPPING_FEE_DERIVED("The shipping fee is the sum of the per-carton surcharges of the lines; it is not typed",
             400),
@@ -1385,12 +1453,6 @@ public enum ErrorCode {
      */
     QUOTE_CARTON_PRICE_NOT_DIVISIBLE("The price of a carton does not divide by its pieces; choose a price that does",
             400),
-    /** VC-2: every carton line carries its surcharge (0 allowed) before the quote is sent. */
-    QUOTE_SHIPPING_SURCHARGE_MISSING("Every line needs its shipping surcharge per carton (0 is allowed) before sending",
-            422),
-    /** VC-14, HOP-DONG-API §1.8: the budget snapshotted at send must be of the offer as it is. */
-    QUOTE_SHIPPING_ESTIMATE_STALE("Estimate the shipping budget again: the lines, the batches, the address or the "
-            + "warehouse changed since", 409),
     /**
      * VC-16: the customer accepts the offer at the cartons Sales set, or asks for a revision; the shipping fee and its
      * budget were reckoned on exactly those cartons and batches.

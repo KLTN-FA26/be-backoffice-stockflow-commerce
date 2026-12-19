@@ -66,6 +66,8 @@ class QuoteServiceTransitionsTest {
     private final MarginPolicyReader marginPolicies = mock(MarginPolicyReader.class);
     private final com.stockflow.order.internal.domain.QuotePriceReviews priceReviews =
             mock(com.stockflow.order.internal.domain.QuotePriceReviews.class);
+    private final com.stockflow.order.internal.domain.PricingRequestRepository requestRows =
+            mock(com.stockflow.order.internal.domain.PricingRequestRepository.class);
     private final QuoteService service = new QuoteService(quotes, search, customers,
             mock(com.stockflow.inventory.api.UomConversionService.class), mock(QuotedOrders.class),
             mock(OrderService.class), new ObjectMapper(), Clock.fixed(NOW, ZoneOffset.UTC),
@@ -73,7 +75,8 @@ class QuoteServiceTransitionsTest {
             mock(com.stockflow.order.internal.domain.TaxRates.class), production,
             mock(com.stockflow.design.api.SkuDesigns.class), mock(com.stockflow.identity.api.IdentityService.class),
             new LineNames(products, customerSkus), priceReviews, marginPolicies, mock(CustomerOwnership.class),
-            mock(QuoteShippingSnapshots.class), QuoteFreightFixtures.activeWarehouses(),
+            requestRows,
+            mock(DeliveryAddressSnapshots.class), mock(com.stockflow.order.internal.repository.PricingRequestQueries.class),
             mock(com.stockflow.design.api.CustomerDesigns.class));
 
     private final UUID customer = UUID.randomUUID();
@@ -118,6 +121,17 @@ class QuoteServiceTransitionsTest {
         return quote;
     }
 
+    /** {@code quote} as drawn from a pricing request still QUOTED (ADR-0022: a quote is sent only from one). */
+    private Quote fromRequest(Quote quote) {
+        UUID requestId = UUID.randomUUID();
+        com.stockflow.order.internal.domain.PricingRequest request =
+                mock(com.stockflow.order.internal.domain.PricingRequest.class);
+        when(request.id()).thenReturn(requestId);
+        when(request.status()).thenReturn(com.stockflow.order.internal.domain.PricingRequestStatus.QUOTED);
+        when(requestRows.findById(requestId)).thenReturn(Optional.of(request));
+        return quote.restorePricingRequest(requestId);
+    }
+
     private Quote stored(QuoteStatus status) {
         return stored(status, NOW.plusSeconds(3600));
     }
@@ -132,7 +146,7 @@ class QuoteServiceTransitionsTest {
     @Test
     @DisplayName("Sales sends a draft: it becomes SENT with who and when, and the offer is frozen into the history row")
     void sendingADraft() {
-        Quote quote = stored(QuoteStatus.DRAFT);
+        Quote quote = fromRequest(stored(QuoteStatus.DRAFT));
 
         service.send(sales, quote.id(), VERSION);
 

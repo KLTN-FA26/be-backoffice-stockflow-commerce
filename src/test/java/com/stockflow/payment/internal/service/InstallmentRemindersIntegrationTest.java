@@ -58,6 +58,7 @@ import static org.assertj.core.api.Assertions.assertThat;
         "stockflow.payment.bank-feed.webhook.api-key=reminder-test-key"})
 class InstallmentRemindersIntegrationTest {
     private static final Duration ASYNC = Duration.ofSeconds(20);
+    @Autowired com.stockflow.order.internal.service.ShippingAddressChanges addressChanges;
     @Autowired ApplicationContext context;
     @Autowired JdbcTemplate jdbc;
     @Autowired EntityManager em;
@@ -170,8 +171,12 @@ class InstallmentRemindersIntegrationTest {
         UUID consent = ChatRows.message(jdbc, tx, customer, order.orderId(), "CUSTOMER");
         Instant now = Instant.now();
         WithCurrentUser.call(sales, DataScope.ALL, () -> operations.changeShippingAddress(sales, order.orderId(),
-                new ShippingAddressChanges.AddressChange(address, "Khach doi kho nhan", null, consent,
-                        BigDecimal.valueOf(100_000))));
+                new ShippingAddressChanges.AddressChange(address, "Khach doi kho nhan", null, consent)));
+        // Owner decision 18/12/2026: the surcharge is the Accountant's, entered after the change.
+        UUID change = jdbc.queryForObject("SELECT id FROM ordering.order_address_change WHERE order_id = ? "
+                + "ORDER BY changed_at DESC, id DESC LIMIT 1", UUID.class, order.orderId());
+        WithCurrentUser.call(sales, DataScope.ALL, () -> addressChanges.enterSurcharge(order.orderId(), change,
+                BigDecimal.valueOf(100_000), sales.userId()));
         UUID fee = jdbc.queryForObject("SELECT id FROM payment.installment WHERE order_id = ? "
                 + "AND milestone = 'ADDRESS_CHANGE_FEE'", UUID.class, order.orderId());
         var i = book.find(fee).orElseThrow();

@@ -106,7 +106,13 @@ public class DesignBatchSubmissionService {
      * delivery address (flow audit 2026-12-03 §3: null for the customer's default SHIPPING one).
      */
     public record QuoteAsk(List<DesignProjectQuoteRequestService.LineInput> lines, LocalDate desiredDeliveryDate,
-                           UUID deliveryAddressId, List<LocalDate> desiredDeliveryDates) {
+                           UUID deliveryAddressId, List<LocalDate> desiredDeliveryDates, Integer desiredBatchCount) {
+
+        /** With no batch count asked (HOP-DONG-API §10). */
+        public QuoteAsk(List<DesignProjectQuoteRequestService.LineInput> lines, LocalDate desiredDeliveryDate,
+                        UUID deliveryAddressId, List<LocalDate> desiredDeliveryDates) {
+            this(lines, desiredDeliveryDate, deliveryAddressId, desiredDeliveryDates, null);
+        }
 
         /** Asked for the customer's default address. */
         public QuoteAsk(List<DesignProjectQuoteRequestService.LineInput> lines, LocalDate desiredDeliveryDate) {
@@ -181,7 +187,8 @@ public class DesignBatchSubmissionService {
         if (quote != null) {
             // All or nothing, before the preflight: a quote asked wrong submits nothing (BR-25.1).
             quoteRequests.requireValidBatchAsk(quote.lines(), quote.desiredDeliveryDate(),
-                    quote.desiredDeliveryDates(), designs.stream().map(DesignAtVersion::id).toList());
+                    quote.desiredDeliveryDates(), quote.desiredBatchCount(),
+                    designs.stream().map(DesignAtVersion::id).toList());
         }
         Map<UUID, DesignSubmissionService.Plan> plans = tx.execute(status -> {
             DesignProjectJpaEntity project = projects.own(projectId, actor);
@@ -298,7 +305,7 @@ public class DesignBatchSubmissionService {
                 now));
         UUID quoteRequestId = quote == null ? null
                 : quoteRequests.openFromBatch(project, actor, quote.lines(), quote.desiredDeliveryDate(),
-                quote.desiredDeliveryDates(), locked, quote.deliveryAddressId());
+                quote.desiredDeliveryDates(), quote.desiredBatchCount(), locked, quote.deliveryAddressId());
         return new Submitted(round.getId(), quoteRequestId);
     }
 

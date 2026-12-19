@@ -28,9 +28,13 @@ import java.util.UUID;
  * @param deliveryProvinceCode QF: the province the goods are expected to go to, with its name; null when unset
  * @param deliveryAddressId VC-7: the customer's address book entry the delivery address was taken from; null on the
  *                      customer's copy
- * @param originWarehouseId VC-9: staff only (null on the customer's copy), with its name
- * @param shippingFeeDerived VC-1: every carton line carries its surcharge, so the SHIPPING_FEE line is their sum; false
- *                      on the customer's copy
+ * @param pricingRequest quote rework 18/12 (HOP-DONG-API 6.7): the pricing request the quote was drawn from, with its
+ *                      newer revision while the quote waits to be rebased on it; null on a quote of before and on the
+ *                      customer's copy. There is no origin warehouse, freight estimate or shipping surcharge any more:
+ *                      the unit cost carries the freight ("đơn giá đã gồm vận chuyển")
+ * @param batchAmounts  "Giá trị dự kiến theo đợt": indicative, the payment plan is the contract's; the customer's too;
+ *                      empty while a line is unpriced and on a quote of before
+ * @param batchesFixed  true for a quote drawn from a request: lines, cartons and batches are read-only
  * @param projectId     flow audit 2026-12-03 §2: the design project of the quote; null on a legacy quote
  * @param projectName   its name
  * @param noProject     a legacy quote, drawn up before quotes had a project (Sales may bind one to its draft)
@@ -53,12 +57,10 @@ public record QuoteResponse(UUID id, String quoteNumber, UUID customerId, String
                             String sentByName, String respondedByName, boolean priceReviewPending,
                             PriceReview priceReview, PriceCheck priceCheck, Integer plannedDeliveryBatches,
                             String deliveryProvinceCode, String deliveryProvinceName, UUID deliveryAddressId,
-                            DeliveryAddress deliveryAddress, UUID originWarehouseId, String originWarehouseName,
-                            boolean shippingFeeDerived, Freight freight, UUID projectId, String projectName,
+                            DeliveryAddress deliveryAddress, UUID projectId, String projectName,
                             boolean noProject, boolean revising, String revisionCause, String revisionNote,
                             List<com.stockflow.order.internal.service.Quotes.PendingMergeAsk> pendingMergeAsks,
                             com.stockflow.order.internal.service.Quotes.SupplementView supplement,
-                            ShippingFeeDetail shippingFeeDetail,
                             @io.swagger.v3.oas.annotations.media.Schema(example = "1", description = "Owner decision "
                                     + "2026-12-04 (Q7): how many customer merge asks wait where they stop this quote "
                                     + "being sent or its prices approved (409 QUOTE_MERGE_ASK_PENDING) - pendingMergeAsks "
@@ -78,43 +80,10 @@ public record QuoteResponse(UUID id, String quoteNumber, UUID customerId, String
                             @io.swagger.v3.oas.annotations.media.Schema(description = "B3.1: the quote or order this "
                                     + "draft was drawn up again from (\"Báo giá lại\"), exactly one of the two; null "
                                     + "on a quote drawn up afresh and on the customer's copy")
-                            com.stockflow.order.internal.service.Quotes.RequotedFromView requotedFrom) {
-
-    /**
-     * Pricing plan 2026-12-03 section 2 (Q3): the shipping fee by distance band x m3 behind the quote's SHIPPING_FEE -
-     * the customer reads the one kept when the offer was sent; Sales on a draft their newest estimate. Never the vehicle
-     * budget. Null when none was priced, and on a legacy quote.
-     *
-     * @param status       ROAD, BAND_BY_HAND, or why not priced: NO_ORIGIN, NO_DESTINATION, UNAVAILABLE,
-     *                     NOTHING_ESTIMABLE, INCOMPLETE (a carton cannot be measured: unmeasuredSkus names it)
-     * @param distanceFee  the sum of the batches' fees by the policy, whole VND excl. VAT; null when not priced
-     * @param shippingFee  the quote's SHIPPING_FEE as it stands (Sales may set another figure, 14 BR-20)
-     * @param unmeasuredSkus SKUs whose carton cannot be measured: status INCOMPLETE, nothing priced (pricing round 2
-     *                     item 5)
-     * @param roundingDifference shippingFee - distanceFee: the per-carton surcharges are the fee shared by volume
-     *                     rounded up per carton, so the fee charged is at least the fee computed (item 11); null when
-     *                     nothing was priced
-     */
-    public record ShippingFeeDetail(int revision, boolean sent, UUID policyId, int policyVersionNo,
-                                    @io.swagger.v3.oas.annotations.media.Schema(allowableValues = {"ROAD",
-                                            "BAND_BY_HAND", "NO_ORIGIN", "NO_DESTINATION", "UNAVAILABLE",
-                                            "NOTHING_ESTIMABLE", "INCOMPLETE"}, description = "Priced (ROAD, "
-                                            + "BAND_BY_HAND) or why not; INCOMPLETE: a carton cannot be measured, "
-                                            + "unmeasuredSkus names the SKUs")
-                                    String status, BigDecimal km, String bandCode, boolean bandChosenByHand,
-                                    List<ShippingFeeBatch> batches, BigDecimal distanceFee, BigDecimal shippingFee,
-                                    Instant computedAt, List<String> unmeasuredSkus, BigDecimal roundingDifference) {
-    }
-
-    /**
-     * One delivery batch priced by distance: subtotal = dropFee + volumeFee + extraKmFee, then minimum and rounding;
-     * chargedFee = the lines' shipping surcharges x their cartons in the batch, what the offer charges for this trip
-     * (item 11; null when the fee was typed, not derived from the lines).
-     */
-    public record ShippingFeeBatch(int batchNo, BigDecimal volumeM3, BigDecimal dropFee, BigDecimal volumeFee,
-                                   BigDecimal extraKmFee, BigDecimal subtotal, boolean minimumApplied,
-                                   BigDecimal fee, BigDecimal chargedFee) {
-    }
+                            com.stockflow.order.internal.service.Quotes.RequotedFromView requotedFrom,
+                            com.stockflow.order.internal.service.Quotes.PricingRequestRef pricingRequest,
+                            List<com.stockflow.order.internal.service.Quotes.BatchAmount> batchAmounts,
+                            boolean batchesFixed) {
 
     /**
      * VC-7, VC-8: where the goods go, as the quote kept it when Sales chose it - what the customer accepts and the order
@@ -123,18 +92,6 @@ public record QuoteResponse(UUID id, String quoteNumber, UUID customerId, String
     public record DeliveryAddress(String recipientName, String phone, String line1, String line2, String wardCode,
                                   String wardName, String provinceCode, String provinceName, String countryCode,
                                   String postalCode, BigDecimal latitude, BigDecimal longitude, String geoSource) {
-    }
-
-    /**
-     * VC-2 (HOP-DONG-API §3.3 Q2): the newest shipping estimate of the quote beside its fee; staff only, null on the
-     * customer's copy. The vehicle budget and its difference from the fee went on 2026-12-05 (owner decision).
-     *
-     * @param matchesOffer whether it was estimated for exactly the offer as it stands - a send needs one that is
-     * @param suggestedFee what the fee by distance suggests; null when not priced
-     * @param fee          the SHIPPING_FEE of the offer now (0 for none)
-     */
-    public record Freight(UUID estimateId, boolean matchesOffer, BigDecimal suggestedFee, BigDecimal fee,
-                          Instant computedAt, String computedByName) {
     }
 
     /**
@@ -154,9 +111,7 @@ public record QuoteResponse(UUID id, String quoteNumber, UUID customerId, String
      * @param productName      the name of the product the SKU belongs to, so a line reads as more than a code; null
      *                         for a SKU the product module does not know
      * @param variantName      the SKU's own (variant) name; null for an unknown SKU
-     * @param batchCartons     VC-10: the cartons per planned delivery batch; null on the customer's copy
-     * @param shippingSurchargePerCarton VC-2: the surcharge per carton Sales set; null on the customer's copy, who
-     *                         sees one shipping fee line
+     * @param batchCartons     VC-10: the cartons per planned delivery batch (the customer's copy too, 6.7)
      * @param cartonPrice      F3: the price of one carton at the proposed cartons - proposedUnitPrice x unitsPerCarton;
      *                         null when unpriced and on a legacy line
      * @param acceptedCartonPrice F3: acceptedUnitPrice x unitsPerCarton; null until accepted
@@ -170,7 +125,7 @@ public record QuoteResponse(UUID id, String quoteNumber, UUID customerId, String
                        BigDecimal acceptedLineTotal, String taxClass, BigDecimal taxRate, BigDecimal proposedTax,
                        BigDecimal acceptedTax, String purchasability, String designName, String previewUrl,
                        String productName, String variantName, List<Integer> batchCartons,
-                       BigDecimal shippingSurchargePerCarton, BigDecimal cartonPrice, BigDecimal acceptedCartonPrice,
+                       BigDecimal cartonPrice, BigDecimal acceptedCartonPrice,
                        BigDecimal cartonSurchargePerCarton, String cartonSurchargeReason, LinePrintResponse print) {
     }
 

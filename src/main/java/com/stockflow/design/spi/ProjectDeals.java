@@ -19,6 +19,12 @@ public interface ProjectDeals {
 
     /** Where a deal stands, as {@code design} needs to tell the customer and to refuse a move. */
     enum Stage {
+        /**
+         * Quote rework 18/12: a pricing request still routed or costed, no quote drawn from it yet. Its designs are in
+         * progress, but it takes no merge ask ({@code mergeRefusal = PRICING}): Sales revise the request instead. Its
+         * {@code quoteId} is the pricing request's id, {@code quoteNumber} its number, and it is never sent.
+         */
+        PRICING,
         /** A quote still being drawn up, sent within its validity, asked to change, or accepted and not converted. */
         OPEN_QUOTE,
         /** A quote converted into an order that is not cancelled, whose contract nobody has signed yet. */
@@ -36,7 +42,7 @@ public interface ProjectDeals {
      * @param contractStatus   the order's live contract status; null when it has none
      * @param mergeRefusal     why the deal takes no merge ask now (flow audit 2026-12-03 §4.2: {@code EXPIRED},
      *                         {@code ACCEPTED_CONVERT_FIRST}, {@code CUSTOMER_SIGNED}, {@code SIGNED}, {@code LEGACY},
-     *                         {@code ORDER_NOT_DRAFT}, {@code ORDER_CANCELLED}); null when it takes one - the address is
+     *                         {@code ORDER_NOT_DRAFT}, {@code ORDER_CANCELLED}, {@code PRICING}); null when it takes one - the address is
      *                         the caller's to compare ({@code OTHER_ADDRESS})
      * @param pendingMergeRequestId the merge ask waiting on this quote, if any (one per quote)
      * @param supplementQuoteId an {@code UNSIGNED_ORDER}'s open supplementary quote, the quote a merge ask into it
@@ -71,7 +77,7 @@ public interface ProjectDeals {
 
         /** Whether the design is still in play: a move of one of its designs is refused, a new ask must choose. */
         public boolean open() {
-            return stage == Stage.OPEN_QUOTE;
+            return stage == Stage.OPEN_QUOTE || stage == Stage.PRICING;
         }
     }
 

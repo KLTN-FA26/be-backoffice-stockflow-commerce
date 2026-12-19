@@ -954,51 +954,21 @@ class DesignReviewIntegrationTest {
     // ---- B2.8 T2 through the real approval: a revision reusing its parent's plates (SOAT-CODE-5 F6) ----------------
 
     /**
-     * B2.8 T2 (KE-HOACH 3.2c; BR-Q37), through the approval itself rather than the plate port: the setup's design,
-     * returned and switched to FLEXO (kept plates; allowed on one side for this variant by an exception of the test's
-     * own), revises a SKU whose set of kept plates is not made yet; approved with "reuse the parent's plates" while the
-     * parent's cost sheet is in force, the new SKU is born with a usable copy of it - same breaks and last day, no band
-     * of its own -, the quote request it is in opens no pricing request for it, and the Accountant is told.
+     * B2.8 T2 as changed by the quote rework (D17): the setup's design, returned and switched to FLEXO (kept plates;
+     * allowed on one side for this variant by an exception of the test's own), revises a SKU whose set of kept plates
+     * is not made yet; approved with "reuse the parent's plates" while the parent's cost sheet is in force, the new SKU
+     * prints with the parent's set but is born with no cost sheet: a SKU's cost now comes from a pricing request's
+     * line, never from a copy of another SKU's sheet.
      */
     @Test
-    void aRevisionApprovedReusingItsParentsPlatesGetsItsParentsCostSheet() throws Exception {
+    void aRevisionApprovedReusingItsParentsPlatesGetsNoCopiedCostSheet() throws Exception {
         LocalDate today = LocalDate.now(com.stockflow.common.domain.BusinessCalendar.ZONE);
         Revision revision = approveRevisionReusingParentPlates(today.minusDays(10), today.plusDays(12), true);
 
-        java.util.Map<String, Object> copy = jdbc.queryForMap("""
-                SELECT id, status, origin, source_sheet_id, entered_by, valid_from, valid_until, copied_for_plate_set_id
-                  FROM ordering.sku_cost_sheet WHERE sku = ?""", revision.sku());
-        UUID copyId = (UUID) copy.get("id");
-        assertThat(copy).containsEntry("status", "ACTIVE").containsEntry("origin", "COPIED_FROM_PARENT")
-                .containsEntry("source_sheet_id", revision.parentSheet()).containsEntry("entered_by", null)
-                .containsEntry("copied_for_plate_set_id", revision.parentSet());
-        assertThat(copy.get("valid_from").toString()).isEqualTo(today.toString());
-        assertThat(copy.get("valid_until").toString()).as("the parent's last day")
-                .isEqualTo(today.plusDays(12).toString());
-        assertThat(jdbc.queryForList("SELECT min_cartons || '@' || unit_cost FROM ordering.sku_cost_break "
-                + "WHERE cost_sheet_id = ? ORDER BY min_cartons", String.class, copyId))
-                .containsExactly("1@1500", "100@1300");
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.sku_margin_override WHERE cost_sheet_id = ?",
-                Long.class, copyId)).as("the parent's band is not copied").isZero();
-        assertThat(jdbc.queryForObject("SELECT ordering.cost_sheet_valid(?, ?)", Boolean.class, copyId, today))
-                .as("usable at once").isTrue();
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.cost_request WHERE sku = ?", Long.class,
-                revision.sku())).as("priced by the copy: nothing to ask").isZero();
-        com.stockflow.support.Await.until("the Accountant is told of the copy", java.time.Duration.ofSeconds(20),
-                () -> new com.stockflow.support.StaffFixtures(jdbc, tx, entityManager).titles(revision.accountant())
-                        .stream().anyMatch(t -> t.contains(revision.sku()) && t.contains(revision.parentSku())));
-    }
-
-    /** The same approval with the parent's sheet expired: nothing is copied, and the pricing request opens as usual. */
-    @Test
-    void aRevisionReusingPlatesOfAnExpiredParentSheetIsPricedAsUsual() throws Exception {
-        LocalDate today = LocalDate.now(com.stockflow.common.domain.BusinessCalendar.ZONE);
-        Revision revision = approveRevisionReusingParentPlates(today.minusDays(40), today.minusDays(1), false);
-
         assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.sku_cost_sheet WHERE sku = ?", Long.class,
-                revision.sku())).as("an expired sheet is not copied").isZero();
-        assertThat(jdbc.queryForObject("SELECT status FROM ordering.cost_request WHERE sku = ?", String.class,
-                revision.sku())).as("the normal path").isEqualTo("OPEN");
+                revision.sku())).as("nothing copied from the parent").isZero();
+        assertThat(jdbc.queryForObject("SELECT status FROM ordering.sku_cost_sheet WHERE id = ?", String.class,
+                revision.parentSheet())).as("the parent's sheet untouched").isEqualTo("ACTIVE");
     }
 
     private record Revision(String sku, String parentSku, UUID parentSheet, UUID parentSet, UUID accountant) {
@@ -1008,17 +978,16 @@ class DesignReviewIntegrationTest {
      * Returns the setup's design, switches it to FLEXO on one side, makes it revise a new SKU of the same customer whose
      * kept plates are not made yet and whose cost sheet runs {@code from} .. {@code until} (with a band when
      * {@code banded}), puts it in an open quote request of its project, has it forwarded and approves it reusing the
-     * parent's plates. Waits for the pricing-request listener to have taken the approval.
+     * parent's plates.
      */
     private Revision approveRevisionReusingParentPlates(LocalDate from, LocalDate until, boolean banded)
             throws Exception {
-        java.time.Instant started = java.time.Instant.now();
         UUID accountant = new com.stockflow.support.StaffFixtures(jdbc, tx, entityManager).staff("ACCOUNTANT");
         com.stockflow.support.CustomerSkuRows.Issued parent = com.stockflow.support.CustomerSkuRows.issueApproved(jdbc,
                 tx, entityManager, customerId, 50);
         UUID parentSet = tx.execute(s -> com.stockflow.support.PlateSetRows.notMade(jdbc, parent.id()));
         UUID parentSheet = com.stockflow.support.CostSheetRows.sheet(jdbc, tx, parent.sku(), accountant, from, until,
-                new long[][] {{1, 1500}, {100, 1300}});
+                new long[][] {{1, 1500}});
         if (banded) {
             tx.executeWithoutResult(s -> jdbc.update("""
                     INSERT INTO ordering.sku_margin_override (id, cost_sheet_id, min_markup_percent,
@@ -1070,15 +1039,6 @@ class DesignReviewIntegrationTest {
         assertThat(jdbc.queryForObject("""
                 SELECT p.plate_set_id FROM ordering.plate_set_sku p WHERE p.sku = ?""", UUID.class, sku))
                 .as("the revision prints with its parent's set").isEqualTo(parentSet);
-        com.stockflow.support.Await.until("the pricing requests followed", java.time.Duration.ofSeconds(20), () -> {
-            Long waiting = jdbc.queryForObject("SELECT count(*) FROM event_publication WHERE completion_date IS NULL "
-                    + "AND listener_id LIKE ? AND publication_date >= ?", Long.class, "%CostRequestSourcesListener%",
-                    java.sql.Timestamp.from(started));
-            Long done = jdbc.queryForObject("SELECT count(*) FROM event_publication WHERE completion_date IS NOT NULL "
-                    + "AND listener_id LIKE ? AND publication_date >= ?", Long.class, "%CostRequestSourcesListener%",
-                    java.sql.Timestamp.from(started));
-            return waiting != null && waiting == 0 && done != null && done > 0;
-        });
         return new Revision(sku, parent.sku(), parentSheet, parentSet, accountant);
     }
 

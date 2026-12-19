@@ -16,6 +16,10 @@ import java.util.UUID;
  * The cost sheets (ADR-0021). The breaks are fetched explicitly by the reads that need them ({@code left join fetch}),
  * never one statement per sheet; a paged list pages the sheets alone and fetches the breaks of the page with
  * {@link #findWithBreaks}.
+ *
+ * <p>The readers "of a SKU" read the SKU-level sheets only ({@code pricingRequestId is null}): since the quote rework
+ * (V20270421000300) a SKU also has one sheet in force per pricing request, which is that request's cost and no one
+ * else's. They are the legacy cost flow's until it goes (L2); a request's sheets are {@link #findActiveOfRequest}.</p>
  */
 public interface SkuCostSheetJpaRepository extends BaseJpaRepository<SkuCostSheetJpaEntity> {
 
@@ -28,11 +32,6 @@ public interface SkuCostSheetJpaRepository extends BaseJpaRepository<SkuCostShee
             nativeQuery = true)
     Integer lockKey(@Param("key") String key);
 
-    /** The SKU's sheet in force under {@code FOR UPDATE}, after {@link #lockKey}. */
-    @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("select s from SkuCostSheetJpaEntity s where s.sku = :sku and s.status = 'ACTIVE'")
-    Optional<SkuCostSheetJpaEntity> findActiveForUpdate(@Param("sku") String sku);
-
     /** One sheet under {@code FOR UPDATE}: the first read of a SKU band's change (KE-HOACH 5.2). */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select s from SkuCostSheetJpaEntity s where s.id = :id")
@@ -44,10 +43,10 @@ public interface SkuCostSheetJpaRepository extends BaseJpaRepository<SkuCostShee
 
     /** The sheets in force of {@code skus}, with their breaks. */
     @Query("select distinct s from SkuCostSheetJpaEntity s left join fetch s.breaks "
-            + "where s.sku in :skus and s.status = 'ACTIVE'")
+            + "where s.sku in :skus and s.status = 'ACTIVE' and s.pricingRequestId is null")
     List<SkuCostSheetJpaEntity> findActiveWithBreaks(@Param("skus") Collection<String> skus);
 
-    /** Every sheet of a SKU with its breaks, newest first. */
+    /** Every sheet of a SKU with its breaks, of every pricing request and of none, newest first. */
     @Query("select distinct s from SkuCostSheetJpaEntity s left join fetch s.breaks where s.sku = :sku "
             + "order by s.enteredAt desc, s.id desc")
     List<SkuCostSheetJpaEntity> findAllOfSkuWithBreaks(@Param("sku") String sku);
@@ -59,12 +58,31 @@ public interface SkuCostSheetJpaRepository extends BaseJpaRepository<SkuCostShee
     @Query("select s.sku from SkuCostSheetJpaEntity s where s.id = :id")
     Optional<String> findSkuOf(@Param("id") UUID id);
 
-    /** Every sheet of {@code skus} with its breaks, newest first. */
+    /** The pricing request a sheet costs a line of, read as a value (as {@link #findSkuOf}); empty for none. */
+    @Query("select s.pricingRequestId from SkuCostSheetJpaEntity s where s.id = :id")
+    Optional<UUID> findRequestOf(@Param("id") UUID id);
+
+    /** Every sheet of {@code skus} with its breaks, of every pricing request and of none, newest first. */
     @Query("select distinct s from SkuCostSheetJpaEntity s left join fetch s.breaks where s.sku in :skus "
             + "order by s.enteredAt desc, s.id desc")
     List<SkuCostSheetJpaEntity> findAllOfSkusWithBreaks(@Param("skus") Collection<String> skus);
 
+    /** The sheets in force of {@code skus}, of every pricing request, with their breaks. */
+    @Query("select distinct s from SkuCostSheetJpaEntity s left join fetch s.breaks "
+            + "where s.sku in :skus and s.status = 'ACTIVE'")
+    List<SkuCostSheetJpaEntity> findInForceOfSkusWithBreaks(@Param("skus") Collection<String> skus);
+
     /** The SKUs and ids of the sheets in force: the candidates a filter by print product type or layer narrows. */
-    @Query("select s.id, s.sku from SkuCostSheetJpaEntity s where s.status = 'ACTIVE'")
+    @Query("select s.id, s.sku from SkuCostSheetJpaEntity s where s.status = 'ACTIVE' and s.pricingRequestId is null")
     List<Object[]> findActiveIdsAndSkus();
+
+    /** The sheets in force of pricing request {@code requestId}, one per line's SKU, with their breaks. */
+    @Query("select distinct s from SkuCostSheetJpaEntity s left join fetch s.breaks "
+            + "where s.pricingRequestId = :requestId and s.status = 'ACTIVE'")
+    List<SkuCostSheetJpaEntity> findActiveOfRequest(@Param("requestId") UUID requestId);
+
+    /** Every sheet of pricing request {@code requestId}, in force or not, with its breaks, newest first: its history. */
+    @Query("select distinct s from SkuCostSheetJpaEntity s left join fetch s.breaks "
+            + "where s.pricingRequestId = :requestId order by s.enteredAt desc, s.id desc")
+    List<SkuCostSheetJpaEntity> findAllOfRequest(@Param("requestId") UUID requestId);
 }

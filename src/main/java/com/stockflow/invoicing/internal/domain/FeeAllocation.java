@@ -103,33 +103,6 @@ public final class FeeAllocation {
     }
 
     /**
-     * The part of the order's shipping fee, before tax, its invoices carry (WF-05 decision Q-19, owner 2026-11-23): the
-     * fee less the share waived because shipments of the order ended undelivered. Payment waives that share with VAT
-     * ({@code waivedGross}, a share of the fee line with VAT {@code feeGross}); the invoices carry
-     * {@code feeNet - round_half_up(feeNet x waivedGross / feeGross)}, the same share before tax - so a whole return
-     * leaves nothing and the rest invoice carries plate fees only. With VAT on top the invoices come to what payment
-     * keeps within the rounding of the VAT of each fee line: half a dong a line.
-     *
-     * <p>What {@link #shippingShareByValue}, {@link #shippingShare} and {@link #shippingRest} share out, for every
-     * caller alike - a delivery's invoice, the invoice of the order's rest, and the check whether that rest is still
-     * owed - or they would disagree on what is left and an order would wait for good on a rest nobody draws up.</p>
-     */
-    public static BigDecimal shippingFeeOwed(BigDecimal feeNet, BigDecimal feeGross, BigDecimal waivedGross) {
-        if (feeNet == null || feeNet.signum() <= 0) {
-            return BigDecimal.ZERO;
-        }
-        BigDecimal net = feeNet.setScale(0, RoundingMode.HALF_UP);
-        if (waivedGross == null || waivedGross.signum() <= 0 || feeGross == null || feeGross.signum() <= 0) {
-            return net;
-        }
-        if (waivedGross.compareTo(feeGross) >= 0) {
-            return BigDecimal.ZERO;
-        }
-        BigDecimal waivedNet = net.multiply(waivedGross).divide(feeGross, 0, RoundingMode.HALF_UP);
-        return net.subtract(waivedNet).max(BigDecimal.ZERO);
-    }
-
-    /**
      * The order's address-change surcharges this invoice carries (§C3.2): each change whole, on a line of its own, the
      * changes no invoice of the order in force carries yet - oldest first, as {@code changes} come. One line per change
      * (BE-2 review m2): each line then carries exactly the VAT its change collected, where one line of the sum, taxed
@@ -219,14 +192,11 @@ public final class FeeAllocation {
      * everything invoiced so far and this delivery together, less what its invoices already carry; the delivery that
      * completes the order takes the rest.
      *
-     * <p><b>Why value.</b> Payment waives the fee of a shipment that came back by its goods' value
-     * ({@code OrderSettlement.shippingFeeShare}). Shared by pieces, a delivery of many cheap pieces invoiced before a
-     * shipment of a few dear ones came back carried more of the fee than payment keeps - and an issued invoice takes
-     * nothing back. Shared by value, each delivered shipment carries {@code fee x its value / the order's value}
-     * whatever came back before or after, which is the fee payment keeps for it: the invoices never carry more than is
-     * collected, beyond rounding.</p>
+     * <p><b>Why value.</b> It was chosen while payment waived the fee of a shipment that came back by its goods' value
+     * (WF-05 Q-19, removed by the owner on 18/12/2026); a legacy fee line is still shared this way, so the invoices of
+     * an order keep one rule from its first delivery to its last.</p>
      *
-     * @param fee           the fee the order's invoices carry, before tax ({@link #shippingFeeOwed})
+     * @param fee           the order's shipping fee, before tax, owed whole
      * @param orderValue    what the goods the order means to deliver as it stands now are worth before tax
      * @param shipmentValue what this shipment's goods are worth before tax
      */
@@ -249,16 +219,18 @@ public final class FeeAllocation {
      *
      * <p>Two cases draw nothing, on purpose. While the invoices carry fewer pieces than the order means to deliver, a
      * delivery is still to be invoiced - on its way, or delivered and not yet drawn up - and {@link #shippingShare}
-     * gives it the rest when it is, so drawing it here as well would carry the money twice. And an order none of whose
-     * pieces is on an invoice delivered nothing the fee was for: whether a fee is owed for goods that never arrived is
-     * settled on the order's installments when its rest is closed, not by an invoice.</p>
+     * gives it the rest when it is, so drawing it here as well would carry the money twice.</p>
+     *
+     * <p>An order that delivered nothing still owes its legacy shipping fee line whole - no part of it is waived since
+     * the owner's decision of 18/12/2026 - so once nothing more is to come (every piece closed) the rest invoice carries
+     * it. A whole cancellation is not asked here: its installments, the fee's included, are cancelled.</p>
      *
      * @param fee        the order's shipping fee before tax
      * @param orderUnits the pieces the order means to deliver, as it stands now
      * @param invoiced   what the order's invoices in force already carry
      */
     public static BigDecimal shippingRest(BigDecimal fee, long orderUnits, Invoiced invoiced) {
-        if (fee == null || fee.signum() <= 0 || invoiced.units() <= 0 || invoiced.units() < orderUnits) {
+        if (fee == null || fee.signum() <= 0 || invoiced.units() < orderUnits) {
             return BigDecimal.ZERO;
         }
         return fee.setScale(0, RoundingMode.HALF_UP).subtract(invoiced.shippingFee()).max(BigDecimal.ZERO);

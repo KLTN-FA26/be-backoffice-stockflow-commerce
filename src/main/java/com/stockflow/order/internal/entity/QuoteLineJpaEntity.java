@@ -265,6 +265,13 @@ public class QuoteLineJpaEntity {
     public BigDecimal getCartonSurchargePerCarton() { return cartonSurchargePerCarton; }
     public String getCartonSurchargeReason() { return cartonSurchargeReason; }
 
+    /** Quote rework 18/12: the pricing request line this line prices; NULL on a quote of before. */
+    @Column(name = "pricing_request_line_id")
+    private java.util.UUID pricingRequestLineId;
+
+    public java.util.UUID getPricingRequestLineId() { return pricingRequestLineId; }
+    public void pricingRequestLine(java.util.UUID id) { this.pricingRequestLineId = id; }
+
     public void applyCartonSurcharge(BigDecimal perCarton, String reason) {
         this.cartonSurchargePerCarton = perCarton;
         this.cartonSurchargeReason = reason;

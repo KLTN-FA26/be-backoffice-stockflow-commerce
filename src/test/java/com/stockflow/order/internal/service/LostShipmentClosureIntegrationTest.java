@@ -139,12 +139,12 @@ class LostShipmentClosureIntegrationTest {
     }
 
     @Test
-    @DisplayName("Q-12 / Q-2 / Q-19: batch 2 lost and closed by Sales - refused on a changed order, a delivered "
-            + "shipment, a second time; settled as SHIPMENT_RETURNED with half the shipping fee waived (55,000 of "
-            + "110,000); on record with its evidence; the order delivered in full from the closure, its installment after "
+    @DisplayName("Q-12 / Q-2: batch 2 lost and closed by Sales - refused on a changed order, a delivered "
+            + "shipment, a second time; settled as SHIPMENT_RETURNED for its goods only, the shipping fee kept whole "
+            + "(no waiver since 18/12/2026); on record with its evidence; the order delivered in full from the closure, its installment after "
             + "delivery settled, and the order left PARTIALLY_FULFILLED (nothing refunded, BE-45); the database keeps the "
             + "closure as it was")
-    void aLostBatchWaivesItsShareOfTheShippingFee() {
+    void aLostBatchSettlesItsGoodsOnly() {
         UUID draft = confirmedOrders.draft(customer, List.of(ConfirmedOrders.Line.cartons(sku, 4, 2_000)));
         tx.executeWithoutResult(s -> jdbc.update("""
                 INSERT INTO ordering.order_fee_line (id, order_id, kind, sku, amount, tax_rate, tax_amount, currency)
@@ -230,32 +230,27 @@ class LostShipmentClosureIntegrationTest {
         assertThat(readiness.blockers()).as("batch 1's return window is still open")
                 .contains(SettlementReadiness.Blocker.RETURN_WINDOW_OPEN);
         assertThat(settlement.close(orderId)).isFalse();
-        assertThat(jdbc.queryForObject("SELECT closed_goods_value::bigint || '/' || shipping_fee_waived::bigint FROM "
-                + "ordering.order_shipment WHERE id = ?", String.class, second))
-                .as("the goods closed, with VAT, and the waiver payment answered, kept for invoicing")
-                .isEqualTo("200000/55000");
-        assertThat(jdbc.queryForObject("SELECT kind || ' ' || closed_amount::bigint || ' ' "
-                + "|| shipping_fee_waived_amount::bigint FROM payment.order_settlement WHERE order_id = ?", String.class,
-                orderId)).as("the goods (200,000) and their share of the shipping fee").isEqualTo(
-                "SHIPMENT_RETURNED 255000 55000");
+        assertThat(jdbc.queryForObject("SELECT closed_goods_value::bigint FROM ordering.order_shipment WHERE id = ?",
+                Long.class, second)).as("the goods closed, with VAT").isEqualTo(200_000L);
+        assertThat(jdbc.queryForObject("SELECT kind || ' ' || closed_amount::bigint FROM payment.order_settlement "
+                + "WHERE order_id = ?", String.class, orderId)).as("the goods (200,000), no share of the shipping fee")
+                .isEqualTo("SHIPMENT_RETURNED 200000");
         assertThat(installmentOrders.deliveredInFullAt(orderId)).as("delivered in full from the closure (Q-3)")
                 .contains(closedAt);
-        // The 255,000 closed (goods and waived fee) came off the unpaid installment after delivery whole: what the
-        // customer paid on signing (255,000) is exactly what they owe for the 200,000 kept and the 55,000 of the fee
-        // left - nothing to refund.
-        assertThat(installment(2, "status") + " " + installment(2, "reduced_amount::bigint"))
-                .isEqualTo("CANCELLED 255000");
+        // The 200,000 closed came off the unpaid installment after delivery: 55,000 of it stays owed - the shipping
+        // fee is not waived - and nothing is refundable.
+        assertThat(installment(2, "reduced_amount::bigint")).isEqualTo("200000");
         assertThat(jdbc.queryForObject("SELECT refundable_amount::bigint FROM payment.order_settlement "
                 + "WHERE order_id = ?", Long.class, orderId)).isZero();
-        // Stated twice: the closure is set once, and its waiver never above the fee.
+        // Stated twice: the closure is set once, and its value never below zero.
         assertThatThrownBy(() -> tx.executeWithoutResult(s -> jdbc.update(
-                "UPDATE ordering.order_shipment SET shipping_fee_waived = 0 WHERE id = ?", second)))
+                "UPDATE ordering.order_shipment SET closed_goods_value = 0 WHERE id = ?", second)))
                 .isInstanceOf(DataAccessException.class).hasMessageContaining("stay closed");
         tx.executeWithoutResult(s -> jdbc.execute("ALTER TABLE ordering.order_shipment DISABLE TRIGGER "
                 + "tg_order_shipment_units_closed"));
         try {
             assertThatThrownBy(() -> tx.executeWithoutResult(s -> jdbc.update(
-                    "UPDATE ordering.order_shipment SET shipping_fee_waived = -1 WHERE id = ?", second)))
+                    "UPDATE ordering.order_shipment SET closed_goods_value = -1 WHERE id = ?", second)))
                     .isInstanceOf(DataAccessException.class).hasMessageContaining("ck_order_shipment_closed_money");
         } finally {
             tx.executeWithoutResult(s -> jdbc.execute("ALTER TABLE ordering.order_shipment ENABLE TRIGGER "

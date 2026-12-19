@@ -52,9 +52,8 @@ class DeliveryInvoicesAdapter implements DeliveryInvoices {
      * An invoice of the fee's rest drawn up and not issued, or - WF05-E0 L11 - a rest owed that no invoice carries at
      * all: its draft was refused when the order's rest was closed (the seller not configured, say) and nobody has drawn
      * it up by hand since. The rest is measured exactly as {@link EInvoiceDrafts#drawUpShippingFeeRest} measures it -
-     * the share of the shipping fee waived for shipments that came back left out (Q-19,
-     * {@link com.stockflow.invoicing.internal.domain.FeeAllocation#shippingFeeOwed}), and every plate fee no invoice of the order carries (BE-62) - so the order
-     * waits for precisely what that method would draw up, never for a waived share nobody invoices.
+     * the whole legacy shipping fee (nothing of it is waived since 18/12/2026), and every plate fee no invoice of the
+     * order carries (BE-62) - so the order waits for precisely what that method would draw up.
      *
      * <p><b>The plate fee too</b> (audit r2 lifecycle M-1 / money M-2): an order whose goods all came back keeps its
      * plate fee, and only the rest invoice ever carries it. Measured once every piece the order still means to deliver
@@ -62,10 +61,8 @@ class DeliveryInvoicesAdapter implements DeliveryInvoices {
      * SKU ({@link com.stockflow.invoicing.internal.domain.FeeAllocation#carriesPlateFee}), and its own blocker (the shipment not invoiced) already stands.</p>
      *
      * <p><b>Measured again, as the draw-up measures it</b> (audit r3 LM-2): by {@link EInvoiceDrafts#feeRestOf}, the one
-     * rule. A rest invoice issued before a delivery was undone (HĐ-3) or a shipment came back (Q-19) may leave a plate
-     * fee on no invoice, or carry a shipping fee payment waived since; both are outstanding until the draw-up has put
-     * the one on a new rest invoice and taken the other off by a reduction. The reduction drawn up and not issued is
-     * then information only ({@link #deliveryReductionUnissued}): a decrease, as a return's adjustment is (Q-16).
+     * rule. A rest invoice issued before a delivery was undone (HĐ-3) may leave a plate fee on no invoice; it is
+     * outstanding until the draw-up has put it on a new rest invoice.
      * Before, this answered "the plate fee is on no invoice" for good while the draw-up returned the rest invoice
      * standing - an order waiting for ever, its contract never liquidated.</p>
      */

@@ -14,6 +14,7 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.math.BigDecimal;
 import java.util.Locale;
 import java.util.UUID;
 
@@ -95,6 +96,40 @@ class ProducerIntegrationTest {
     }
 
     @Test
+    @DisplayName("19/12: an address and its Goong point stored and read back; a new address replaces the point")
+    void addressWithItsPoint() {
+        Producer saved = producers.register(code(), email("Xuong Amata", 10), null, null,
+                "Lo C5, KCN Amata, Dong Nai", new BigDecimal("10.957"), new BigDecimal("106.874"));
+        Producer read = producers.get(saved.id());
+        assertThat(read.latitude()).isEqualByComparingTo("10.957");
+        assertThat(read.longitude()).isEqualByComparingTo("106.874");
+
+        Producer moved = producers.update(saved.id(), read.version(), email("Xuong Amata", 10), null, null, null,
+                "Lo B2, KCN Tan Tao", new BigDecimal("10.7536785"), new BigDecimal("106.5904"));
+        assertThat(producers.get(moved.id()).latitude()).as("numeric(9,6)").isEqualTo(new BigDecimal("10.753679"));
+
+        Producer kept = producers.update(saved.id(), moved.version(), email("Xuong Amata 2", 10), null, null, null,
+                null, null, null);
+        assertThat(kept.address()).as("no address sent keeps the address and its point").isEqualTo("Lo B2, KCN Tan Tao");
+        assertThat(kept.longitude()).isEqualByComparingTo("106.5904");
+    }
+
+    @Test
+    @DisplayName("the database holds the point's rules: both or neither, in range, only with an address")
+    void databasePointRules() {
+        for (var refused : java.util.Map.of(
+                "ck_producer_coordinates_pair", "'Somewhere', 10.9, NULL",
+                "ck_producer_coordinates_range", "'Somewhere', 91, 106",
+                "ck_producer_coordinates_address", "NULL, 10.9, 106.8").entrySet()) {
+            assertThatThrownBy(() -> tx.executeWithoutResult(s -> jdbc.update("""
+                    INSERT INTO ordering.producer (id, code, name, channel, standard_lead_days, address, latitude,
+                                                   longitude)
+                    VALUES (gen_random_uuid(), ?, 'Point', 'PDF', 14, %s)""".formatted(refused.getValue()), code())))
+                    .isInstanceOf(DataAccessException.class).hasMessageContaining(refused.getKey());
+        }
+    }
+
+    @Test
     @DisplayName("00 §2.1 (2026-11-07): the Production Coordinator keeps the catalogue; the others read it")
     void roleAndGrants() {
         assertThat(jdbc.queryForObject("SELECT data_scope FROM identity.app_role WHERE code = 'PRODUCTION_COORDINATOR'",
@@ -109,5 +144,12 @@ class ProducerIntegrationTest {
                   JOIN identity.app_role r ON r.id = rp.role_id JOIN identity.permission p ON p.id = rp.permission_id
                  WHERE p.code = 'sales-producers:UPDATE' ORDER BY 1""", String.class))
                 .containsExactly("PRODUCTION_COORDINATOR", "SYSTEM_ADMIN");
+        assertThat(jdbc.queryForList("""
+                SELECT r.code FROM identity.role_permission rp
+                  JOIN identity.app_role r ON r.id = rp.role_id JOIN identity.permission p ON p.id = rp.permission_id
+                 WHERE p.code = 'address-suggestions:READ' ORDER BY 1""", String.class))
+                .as("19/12, V20270421009500: the producer form picks its address from Goong suggestions")
+                .containsExactly("CUSTOMER", "PRODUCTION_COORDINATOR", "SALES_MANAGER", "SALES_STAFF", "SYSTEM_ADMIN",
+                        "WAREHOUSE_MANAGER");
     }
 }

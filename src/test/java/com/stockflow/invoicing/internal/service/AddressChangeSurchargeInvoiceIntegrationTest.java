@@ -78,6 +78,7 @@ class AddressChangeSurchargeInvoiceIntegrationTest {
     private static final Duration ASYNC = Duration.ofSeconds(20);
     private static final long PRICE = 2_000;
 
+    @Autowired com.stockflow.order.internal.service.ShippingAddressChanges addressChanges;
     @Autowired OrderService orders;
     @Autowired OrderOperations operations;
     @Autowired CustomerService customers;
@@ -152,8 +153,12 @@ class AddressChangeSurchargeInvoiceIntegrationTest {
                 null)).addressId();
         UUID consent = ChatRows.message(jdbc, tx, customer, orderId, "CUSTOMER");
         WithCurrentUser.call(sales, DataScope.ALL, () -> operations.changeShippingAddress(sales, orderId,
-                new ShippingAddressChanges.AddressChange(address, "Khach doi kho nhan", null, consent,
-                        BigDecimal.valueOf(surcharge))));
+                new ShippingAddressChanges.AddressChange(address, "Khach doi kho nhan", null, consent)));
+        // Owner decision 18/12/2026: the surcharge is the Accountant's, entered after the change.
+        UUID change = jdbc.queryForObject("SELECT id FROM ordering.order_address_change WHERE order_id = ? "
+                + "ORDER BY changed_at DESC, id DESC LIMIT 1", UUID.class, orderId);
+        WithCurrentUser.call(sales, DataScope.ALL, () -> addressChanges.enterSurcharge(orderId, change,
+                BigDecimal.valueOf(surcharge), sales.userId()));
     }
 
     private List<BigDecimal> feeItems() {

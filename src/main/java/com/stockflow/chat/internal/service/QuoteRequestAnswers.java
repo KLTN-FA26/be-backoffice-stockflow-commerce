@@ -22,11 +22,11 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * What a quote request's card shows once Sales answered the request with a quote (kltn-docs 16 §4.2, BR-11), wherever
- * they pressed the button: the card ACTED with the quote on it, and the quote attached to the card's conversation, so
- * the quote's own card lands there when it is sent. The card's CREATE_QUOTE ({@link ChatCardActions}) does it in its
- * transaction; a quote drawn up from the back office's request inbox reaches the card through
- * {@link QuoteDrawnFromRequest}, after commit - both through {@link #answer}, so the card reads the same either way.
+ * What a quote request's card shows once Sales answered the request with a quote (kltn-docs 16 §4.2, BR-11): the card
+ * ACTED with the quote on it, and the quote attached to the card's conversation, so the quote's own card lands there
+ * when it is sent. Since the quote rework the quote is drawn in the back office from the pricing request confirmed from
+ * the request, and reaches the card through {@link QuoteDrawnFromRequest}, after commit (the confirmation itself through
+ * {@link PricingRequestCardAnswers}).
  *
  * <p>Redelivered events and the event of a quote drawn on the card itself find the card already carrying its quote
  * and change nothing. The request's own closing event ({@code DocumentCards}) is delivered alongside, and both read the
@@ -53,7 +53,7 @@ public class QuoteRequestAnswers {
 
     /**
      * The card {@code card} of {@code c} (locked by the caller) answered by the quote: the quote attached to the
-     * conversation, the card ACTED, logged as {@code by}'s CREATE_QUOTE.
+     * conversation, the card ACTED, logged as {@code by}'s CREATE_QUOTE (the name the card's button had).
      */
     public void answer(Conversation c, ChatMessage card, UUID quoteId, String quoteNumber, Actor by) {
         JsonNode old = cards.readPayload(card.card().payloadJson());

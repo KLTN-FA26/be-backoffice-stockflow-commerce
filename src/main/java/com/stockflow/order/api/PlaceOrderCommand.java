@@ -13,6 +13,10 @@ import java.util.UUID;
  * <p>Records with compact-constructor validation, so an instance that exists is structurally
  * valid. The caller cannot hand the service a command with zero lines and discover the problem
  * three layers down.</p>
+ *
+ * <p>{@code pricingRequestId} (quote rework 18/12, D6): the pricing request the accepted quote was drawn from - the order
+ * reads its route (warehouse, producers) from there, live; null for a quote of before. Each line names its request line
+ * likewise ({@link Line#pricingRequestLineId}).</p>
  */
 public record PlaceOrderCommand(
         UUID requestId,
@@ -22,8 +26,17 @@ public record PlaceOrderCommand(
         boolean snapshotCustomer,
         List<Line> lines,
         List<Fee> fees,
-        AgreedAddress agreedShippingAddress
+        AgreedAddress agreedShippingAddress,
+        UUID pricingRequestId
 ) {
+
+    /** From a quote that came from no pricing request. */
+    public PlaceOrderCommand(UUID requestId, UUID customerId, UUID shippingAddressId, UUID billingAddressId,
+                             boolean snapshotCustomer, List<Line> lines, List<Fee> fees,
+                             AgreedAddress agreedShippingAddress) {
+        this(requestId, customerId, shippingAddressId, billingAddressId, snapshotCustomer, lines, fees,
+                agreedShippingAddress, null);
+    }
 
     /**
      * Without an agreed address: the shipping address is {@code shippingAddressId} (a quote sent before it had an
@@ -31,7 +44,7 @@ public record PlaceOrderCommand(
      */
     public PlaceOrderCommand(UUID requestId, UUID customerId, UUID shippingAddressId, UUID billingAddressId,
                              boolean snapshotCustomer, List<Line> lines, List<Fee> fees) {
-        this(requestId, customerId, shippingAddressId, billingAddressId, snapshotCustomer, lines, fees, null);
+        this(requestId, customerId, shippingAddressId, billingAddressId, snapshotCustomer, lines, fees, null, null);
     }
 
     public PlaceOrderCommand {
@@ -44,6 +57,9 @@ public record PlaceOrderCommand(
             throw new IllegalArgumentException("An order needs at least one line");
         }
         lines = List.copyOf(lines);
+        if (pricingRequestId == null && lines.stream().anyMatch(l -> l.pricingRequestLineId() != null)) {
+            throw new IllegalArgumentException("a line names a pricing request line only on an order from that request");
+        }
         fees = fees == null ? List.of() : List.copyOf(fees);
     }
 
@@ -96,9 +112,17 @@ public record PlaceOrderCommand(
      *                         null for any other line
      * @param taxRate          the VAT rate fixed on the accepted quote line (4B-3, 14 BR-21), a percentage; null for a
      *                         line without VAT
+     * @param pricingRequestLineId the pricing request line the quote line priced (D6); null on a quote of before
      */
     public record Line(Sku sku, int quantity, Money unitPrice, UUID designSnapshotId,
-                       java.time.LocalDate requestedDeliveryDate, Carton carton, java.math.BigDecimal taxRate) {
+                       java.time.LocalDate requestedDeliveryDate, Carton carton, java.math.BigDecimal taxRate,
+                       UUID pricingRequestLineId) {
+
+        /** Of a quote line that priced no pricing request line. */
+        public Line(Sku sku, int quantity, Money unitPrice, UUID designSnapshotId,
+                    java.time.LocalDate requestedDeliveryDate, Carton carton, java.math.BigDecimal taxRate) {
+            this(sku, quantity, unitPrice, designSnapshotId, requestedDeliveryDate, carton, taxRate, null);
+        }
 
         /** Without VAT. */
         public Line(Sku sku, int quantity, Money unitPrice, UUID designSnapshotId,

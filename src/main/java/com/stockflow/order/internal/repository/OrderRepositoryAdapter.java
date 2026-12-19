@@ -367,7 +367,7 @@ class OrderRepositoryAdapter implements OrderRepository, OrderSearchRepository {
                     .withDeliveryBatch(shipment.deliveryBatchId()));
             row.apply(shipment.status(), shipment.outcomeAt(), shipment.outcomeBy(), shipment.failureReason(),
                     shipment.failureNote());
-            row.applyUnitsClosed(shipment.unitsClosedAt(), shipment.closedGoodsValue(), shipment.shippingFeeWaived());
+            row.applyUnitsClosed(shipment.unitsClosedAt(), shipment.closedGoodsValue());
             row.applyDecisionFacts(shipment.pathFixedAt(), shipment.owedAgainEndedAt());
             row.applyRedelivered(shipment.redeliveredAt());
             row.applyShortfallSettled(shipment.shortfallSettledAt());

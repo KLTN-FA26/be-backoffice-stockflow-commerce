@@ -30,6 +30,7 @@ import java.util.stream.Collectors;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -57,7 +58,7 @@ class QuotePriceReviewTest {
             + "the suggested price and the last sale is flagged, with the delta negative")
     void suggestedPriceFirst() {
         quote(line(1, "CUP-A", 12, 50, "2700"));
-        when(bands.bandsOf(any())).thenReturn(Map.of(new QuotePriceBands.Asked("CUP-A", 12),
+        when(bands.bandsOf(any(), any())).thenReturn(Map.of(new QuotePriceBands.Asked("CUP-A", 12),
                 new QuotePriceBands.Band(new BigDecimal("2800"), new BigDecimal("3000"), LocalDate.parse("2027-01-31"))));
         when(history.lastSold(any(), any())).thenReturn(Map.of("CUP-A", new CustomerSalesHistory.LastSold("CUP-A",
                 new BigDecimal("2900"), "VND", LocalDate.parse("2026-10-01"), "SO-20261001-000007",
@@ -65,7 +66,7 @@ class QuotePriceReviewTest {
 
         QuotePriceReview.Review found = review.of(QUOTE, manager());
 
-        verify(bands).bandsOf(List.of(new QuotePriceBands.Asked("CUP-A", 12)));
+        verify(bands).bandsOf(eq(QUOTE), eq(List.of(new QuotePriceBands.Asked("CUP-A", 12))));
         QuotePriceReview.Line line = found.lines().getFirst();
         assertThat(line.floorUnitPrice()).isEqualByComparingTo("2800");
         assertThat(line.suggestedUnitPrice()).isEqualByComparingTo("3000");
@@ -84,7 +85,7 @@ class QuotePriceReviewTest {
             + "without either, the line has no reference")
     void referenceFallsBack() {
         quote(line(1, "CUP-A", 5, 50, "3400"), line(2, "CUP-B", 5, 50, "3100"), line(3, "CUP-C", 5, 50, "3000"));
-        when(bands.bandsOf(any())).thenReturn(Map.of(new QuotePriceBands.Asked("CUP-A", 5),
+        when(bands.bandsOf(any(), any())).thenReturn(Map.of(new QuotePriceBands.Asked("CUP-A", 5),
                 new QuotePriceBands.Band(new BigDecimal("2900"), new BigDecimal("3200"), LocalDate.parse("2027-01-31"))));
         when(history.lastSold(any(), any())).thenReturn(Map.of("CUP-B", new CustomerSalesHistory.LastSold("CUP-B",
                 new BigDecimal("3000"), "VND", LocalDate.parse("2026-10-01"), "SO-20261001-000007",
@@ -123,7 +124,7 @@ class QuotePriceReviewTest {
             + "frozen one")
     void aDraftReadsToday() {
         quote(line(1, "CUP-A", 12, 50, "2900"));
-        when(bands.bandsOf(any())).thenReturn(Map.of(new QuotePriceBands.Asked("CUP-A", 12),
+        when(bands.bandsOf(any(), any())).thenReturn(Map.of(new QuotePriceBands.Asked("CUP-A", 12),
                 new QuotePriceBands.Band(new BigDecimal("2800"), new BigDecimal("3000"), LocalDate.parse("2027-01-31"))));
         when(history.lastSold(any(), any())).thenReturn(Map.of());
 
@@ -144,7 +145,7 @@ class QuotePriceReviewTest {
             org.mockito.Mockito.reset(bands);
             quoteIn(status, first, kept);
             // Today the cost rose: the floor is above the price sent and CUP-B has no cost at all.
-            when(bands.bandsOf(any())).thenReturn(Map.of(new QuotePriceBands.Asked("CUP-A", 12),
+            when(bands.bandsOf(any(), any())).thenReturn(Map.of(new QuotePriceBands.Asked("CUP-A", 12),
                     new QuotePriceBands.Band(new BigDecimal("3500"), new BigDecimal("3800"),
                             LocalDate.parse("2027-03-31"))));
             when(bands.sentBandsOf(QUOTE)).thenReturn(Map.of(first.id(), new QuotePriceBands.Band(
@@ -163,7 +164,7 @@ class QuotePriceReviewTest {
                     QuotePriceReview.NO_COST);
             assertThat(found.lines().get(1).flags()).as(status).isEmpty();
             assertThat(found.flags()).as(status).doesNotContain("LINES_BELOW_FLOOR", "LINES_WITHOUT_COST");
-            verify(bands, never()).bandsOf(any());
+            verify(bands, never()).bandsOf(any(), any());
         }
     }
 
@@ -174,7 +175,7 @@ class QuotePriceReviewTest {
         QuoteCards.Line below = line(1, "CUP-A", 12, 50, "800");
         QuoteCards.Line old = line(2, "CUP-B", 5, 50, "900");
         quoteIn("SENT", below, old);
-        when(bands.bandsOf(any())).thenReturn(Map.of(new QuotePriceBands.Asked("CUP-A", 12),
+        when(bands.bandsOf(any(), any())).thenReturn(Map.of(new QuotePriceBands.Asked("CUP-A", 12),
                 new QuotePriceBands.Band(new BigDecimal("790"), new BigDecimal("850"), LocalDate.parse("2027-03-31"))));
         when(bands.sentBandsOf(QUOTE)).thenReturn(Map.of(below.id(), new QuotePriceBands.Band(new BigDecimal("825"),
                 new BigDecimal("900"), LocalDate.parse("2027-01-31"))));
@@ -193,7 +194,7 @@ class QuotePriceReviewTest {
     @DisplayName("credit only for a caller who may read the customer's credit, computed as its screen does")
     void creditForWhoMaySeeIt() {
         quote(line(1, "CUP-A", 5, 50, null));
-        when(bands.bandsOf(any())).thenReturn(Map.of());
+        when(bands.bandsOf(any(), any())).thenReturn(Map.of());
         when(history.lastSold(any(), any())).thenReturn(Map.of());
 
         QuotePriceReview.Review hidden = review.of(QUOTE, manager());

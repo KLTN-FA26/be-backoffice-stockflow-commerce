@@ -72,14 +72,6 @@ public final class OrderResources {
      */
     public static final String QUOTE_PRICE_APPROVALS = "sales-quote-price-approvals";
 
-    /**
-     * The shipping estimate of a quote (HOP-DONG-API-2 SE, V20270131000100): how many trucks of each active vehicle type
-     * a quote's cartons take, worked out on demand while Sales price it (CREATE) and kept for each revision sent (READ).
-     * Sales, the Sales Manager and the administrator. Its own resource, not {@code fulfillment-load-estimates}, which is
-     * the warehouse manager's planning screen since V20270130000100: Sales get a figure for their price, not the
-     * warehouse's plan. Never shown to the customer.
-     */
-    public static final String QUOTE_SHIPPING_ESTIMATES = "sales-quote-shipping-estimates";
 
     /**
      * 4B-4 (kltn-docs 14 §4.3): the sales contract of an order - Sales draws it up, edits, sends and records it signed
@@ -220,6 +212,18 @@ public final class OrderResources {
     public static final String LOST_SHIPMENT_CLOSURES = "sales-lost-shipment-closures";
 
     /**
+     * Owner decision 18/12/2026: the Accountant enters the redelivery fee of a decision Sales made for the customer's
+     * fault (CREATE) and reads the decisions still waiting for one (READ).
+     */
+    public static final String REDELIVERY_FEES = "sales-redelivery-fees";
+
+    /**
+     * Owner decision 18/12/2026: the Accountant enters the surcharge of an address changed after signing (CREATE) and
+     * reads the changes still waiting for one (READ).
+     */
+    public static final String ADDRESS_CHANGE_FEES = "sales-address-change-fees";
+
+    /**
      * The freight settings (VC-14; pricing plan 2026-12-03 section 2): the shipping fee policy by distance band and the
      * warehouses' departure points. READ for Sales, who price with them, the Sales Manager and the administrator;
      * UPDATE, logged, for the Sales Manager and the administrator - who keeps a parameter is not who uses it. Seeded by
@@ -243,14 +247,6 @@ public final class OrderResources {
      * administrator. Seeded by V20270420000400; declared by {@code MarginPoliciesResourceDeclaration}.
      */
     public static final String MARGIN_POLICIES = "sales-margin-policies";
-
-    /**
-     * Pricing requests, the Accountant's queue (ADR-0021, BR-Q20): READ for Sales (their own customers, checked by the
-     * service as for quotes), the Sales Manager, the Accountant and the administrator; CREATE ("ask for a cost") and
-     * UPDATE (cancel) for Sales, the Sales Manager and the administrator. Seeded by V20270420000400; declared by
-     * {@code CostRequestController}.
-     */
-    public static final String COST_REQUESTS = "sales-cost-requests";
 
     /**
      * A customer's sales history, the short card with no cost (owner's table LUONG-NGHIEP-VU §6, decision 16/12/2026):
@@ -277,4 +273,30 @@ public final class OrderResources {
 
     private OrderResources() {
     }
+
+    /**
+     * Pricing requests (quote rework 18/12, THIET-KE-BE §2 L0): what Sales confirmed a customer asked to be priced.
+     * VIEW_PAGE and READ for Sales Staff (their own customers, checked by the service), the Sales Manager, the Production
+     * Coordinator, the Accountant and the administrator; CREATE (confirm, revise) and UPDATE (cancel) for Sales Staff,
+     * the Sales Manager and the administrator. Seeded by V20270421000700; declared by
+     * {@code PricingRequestController}.
+     */
+    public static final String PRICING_REQUESTS = "sales-pricing-requests";
+
+    /**
+     * The routes of pricing requests: the shipping warehouse and the producer of each line. VIEW_PAGE and READ for the
+     * Production Coordinator, the Accountant (costing reads the route), the Sales Manager and the administrator; UPDATE
+     * (lock, correct, return to Sales) for the Production Coordinator and the administrator. Never Sales Staff, who do not
+     * learn which producer prints a customer's goods ({@link #PRODUCTION_DISPATCH}). Seeded by V20270421000700; declared
+     * by {@code PricingRouteController}.
+     */
+    public static final String PRICING_ROUTES = "production-pricing-routes";
+
+    /**
+     * Route change requests of costed pricing requests: VIEW_PAGE and READ for the Production Coordinator, the Accountant,
+     * the Sales Manager and the administrator; CREATE (ask, withdraw) for the Production Coordinator, UPDATE (cost the
+     * change) for the Accountant, APPROVE (approve or reject a change whose cost rose) for the Sales Manager - and every
+     * action for the administrator. Seeded by V20270421000700; declared by {@link RouteChangeController}.
+     */
+    public static final String ROUTE_CHANGES = "production-route-changes";
 }

@@ -24,19 +24,22 @@ public final class QuoteRequestProgressResponse {
                         String quoteNumber,
                         @Schema(description = "As Sales see it: a sent quote past its validity is EXPIRED")
                         String quoteStatus,
-                        List<StaffStep> steps) {
+                        List<StaffStep> steps,
+                        @Schema(description = "The pricing request Sales confirmed from it (its newest live "
+                                + "revision); null before") UUID pricingRequestId,
+                        String pricingRequestNumber) {
     }
 
     @Schema(description = "One step")
     public record StaffStep(
-            @Schema(description = "SALES_REVIEW, TECHNICAL_REVIEW, COSTING, DRAFTING, PRICE_REVIEW, SENT, "
-                    + "CUSTOMER_ANSWER") String key,
+            @Schema(description = "SALES_REVIEW, TECHNICAL_REVIEW, SALES_CONFIRM, ROUTING, COSTING, DRAFTING, "
+                    + "PRICE_REVIEW, SENT, CUSTOMER_ANSWER") String key,
             @Schema(description = "DONE, CURRENT, TODO, or SKIPPED (a price review that was not needed)") String state,
             StaffHolder holder,
             @Schema(description = "Since when the holder holds it; only on a CURRENT step") Instant since,
-            @Schema(description = "Past its deadline: the pricing request's, the price review's, the quote's "
-                    + "validity") boolean overdue,
-            @Schema(description = "Designs past this step, on the three design steps; null otherwise") Integer done,
+            @Schema(description = "Past its deadline: the pricing request's route or cost due time, the price "
+                    + "review's, the quote's validity") boolean overdue,
+            @Schema(description = "Designs past this step, on the two design steps; null otherwise") Integer done,
             @Schema(description = "Designs on the request, on the same steps; null otherwise") Integer total,
             @Schema(description = "The customer's answer: ACCEPTED or CHANGES_REQUESTED; null before") String outcome) {
     }
@@ -55,7 +58,9 @@ public final class QuoteRequestProgressResponse {
                            @Schema(description = "The quote, once I have been sent it; null before") UUID quoteId,
                            String quoteNumber,
                            String quoteStatus,
-                           List<CustomerStep> steps) {
+                           List<CustomerStep> steps,
+                           @Schema(description = "Always null on the customer's copy") UUID pricingRequestId,
+                           @Schema(description = "Always null on the customer's copy") String pricingRequestNumber) {
     }
 
     @Schema(description = "One step of the customer's version")
@@ -64,8 +69,8 @@ public final class QuoteRequestProgressResponse {
             String key,
             @Schema(description = "DONE, CURRENT or TODO") String state,
             CustomerHolder holder,
-            @Schema(description = "On PREPARING_QUOTE while CURRENT: PRICING (\"Đang tính giá\") or DRAFTING "
-                    + "(\"Đang soạn báo giá\"); null otherwise") String phase,
+            @Schema(description = "On PREPARING_QUOTE while CURRENT: CONFIRMING (\"Đang chốt yêu cầu\"), PRICING "
+                    + "(\"Đang tính giá\") or DRAFTING (\"Đang soạn báo giá\"); null otherwise") String phase,
             @Schema(description = "Since when; only on a CURRENT step") Instant since,
             boolean overdue,
             Integer done,

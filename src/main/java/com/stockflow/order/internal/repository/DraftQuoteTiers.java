@@ -19,7 +19,7 @@ public class DraftQuoteTiers {
 
     /** One tier: from {@code cartons} cartons, {@code unitPrice} per piece. */
     public record DraftTier(UUID quoteId, String quoteNumber, UUID customerId, UUID salesOwnerId, String sku,
-                            int cartons, BigDecimal unitPrice) {
+                            int cartons, BigDecimal unitPrice, UUID pricingRequestId) {
     }
 
     @PersistenceContext
@@ -28,7 +28,8 @@ public class DraftQuoteTiers {
     public List<DraftTier> all() {
         @SuppressWarnings("unchecked")
         List<Object[]> rows = entityManager.createNativeQuery("""
-                SELECT q.id, q.quote_number, q.customer_id, q.sales_owner_id, l.sku, t.min_quantity, t.unit_price
+                SELECT q.id, q.quote_number, q.customer_id, q.sales_owner_id, l.sku, t.min_quantity, t.unit_price,
+                       q.pricing_request_id
                   FROM ordering.quote q
                   JOIN ordering.quote_line l ON l.quote_id = q.id
                   JOIN ordering.quote_price_tier t ON t.quote_line_id = l.id
@@ -38,25 +39,6 @@ public class DraftQuoteTiers {
                  ORDER BY q.quote_number, l.line_no, t.min_quantity
                 """).getResultList();
         return rows.stream().map(r -> new DraftTier((UUID) r[0], (String) r[1], (UUID) r[2], (UUID) r[3],
-                (String) r[4], ((Number) r[5]).intValue(), (BigDecimal) r[6])).toList();
-    }
-
-    /**
-     * The DRAFT quotes not waiting for a price review with a line of {@code sku} not priced yet (B2.3: what a cost newly
-     * published can price), oldest number first. A KEEP line is never priced again.
-     */
-    public List<UUID> unpricedDraftsOf(String sku) {
-        @SuppressWarnings("unchecked")
-        List<Object> rows = entityManager.createNativeQuery("""
-                SELECT DISTINCT q.id, q.quote_number
-                  FROM ordering.quote q
-                  JOIN ordering.quote_line l ON l.quote_id = q.id
-                 WHERE q.status = 'DRAFT' AND q.price_review = 'NONE'
-                   AND l.sku = :sku AND l.cartons IS NOT NULL
-                   AND l.line_role IS DISTINCT FROM 'KEEP'
-                   AND NOT EXISTS (SELECT 1 FROM ordering.quote_price_tier t WHERE t.quote_line_id = l.id)
-                 ORDER BY q.quote_number
-                """).setParameter("sku", sku).getResultList();
-        return rows.stream().map(r -> (UUID) ((Object[]) r)[0]).toList();
+                (String) r[4], ((Number) r[5]).intValue(), (BigDecimal) r[6], (UUID) r[7])).toList();
     }
 }

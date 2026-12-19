@@ -71,6 +71,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SecuredProductionReceiptTest
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class OrderWorkQueueFilterIntegrationTest {
+    @Autowired
+    com.stockflow.support.DrawnQuotes drawnQuotes;
+
 
     @Autowired MockMvc mvc;
     @MockitoBean JwtDecoder decoder;
@@ -80,7 +83,6 @@ class OrderWorkQueueFilterIntegrationTest {
     @Autowired ApplicationContext context;
     @Autowired ObjectMapper json;
     @Autowired Quotes quotes;
-    @Autowired com.stockflow.order.internal.service.QuoteShippingFeeEstimateService freightBudgets;
     @Autowired com.stockflow.customer.api.CustomerService freightCustomers;
     @Autowired SalesContracts contracts;
     @Autowired Clock clock;
@@ -587,9 +589,7 @@ class OrderWorkQueueFilterIntegrationTest {
                 List.of(new Quotes.Tier(1, new BigDecimal("9000"))))));
         // Made sendable (address, warehouse, batches, surcharges: VC-2, VC-7, VC-9, VC-10), because sent() moves it to
         // SENT in SQL and tg_quote_send_ready refuses a quote without them.
-        UUID id = WithCurrentUser.call(sales, DataScope.ALL, () -> new com.stockflow.support.SendableQuotes(quotes,
-                freightBudgets, freightCustomers).ready(sales, quotes.create(sales,
-                com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId, draft)))).id();
+        UUID id = WithCurrentUser.call(sales, DataScope.ALL, () -> new com.stockflow.support.SendableQuotes(quotes).ready(sales, drawnQuotes.create(sales, customerId, draft))).id();
         drafters.put(id, sales);
         return id;
     }
@@ -604,8 +604,7 @@ class OrderWorkQueueFilterIntegrationTest {
      */
     private UUID sent(UUID quoteId) {
         CurrentUser sales = drafters.get(quoteId);
-        WithCurrentUser.call(sales, DataScope.ALL, () -> new com.stockflow.support.SendableQuotes(quotes,
-                freightBudgets, freightCustomers, jdbc, tx, entityManager).send(sales, quoteId,
+        WithCurrentUser.call(sales, DataScope.ALL, () -> new com.stockflow.support.SendableQuotes(quotes).send(sales, quoteId,
                 quotes.get(sales, quoteId).version()));
         return quoteId;
     }

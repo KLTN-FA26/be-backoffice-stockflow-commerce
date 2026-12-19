@@ -62,21 +62,23 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
  * the real filter chain, permission aspect, warehouse scope and services, each step sent by the demo account whose
  * screen presses it - the permissions are the seeded role matrix, nothing granted by the test. Nothing is written into
  * the database by hand: every row comes from an endpoint (the database is only read, to find an id a screen would show).
- * The one stand-in is the browser's upload of the proof of delivery, which local storage cannot take
- * ({@link OutcomeEvidenceUploads}, as every delivery test).
+ * The stand-ins are the browser's upload of the proof of delivery, which local storage cannot take
+ * ({@link OutcomeEvidenceUploads}, as every delivery test), and the Đồng Nai printer's address, which a route asks for
+ * and which the demo seed does not give it yet ({@link #givePrinterAnAddress}).
  *
  * <ol>
  *   <li>The demo customer (demo.khachhang) starts a design on the demo cup template in a new project, lays a logo out
  *       for flexo printing all round, renders its files and sends it with a quote request for 10 cartons.</li>
  *   <li>Sales (demo.sales) forward it; the Production Coordinator (demo.dieuphoi) approves it with a new customer SKU
  *       and new kept plates (a first making, 1,200,000 đ).</li>
- *   <li>The Accountant (demo.ketoan) finds the SKU waiting for its cost and keys a cost sheet.</li>
- *   <li>Sales draw the quote up from the request: the suggested price prefilled, the plate fee line of the first
- *       making prefilled at the plates' cost and recorded as the making it charges; the price in band, the quote goes
- *       out without the Sales Manager. Sales never read a cost or a margin.</li>
+ *   <li>Sales confirm a pricing request from it (ADR-0022); the coordinator locks its route - Kho Đồng Nai and the
+ *       Đồng Nai printer - and the Accountant (demo.ketoan) enters the unit cost, freight included.</li>
+ *   <li>Sales draw the quote up from the costed request: the suggested price prefilled, the plate fee line of the
+ *       first making prefilled at the plates' cost and recorded as the making it charges; the price in band, the quote
+ *       goes out without the Sales Manager. Sales never read a cost or a margin.</li>
  *   <li>The customer accepts; Sales convert (the order carries the plates' fee), draw the contract (half on signing,
  *       half after delivery), send it and record it signed; the Accountant records the money on signing: the order
- *       is CONFIRMED and ships from the quote's warehouse (Kho Đồng Nai).</li>
+ *       is CONFIRMED and ships from the route's warehouse (Kho Đồng Nai).</li>
  *   <li>The coordinator draws the production order up, sends it, records the producer's acceptance and the start of
  *       printing, which makes the plates at the producer; the warehouse (demo.kho.dn) receives the cartons and puts
  *       them away; the stock is held for the order.</li>
@@ -85,9 +87,10 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
  *       the documents and hands it over; the delivery is entered: the order is DELIVERED and its e-invoice drawn.</li>
  * </ol>
  *
- * <p>The second walk is the returning customer: Sales draw Trà Sữa Mây's last quote (QT-20261202-9002) up again. Its cup
- * prints with kept flexo plates its first order paid for (V20270420002890), so the draft carries no plate fee; its SKU
- * has a cost, so no cost request opens and the draft goes out at once; the customer accepts and Sales convert it.</p>
+ * <p>The second walk is the returning customer: Sales confirm a pricing request again from Trà Sữa Mây's last quote
+ * (QT-20261202-9002), routed and costed as any. Its cup prints with kept flexo plates its first order paid for
+ * (V20270420002890), so the draft carries no plate fee and goes out at once; the customer accepts and Sales convert
+ * it.</p>
  *
  * <p>The third walk is a reorder of a screen-printed cup (Quán trà Lá's quote QT-...-9505, whose number carries the
  * day the database was built, so it is found by its id): screen plates are made for
@@ -117,6 +120,7 @@ class QuoteToDeliveryHappyPathIntegrationTest {
 
     @Autowired MockMvc mvc;
     @Autowired JdbcTemplate jdbc;
+    @Autowired org.springframework.transaction.support.TransactionTemplate tx;
     @Autowired ObjectMapper json;
     @Autowired PrintConfigs printConfigs;
     @MockitoBean JwtDecoder decoder;
@@ -153,8 +157,8 @@ class QuoteToDeliveryHappyPathIntegrationTest {
     // ---- walk 1: a new design to a delivered order ----------------------------------------------------------------
 
     @Test
-    @DisplayName("Demo happy path: design -> approval with a new SKU -> cost sheet -> quote in band sent without review "
-            + "-> accepted -> converted -> contract signed -> paid on signing -> CONFIRMED -> production order -> "
+    @DisplayName("Demo happy path: design -> approval with a new SKU -> pricing request routed and costed -> quote "
+            + "in band sent without review -> accepted -> converted -> contract signed -> paid on signing -> CONFIRMED -> production order -> "
             + "receipt -> putaway -> release -> pick by LPN -> carton check -> truck planned, assigned, handed over -> "
             + "delivered -> e-invoice drawn")
     void aNewDesignGoesAllTheWayToADeliveredOrder() throws Exception {
@@ -196,22 +200,17 @@ class QuoteToDeliveryHappyPathIntegrationTest {
         assertThat(ok(send(customer, get("/api/v1/designs/" + design + "/snapshot"))).path("customerSku").asText())
                 .isEqualTo(sku);
 
-        // 3. The Accountant finds the SKU waiting for its cost and keys the sheet.
-        // The pricing request opens after the approval commits (CostRequestSourcesListener).
-        Await.until("the request's SKU waits for its cost", ASYNC, () -> {
-            try {
-                return raw(send(accountant, get("/api/v1/cost-requests/by-quote-request/" + quoteRequest)))
-                        .contains(sku);
-            } catch (Exception e) {
-                throw new IllegalStateException(e);
-            }
-        });
-        JsonNode sheet = ok(send(accountant, body(post("/api/v1/cost-sheets"), "{\"sku\":\"" + sku
-                + "\",\"breaks\":[{\"minCartons\":1,\"unitCost\":600}],\"note\":\"Giá xưởng in flexo, demo\"}")));
-        assertThat(sheet.path("status").asText()).isEqualTo("ACTIVE");
+        // 3. Sales confirm the pricing request from the customer's request; the coordinator routes it, the
+        // Accountant costs it.
+        UUID address = jdbc.queryForObject("SELECT id FROM customer.address WHERE customer_id = ? AND type = 'SHIPPING' "
+                + "ORDER BY is_default DESC, id LIMIT 1", UUID.class, customerId);
+        JsonNode request = confirm("quoteRequestId=" + quoteRequest, address);
+        assertThat(request.path("status").asText()).isEqualTo("AWAITING_ROUTE");
+        assertThat(request.path("lines").get(0).path("sku").asText()).isEqualTo(sku);
+        UUID pricingRequest = routeAndCost(request, 600);
 
         // 4. Sales draw the quote up from the request: the suggested price, the plate fee of a first making.
-        JsonNode draft = okNoCost(send(sales, post("/api/v1/design-project-quote-requests/" + quoteRequest + "/quote")));
+        JsonNode draft = draw(pricingRequest);
         UUID quote = UUID.fromString(draft.path("id").asText());
         assertThat(draft.path("status").asText()).isEqualTo("DRAFT");
         JsonNode line = draft.path("lines").get(0);
@@ -230,15 +229,12 @@ class QuoteToDeliveryHappyPathIntegrationTest {
                 + "WHERE id = ?", String.class, plates)).as("kept plates, not made, owed")
                 .isEqualTo("REUSABLE NOT_MADE OWED");
 
-        UUID address = jdbc.queryForObject("SELECT id FROM customer.address WHERE customer_id = ? AND type = 'SHIPPING' "
-                + "ORDER BY is_default DESC, id LIMIT 1", UUID.class, customerId);
-        JsonNode edited = okNoCost(send(sales, body(put("/api/v1/quotes/" + quote), editBody(draft, address))));
+        JsonNode edited = okNoCost(send(sales, body(put("/api/v1/quotes/" + quote), editBody(draft))));
         JsonNode check = edited.path("priceCheck");
         assertThat(check.path("ready").asBoolean()).as("every break has a cost").isTrue();
         assertThat(check.path("needsApproval").asBoolean()).isFalse();
         assertThat(check.path("lines").get(0).path("tiers").get(0).path("verdict").asText())
                 .isEqualTo("AT_OR_ABOVE_SUGGESTED");
-        estimate(edited, customerId, address);
         JsonNode sent = okNoCost(send(sales, body(post("/api/v1/quotes/" + quote + "/sending"),
                 version(quoteVersion(quote)))));
         assertThat(sent.path("status").asText()).as("in band: sent without the Sales Manager").isEqualTo("SENT");
@@ -290,16 +286,32 @@ class QuoteToDeliveryHappyPathIntegrationTest {
                 + "}]}")));
         Await.until("the order confirmed by its receipt", ASYNC, () -> "CONFIRMED".equals(orderStatus(order))
                 || "AWAITING_STOCK".equals(orderStatus(order)));
-        Await.until("the order ships from the quote's warehouse", ASYNC, () -> warehouseDni.equals(
+        Await.until("the order ships from the route's warehouse", ASYNC, () -> warehouseDni.equals(
                 jdbc.queryForObject("SELECT shipping_warehouse_id FROM ordering.customer_order WHERE id = ?",
                         UUID.class, order)));
 
-        // 6. Production order, receipt, putaway.
+        // Quote rework 18/12 (L3): the order follows its locked route, read-only - the coordinator reads the
+        // producers, Sales do not; nobody chooses the warehouse by hand.
         UUID producer = jdbc.queryForObject("SELECT id FROM ordering.producer WHERE code = 'INDN'", UUID.class);
+        JsonNode route = ok(send(coordinator, get("/api/v1/orders/" + order + "/route")));
+        assertThat(route.path("fromRoute").asBoolean()).isTrue();
+        assertThat(route.at("/warehouse/id").asText()).isEqualTo(warehouseDni.toString());
+        assertThat(route.at("/lines/0/producer/id").asText()).isEqualTo(producer.toString());
+        JsonNode salesProducer = okNoCost(send(sales, get("/api/v1/orders/" + order + "/route"))).at("/lines/0/producer");
+        assertThat(salesProducer.isNull() || salesProducer.isMissingNode())
+                .as("Sales never learn the producer (D10)").isTrue();
+        MockHttpServletResponse manual = send(coordinator, body(put("/api/v1/orders/" + order + "/shipping-warehouse"),
+                "{\"warehouseId\":\"" + warehouseDni + "\"}"));
+        assertThat(manual.getStatus()).isEqualTo(409);
+        assertThat(manual.getContentAsString(StandardCharsets.UTF_8)).contains("ORDER_SHIPPING_WAREHOUSE_FROM_ROUTE");
+
+        // 6. Production order (its producer the route's: none named), receipt, putaway.
         JsonNode production = ok(send(coordinator, body(post("/api/v1/production-orders"), "{\"salesOrderId\":\""
-                + order + "\",\"deliveryBatchSeq\":1,\"producerId\":\"" + producer + "\"}")));
+                + order + "\",\"deliveryBatchSeq\":1}")));
         UUID productionId = UUID.fromString(production.path("id").asText());
         assertThat(production.path("status").asText()).isEqualTo("DRAFT");
+        assertThat(production.path("producerId").asText()).isEqualTo(producer.toString());
+        assertThat(production.path("fromRoute").asBoolean()).isTrue();
         assertThat(production.path("lines").get(0).path("cartons").asInt()).isEqualTo(CARTONS);
         if (production.path("sampleApprovalRequired").asBoolean()) {
             production = ok(send(coordinator, body(put("/api/v1/production-orders/" + productionId), "{\"version\":"
@@ -311,6 +323,21 @@ class QuoteToDeliveryHappyPathIntegrationTest {
                 version(production.path("version").asLong()))));
         assertThat(production.path("status").asText()).isEqualTo("SENT");
         assertThat(orderStatus(order)).isEqualTo("AWAITING_STOCK");
+        // A route change moving the line's producer is refused once its production order was sent (§1.4).
+        UUID requestLine = jdbc.queryForObject("SELECT pricing_request_line_id FROM ordering.order_line WHERE id = ?",
+                UUID.class, orderLine);
+        UUID otherProducer = UUID.randomUUID();
+        // Committed: the route change at the end of the flow reads it in its own transaction.
+        tx.executeWithoutResult(t -> jdbc.update("INSERT INTO ordering.producer (id, code, name, channel, status, "
+                + "address) VALUES (?, ?, 'Xuong in khac', 'PDF', 'ACTIVE', 'KCN Bien Hoa 2, Dong Nai')", otherProducer,
+                "HP-" + otherProducer.toString().substring(24).toUpperCase(Locale.ROOT)));
+        MockHttpServletResponse moved = send(coordinator, body(post("/api/v1/pricing-requests/" + pricingRequest
+                + "/route-changes"), "{\"version\":" + jdbc.queryForObject("SELECT version FROM "
+                + "ordering.pricing_request WHERE id = ?", Long.class, pricingRequest) + ",\"lines\":[{\"lineId\":\""
+                + requestLine + "\",\"producerId\":\"" + otherProducer + "\"}],\"reason\":\"Doi xuong\"}"));
+        assertThat(moved.getStatus()).isEqualTo(409);
+        assertThat(moved.getContentAsString(StandardCharsets.UTF_8)).contains("ROUTE_CHANGE_PRODUCTION_SENT")
+                .contains(productionId.toString());
         production = ok(send(coordinator, body(post("/api/v1/production-orders/" + productionId + "/acceptance"),
                 "{\"version\":" + production.path("version").asLong() + ",\"expectedCompletionDate\":\""
                         + today.plusDays(7) + "\"}")));
@@ -425,36 +452,51 @@ class QuoteToDeliveryHappyPathIntegrationTest {
                 "SELECT count(*) FROM invoicing.einvoice WHERE order_id = ? AND shipment_id = ?", Long.class, order,
                 shipment) > 0);
         assertThat(ok(send(accountant, get("/api/v1/orders/" + order))).path("status").asText()).isEqualTo("DELIVERED");
+
+        // Review 19/12 (V20270421009100): the production order is RECEIVED, so a route change may now move its line to
+        // another producer - and the order, saved again afterwards as Hibernate saves it (every column, the producer
+        // unchanged), is not judged against the new route at commit.
+        JsonNode change = ok(send(coordinator, body(post("/api/v1/pricing-requests/" + pricingRequest
+                + "/route-changes"), "{\"version\":" + jdbc.queryForObject("SELECT version FROM "
+                + "ordering.pricing_request WHERE id = ?", Long.class, pricingRequest) + ",\"lines\":[{\"lineId\":\""
+                + requestLine + "\",\"producerId\":\"" + otherProducer + "\"}],\"reason\":\"Dot sau in xuong khac\"}")));
+        JsonNode applied = ok(send(accountant, body(post("/api/v1/route-changes/" + change.path("id").asText()
+                + "/costing"), "{\"version\":" + change.path("version").asLong() + ",\"lines\":[{\"lineId\":\""
+                + requestLine + "\",\"unitCost\":600}]}")));
+        assertThat(applied.path("status").asText()).isEqualTo("APPLIED");
+        assertThat(jdbc.queryForObject("SELECT status FROM ordering.production_order WHERE id = ?", String.class,
+                productionId)).isEqualTo("RECEIVED");
+        tx.executeWithoutResult(t -> jdbc.update("UPDATE ordering.production_order SET producer_id = producer_id, "
+                + "last_modified_at = now() WHERE id = ?", productionId));
+        assertThat(jdbc.queryForObject("SELECT producer_id FROM ordering.production_order WHERE id = ?", UUID.class,
+                productionId)).isEqualTo(producer);
     }
 
     // ---- walk 2: the returning customer ---------------------------------------------------------------------------
 
     @Test
-    @DisplayName("Demo reorder: Sales requote Trà Sữa Mây's last quote -> no plate fee (kept plates, paid) -> no cost "
-            + "request (its SKU has a cost) -> sent at once -> accepted -> converted to a DRAFT order")
+    @DisplayName("Demo reorder: Sales confirm a pricing request again from Trà Sữa Mây's last quote -> routed, costed "
+            + "-> no plate fee (kept plates, paid) -> sent at once -> accepted -> converted to a DRAFT order")
     void aReturningCustomerReordersByRequote() throws Exception {
         UUID source = jdbc.queryForObject("SELECT id FROM ordering.quote WHERE quote_number = ?", UUID.class, TSM_QUOTE);
         UUID tsm = jdbc.queryForObject("SELECT customer_id FROM ordering.quote WHERE id = ?", UUID.class, source);
         Account tsmCustomer = new Account(jdbc.queryForObject("SELECT user_id FROM customer.customer WHERE id = ?",
                 UUID.class, tsm), "CUSTOMER");
 
-        JsonNode requoted = okNoCost(send(sales, body(post("/api/v1/quotes/requotes"), "{\"fromQuoteId\":\"" + source
-                + "\",\"requestId\":\"" + UUID.randomUUID() + "\"}")));
-        assertThat(requoted.path("openedCostRequests")).as("the SKU has a cost in force: nothing to ask").isEmpty();
-        assertThat(requoted.path("belowFloorLines")).isEmpty();
-        JsonNode draft = requoted.path("quote");
+        UUID address = jdbc.queryForObject("SELECT id FROM customer.address WHERE customer_id = ? AND type = 'SHIPPING' "
+                + "ORDER BY is_default DESC, id LIMIT 1", UUID.class, tsm);
+        JsonNode request = confirm("fromQuoteId=" + source, address);
+        assertThat(request.path("source").asText()).isEqualTo("REQUOTE");
+        JsonNode draft = draw(routeAndCost(request, 600));
         UUID quote = UUID.fromString(draft.path("id").asText());
         assertThat(draft.path("status").asText()).isEqualTo("DRAFT");
         assertThat(draft.path("lines").get(0).path("sku").asText()).isEqualTo("LY-GIAY-DEMO-12OZ-TSM");
-        assertThat(draft.path("lines").get(0).path("priced").asBoolean()).as("priced at last time's price").isTrue();
+        assertThat(draft.path("lines").get(0).path("priced").asBoolean()).as("priced at the suggested price").isTrue();
         assertThat(feeOf(draft, "PLATE_FEE")).as("kept plates its first order paid for: no plate fee").isNull();
 
-        UUID address = jdbc.queryForObject("SELECT id FROM customer.address WHERE customer_id = ? AND type = 'SHIPPING' "
-                + "ORDER BY is_default DESC, id LIMIT 1", UUID.class, tsm);
-        JsonNode edited = okNoCost(send(sales, body(put("/api/v1/quotes/" + quote), editBody(draft, address))));
+        JsonNode edited = okNoCost(send(sales, body(put("/api/v1/quotes/" + quote), editBody(draft))));
         assertThat(edited.path("priceCheck").path("needsApproval").asBoolean()).isFalse();
         assertThat(feeOf(edited, "PLATE_FEE")).isNull();
-        estimate(edited, tsm, address);
         JsonNode sent = okNoCost(send(sales, body(post("/api/v1/quotes/" + quote + "/sending"),
                 version(quoteVersion(quote)))));
         assertThat(sent.path("status").asText()).isEqualTo("SENT");
@@ -472,8 +514,8 @@ class QuoteToDeliveryHappyPathIntegrationTest {
     // ---- walk 3: a reorder of a screen-printed cup ------------------------------------------------------------------
 
     @Test
-    @DisplayName("Demo reorder of a screen-printed cup: Sales requote Quán trà Lá's quote -> plate fee prefilled at the "
-            + "plates' cost -> sent at once, no review")
+    @DisplayName("Demo reorder of a screen-printed cup: a pricing request again from Quán trà Lá's quote -> plate fee "
+            + "prefilled at the plates' cost -> sent at once, no review")
     void aScreenPrintedReorderCarriesItsPlateFee() throws Exception {
         UUID source = jdbc.queryForObject("SELECT id FROM ordering.quote WHERE id = md5(?)::uuid", UUID.class,
                 LA_QUOTE_KEY);
@@ -482,11 +524,9 @@ class QuoteToDeliveryHappyPathIntegrationTest {
         var plates = jdbc.queryForMap("SELECT p.id, p.cost, p.cause FROM ordering.plate_set p JOIN ordering.plate_set_sku k ON "
                 + "k.plate_set_id = p.id WHERE k.sku = ? AND p.status <> 'RETIRED' AND p.plate_reuse = 'PER_RUN'", sku);
 
-        JsonNode requoted = okNoCost(send(sales, body(post("/api/v1/quotes/requotes"), "{\"fromQuoteId\":\"" + source
-                + "\",\"requestId\":\"" + UUID.randomUUID() + "\"}")));
-        assertThat(requoted.path("openedCostRequests")).isEmpty();
-        assertThat(requoted.path("belowFloorLines")).isEmpty();
-        JsonNode draft = requoted.path("quote");
+        UUID address = jdbc.queryForObject("SELECT id FROM customer.address WHERE customer_id = ? AND type = 'SHIPPING' "
+                + "ORDER BY is_default DESC, id LIMIT 1", UUID.class, la);
+        JsonNode draft = draw(routeAndCost(confirm("fromQuoteId=" + source, address), 600));
         UUID quote = UUID.fromString(draft.path("id").asText());
         JsonNode plateFee = feeOf(draft, "PLATE_FEE");
         assertThat(plateFee).as("screen plates are made for every run: a plate fee on every order").isNotNull();
@@ -494,11 +534,8 @@ class QuoteToDeliveryHappyPathIntegrationTest {
         assertThat(plateFee.path("amount").decimalValue()).as("prefilled with what the plates cost")
                 .isEqualByComparingTo((BigDecimal) plates.get("cost")).isEqualByComparingTo("1500000");
 
-        UUID address = jdbc.queryForObject("SELECT id FROM customer.address WHERE customer_id = ? AND type = 'SHIPPING' "
-                + "ORDER BY is_default DESC, id LIMIT 1", UUID.class, la);
-        JsonNode edited = okNoCost(send(sales, body(put("/api/v1/quotes/" + quote), editBody(draft, address))));
+        JsonNode edited = okNoCost(send(sales, body(put("/api/v1/quotes/" + quote), editBody(draft))));
         assertThat(edited.path("priceCheck").path("needsApproval").asBoolean()).isFalse();
-        estimate(edited, la, address);
         JsonNode sent = okNoCost(send(sales, body(post("/api/v1/quotes/" + quote + "/sending"),
                 version(quoteVersion(quote)))));
         assertThat(sent.path("status").asText()).as("sent without the Sales Manager").isEqualTo("SENT");
@@ -554,27 +591,99 @@ class QuoteToDeliveryHappyPathIntegrationTest {
     // ---- the quote -------------------------------------------------------------------------------------------------
 
     /**
-     * The draft as Sales save it before sending: its lines and prices as drawn up, no shipping surcharge, its fee lines
-     * as they stand, one delivery to the customer's shipping address from Kho Đồng Nai.
+     * "Chốt yêu cầu" (HOP-DONG-API 2.4, 2.5): the form prefilled from {@code source} and confirmed as it stands, to
+     * {@code address}, one delivery.
      */
-    private String editBody(JsonNode draft, UUID address) {
+    private JsonNode confirm(String source, UUID address) throws Exception {
+        JsonNode prefill = okNoCost(send(sales, get("/api/v1/pricing-requests/prefill?" + source)));
+        ObjectNode create = json.createObjectNode();
+        create.put("requestId", UUID.randomUUID().toString());
+        create.put("source", prefill.path("source").asText());
+        create.put("customerId", prefill.path("customerId").asText());
+        for (String key : List.of("sourceQuoteRequestId", "requotedFromQuoteId", "requotedFromOrderId")) {
+            if (prefill.hasNonNull(key)) {
+                create.put(key, prefill.path(key).asText());
+            }
+        }
+        create.put("batchCount", 1);
+        create.put("deliveryAddressId", address.toString());
+        ArrayNode lines = create.putArray("lines");
+        for (JsonNode line : prefill.path("lines")) {
+            ObjectNode out = lines.addObject().put("sku", line.path("sku").asText())
+                    .put("cartons", line.path("cartons").asInt());
+            if (line.hasNonNull("moq") && line.path("cartons").asInt() < line.path("moq").asInt()) {
+                // Owner 18/12/2026: below the SKU's MOQ is let through with Sales' note why.
+                create.put("belowMoqNote", "Khach chot gia cho don nho");
+            }
+            if (line.hasNonNull("designId")) {
+                out.put("designId", line.path("designId").asText());
+            }
+            out.putArray("batchCartons").add(line.path("cartons").asInt());
+        }
+        MockHttpServletResponse created = send(sales, body(post("/api/v1/pricing-requests"), create.toString()));
+        assertThat(created.getStatus()).as(created.getContentAsString()).isEqualTo(201);
+        return okNoCost(created);
+    }
+
+    /**
+     * The coordinator locks the route - Kho Đồng Nai, every line to the Đồng Nai printer - and, unless the costs of an
+     * identical request are reused, the Accountant enters {@code unitCost} a piece for every line: COSTED.
+     */
+    private UUID routeAndCost(JsonNode request, long unitCost) throws Exception {
+        UUID id = UUID.fromString(request.path("id").asText());
+        UUID printer = givePrinterAnAddress();
+        ObjectNode route = json.createObjectNode();
+        route.put("version", request.path("version").asLong());
+        route.put("warehouseId", warehouseDni.toString());
+        ArrayNode routed = route.putArray("lines");
+        for (JsonNode line : request.path("lines")) {
+            routed.addObject().put("lineId", line.path("id").asText()).put("producerId", printer.toString());
+        }
+        JsonNode locked = ok(send(coordinator, body(put("/api/v1/pricing-requests/" + id + "/route"),
+                route.toString())));
+        if ("AWAITING_COST".equals(locked.path("status").asText())) {
+            ObjectNode costs = json.createObjectNode();
+            costs.put("version", locked.path("version").asLong());
+            costs.put("note", "Giá xưởng in Đồng Nai, gồm vận chuyển, demo");
+            ArrayNode lines = costs.putArray("lines");
+            for (JsonNode line : locked.path("lines")) {
+                lines.addObject().put("lineId", line.path("id").asText()).put("unitCost", unitCost);
+            }
+            ok(send(accountant, body(post("/api/v1/pricing-requests/" + id + "/costs"), costs.toString())));
+        }
+        assertThat(okNoCost(send(sales, get("/api/v1/pricing-requests/" + id))).path("status").asText())
+                .isEqualTo("COSTED");
+        return id;
+    }
+
+    /** Sales draw the quote up from the costed request (HOP-DONG-API 6.1). */
+    private JsonNode draw(UUID pricingRequest) throws Exception {
+        MockHttpServletResponse drawn = send(sales, body(post("/api/v1/pricing-requests/" + pricingRequest + "/quote"),
+                "{}"));
+        assertThat(drawn.getStatus()).as(drawn.getContentAsString()).isEqualTo(201);
+        return okNoCost(drawn);
+    }
+
+    /**
+     * Stand-in until the demo seed gives the Đồng Nai printer its address (a route names only a producer with one,
+     * HOP-DONG-API 9), which no endpoint of this change writes yet.
+     */
+    private UUID givePrinterAnAddress() {
+        UUID printer = jdbc.queryForObject("SELECT id FROM ordering.producer WHERE code = 'INDN'", UUID.class);
+        tx.executeWithoutResult(status -> jdbc.update("UPDATE ordering.producer SET address = 'KCN Biên Hòa 2, "
+                + "Đồng Nai' WHERE id = ? AND address IS NULL", printer));
+        return printer;
+    }
+
+    /** The draft as Sales save it before sending (HOP-DONG-API 6.2): each line's carton price as drawn, its plate fees. */
+    private String editBody(JsonNode draft) {
         ObjectNode edit = json.createObjectNode();
         edit.put("version", draft.path("version").asLong());
         edit.put("validUntil", draft.path("validUntil").asText());
-        if (draft.hasNonNull("requestedDeliveryDate")) {
-            edit.put("requestedDeliveryDate", draft.path("requestedDeliveryDate").asText());
-        }
         ArrayNode lines = edit.putArray("lines");
         for (JsonNode line : draft.path("lines")) {
-            ObjectNode out = lines.addObject();
-            out.put("sku", line.path("sku").asText());
-            out.put("cartons", line.path("cartons").asInt());
-            ArrayNode tiers = out.putArray("tiers");
-            for (JsonNode tier : line.path("tiers")) {
-                tiers.addObject().put("minQuantity", tier.path("minQuantity").asInt())
-                        .put("unitPrice", tier.path("unitPrice").decimalValue());
-            }
-            out.put("shippingSurchargePerCarton", 0);
+            lines.addObject().put("lineId", line.path("id").asText())
+                    .put("cartonPrice", line.path("cartonPrice").decimalValue());
         }
         ArrayNode fees = edit.putArray("fees");
         for (JsonNode fee : draft.path("fees")) {
@@ -585,25 +694,7 @@ class QuoteToDeliveryHappyPathIntegrationTest {
                 }
             }
         }
-        edit.put("plannedDeliveryBatches", 1);
-        edit.put("deliveryAddressId", address.toString());
-        edit.put("originWarehouseId", warehouseDni.toString());
         return edit.toString();
-    }
-
-    /** "Ước phí vận chuyển": the shipping fee of the offer as it stands (VC-14), which sending asks for. */
-    private void estimate(JsonNode quote, UUID customer, UUID address) throws Exception {
-        ObjectNode request = json.createObjectNode();
-        request.put("quoteId", quote.path("id").asText());
-        request.put("customerId", customer.toString());
-        request.put("originWarehouseId", warehouseDni.toString());
-        request.put("deliveryAddressId", address.toString());
-        request.put("plannedDeliveryBatches", 1);
-        ArrayNode lines = request.putArray("lines");
-        for (JsonNode line : quote.path("lines")) {
-            lines.addObject().put("sku", line.path("sku").asText()).put("cartons", line.path("cartons").asInt());
-        }
-        okNoCost(send(sales, body(post("/api/v1/quote-shipping-estimates/budget"), request.toString())));
     }
 
     private static JsonNode feeOf(JsonNode quote, String kind) {

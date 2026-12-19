@@ -2,7 +2,6 @@ package com.stockflow.order;
 
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
-import com.stockflow.common.error.NotFoundException;
 import com.stockflow.common.id.Identifiers;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.DataScope;
@@ -45,7 +44,9 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 class QuoteProjectIntegrationTest {
 
     @Autowired Quotes quotes;
+    @Autowired com.stockflow.support.DrawnQuotes drawnQuotes;
     @Autowired DesignProjectService projects;
+    @Autowired com.stockflow.order.internal.service.PricingRequestService requests;
     @Autowired JdbcTemplate jdbc;
     @Autowired TransactionTemplate tx;
     @Autowired EntityManager entityManager;
@@ -93,8 +94,14 @@ class QuoteProjectIntegrationTest {
                 .map(code -> new Quotes.Line(code, 20, List.of(new Quotes.Tier(2, new BigDecimal("3000"))))).toList());
     }
 
+    /**
+     * The quote of {@code draft}, drawn from a costed pricing request (ADR-0022): the request is of the project its
+     * first SKU's design is in, and the quote takes its project from it.
+     */
     private Quotes.QuoteView create(UUID projectId, Quotes.Draft draft) {
-        return quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customerId, projectId, draft));
+        Quotes.QuoteView drawn = drawnQuotes.create(sales, customerId, draft);
+        assertThat(drawn.projectId()).isEqualTo(projectId);
+        return drawn;
     }
 
     private static ErrorCode code(Throwable e) {
@@ -102,33 +109,19 @@ class QuoteProjectIntegrationTest {
     }
 
     @Test
-    @DisplayName("a quote is drawn up for a project of its customer, with SKUs of designs in it, and names it")
+    @DisplayName("a quote is drawn from a pricing request of a project of its customer, names that project, and keeps "
+            + "SKUs of designs in it")
     void aQuoteIsOfOneProjectOfItsCustomer() {
-        Throwable none = catchThrowable(() -> create(null, draft(sku)));
-        assertThat(code(none)).isEqualTo(ErrorCode.QUOTE_PROJECT_REQUIRED);
-        assertThat(((BusinessException) none).fieldErrors()).extracting(e -> e.field()).containsExactly("projectId");
-
-        UUID stranger = Identifiers.newId();
-        tx.executeWithoutResult(s -> jdbc.update("""
-                INSERT INTO customer.customer (id, full_name, email, status, version, created_at)
-                VALUES (?, 'Nguoi khac', ?, 'ACTIVE', 0, NOW())""", stranger, "stranger-" + stranger + "@example.com"));
-        UUID strangers = ReferenceRows.designProject(jdbc, stranger);
-        assertThatThrownBy(() -> create(strangers, draft(sku))).isInstanceOf(NotFoundException.class);
-
-        Throwable outside = catchThrowable(() -> create(project, draft(sku, otherSku)));
-        assertThat(code(outside)).isEqualTo(ErrorCode.QUOTE_LINE_OUTSIDE_PROJECT);
-        assertThat(((BusinessException) outside).details()).containsEntry("skus", List.of(otherSku))
-                .containsEntry("projectId", project);
-
+        // A quote is born only from a pricing request (ADR-0022), which is of one project: the refusals of the removed
+        // create call (no project, another customer's, a SKU outside it) are the request's to make now.
         Quotes.QuoteView drafted = create(project, draft(sku));
         assertThat(drafted.projectId()).isEqualTo(project);
         assertThat(drafted.projectName()).isEqualTo("Test project");
         assertThat(drafted.noProject()).isFalse();
+        // A SKU outside the project cannot be put on it (and its lines are the request's: only the prices change, 6.2).
         assertThat(code(catchThrowable(() -> quotes.edit(sales, drafted.id(), drafted.version(), draft(otherSku)))))
                 .isEqualTo(ErrorCode.QUOTE_LINE_OUTSIDE_PROJECT);
-        assertThat(code(catchThrowable(() -> quotes.edit(sales, drafted.id(), drafted.version(), otherProject,
-                draft(otherSku))))).isEqualTo(ErrorCode.QUOTE_PROJECT_FIXED);
-        Quotes.QuoteView edited = quotes.edit(sales, drafted.id(), drafted.version(), project, draft(sku));
+        Quotes.QuoteView edited = drawnQuotes.edit(sales, drafted.id(), drafted.version(), draft(sku));
         assertThat(edited.projectId()).isEqualTo(project);
 
         Quotes.QuoteView elsewhere = create(otherProject, draft(otherSku));
@@ -160,39 +153,6 @@ class QuoteProjectIntegrationTest {
     }
 
     @Test
-    @DisplayName("a legacy draft is listed as legacy, goes on with any SKU of its customer, and is bound to a project "
-            + "once")
-    void aLegacyDraftIsBoundToAProjectOnce() {
-        Quotes.QuoteView legacy = create(project, draft(sku));
-        // Drawn up before quotes had a project: what V20270301000100 left of one whose lines it could not place.
-        tx.executeWithoutResult(s -> {
-            jdbc.execute("ALTER TABLE ordering.quote DISABLE TRIGGER tg_quote_project, "
-                    + "DISABLE TRIGGER tg_quote_project_lines");
-            jdbc.update("UPDATE ordering.quote SET project_id = NULL, legacy_no_project = true WHERE id = ?",
-                    legacy.id());
-            jdbc.execute("ALTER TABLE ordering.quote ENABLE TRIGGER tg_quote_project, "
-                    + "ENABLE TRIGGER tg_quote_project_lines");
-        });
-        Quotes.QuoteView read = quotes.get(sales, legacy.id());
-        assertThat(read.noProject()).isTrue();
-        assertThat(read.projectId()).isNull();
-        assertThat(quotes.list(sales, criteria(null, true)).items()).extracting(Quotes.Row::id)
-                .containsExactly(legacy.id());
-
-        Quotes.QuoteView mixed = quotes.edit(sales, legacy.id(), read.version(), draft(sku, otherSku));
-        assertThat(mixed.noProject()).as("no project, no project check: it goes on as it was").isTrue();
-        assertThat(code(catchThrowable(() -> quotes.edit(sales, legacy.id(), mixed.version(), project,
-                draft(sku, otherSku))))).isEqualTo(ErrorCode.QUOTE_LINE_OUTSIDE_PROJECT);
-        Quotes.QuoteView bound = quotes.edit(sales, legacy.id(), mixed.version(), project, draft(sku));
-        assertThat(bound.projectId()).isEqualTo(project);
-        assertThat(bound.noProject()).isFalse();
-        assertThat(jdbc.queryForObject("SELECT legacy_no_project FROM ordering.quote WHERE id = ?", Boolean.class,
-                legacy.id())).as("the legacy mark is a trace").isTrue();
-        assertThat(code(catchThrowable(() -> quotes.edit(sales, legacy.id(), bound.version(), otherProject,
-                draft(otherSku))))).isEqualTo(ErrorCode.QUOTE_PROJECT_FIXED);
-    }
-
-    @Test
     @DisplayName("a design a quote in progress names stays in its project until the quote is settled")
     void aDesignOnALiveQuoteIsNotMoved() {
         Quotes.QuoteView drafted = create(project, draft(sku));
@@ -205,6 +165,13 @@ class QuoteProjectIntegrationTest {
 
         Quotes.QuoteView cancelled = quotes.cancel(sales, drafted.id(), drafted.version(), "Khong lam nua");
         assertThat(cancelled.status()).isEqualTo(QuoteStatus.CANCELLED);
+        // The quote cancelled unsent gives its pricing request back to Sales, COSTED (ADR-0022): the request is still a
+        // deal of the project naming the design, until it is cancelled too.
+        assertThat(code(catchThrowable(() -> projects.addDesign(otherProject, portalUser, design))))
+                .isEqualTo(ErrorCode.DESIGN_ON_LIVE_QUOTE);
+        UUID request = cancelled.pricingRequest().id();
+        requests.cancel(sales, request, jdbc.queryForObject("SELECT version FROM ordering.pricing_request WHERE id = ?",
+                Long.class, request), "Khong lam nua");
         projects.addDesign(otherProject, portalUser, design);
         assertThat(jdbc.queryForObject("SELECT project_id FROM design.design_draft WHERE id = ?", UUID.class, design))
                 .isEqualTo(otherProject);

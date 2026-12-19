@@ -19,9 +19,17 @@ public final class CostSheetSpecs {
     private CostSheetSpecs() {
     }
 
-    /** The sheets in force, one per SKU: the list's rows. */
+    /**
+     * The sheets in force: the list's rows. Since the quote rework (D4) every sheet in force costs a line of a pricing
+     * request - one per SKU and request - and the SKU-level sheets of before are CLOSED, read on a SKU's own history.
+     */
     public static Specification<SkuCostSheetJpaEntity> active() {
         return Specs.eq("status", "ACTIVE");
+    }
+
+    /** The sheets of pricing request {@code requestId}; null: every request. */
+    public static Specification<SkuCostSheetJpaEntity> pricingRequest(UUID requestId) {
+        return Specs.eq("pricingRequestId", requestId);
     }
 
     public static Specification<SkuCostSheetJpaEntity> customer(UUID customerId) {

@@ -55,7 +55,7 @@ class ClosedBatchReceiptVoidTest {
 
         OrderSettlement closure = OrderSettlement.closeRemainder(List.of(first, second), UUID.randomUUID(),
                 BigDecimal.valueOf(450_000), OrderSettlement.Fee.none(), UUID.randomUUID(), AT, DAY, Set.of(BATCH_1),
-                BigDecimal.ZERO, Set.of()).settlement();
+                Set.of()).settlement();
 
         assertThat(PaymentReceiptService.closedBatchSettled(second, batchOneLeft, List.of(closure), recorded)).isTrue();
         assertThat(PaymentReceiptService.closedBatchSettled(second, batchOneLeft, List.of(closure),

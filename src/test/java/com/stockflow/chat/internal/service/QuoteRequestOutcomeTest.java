@@ -3,7 +3,6 @@ package com.stockflow.chat.internal.service;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.stockflow.design.api.QuoteRequests;
-import com.stockflow.order.api.QuotesFromRequests;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -53,7 +52,7 @@ class QuoteRequestOutcomeTest {
     @DisplayName("C4: the request key the dossier looks a quote up by is the one the quote was drawn with")
     void requestKeyIsStable() {
         UUID request = UUID.fromString("00000000-0000-4000-8000-000000000001");
-        assertThat(QuotesFromRequests.requestKeyOf(QuotesFromRequests.Scope.PROJECT, request))
+        assertThat(ProjectDossierService.legacyKeyOf(request))
                 .isEqualTo(UUID.nameUUIDFromBytes(("quote-from-request:PROJECT:" + request)
                         .getBytes(java.nio.charset.StandardCharsets.UTF_8)));
     }

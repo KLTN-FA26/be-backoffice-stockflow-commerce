@@ -94,15 +94,16 @@ class ProjectQuoteRequestDrawIntegrationTest {
 
     @Test
     @DisplayName("T15b: three approved, one returned -> the request stays OPEN, reads 3/4 with the reason, and Sales' "
-            + "draw is 409 DESIGN_NOT_APPROVED naming the returned design")
+            + "confirmation is 422 PRICING_REQUEST_SOURCE_INVALID (DESIGN_NOT_APPROVED) naming the returned design")
     void aReturnedLineHoldsTheQuote() throws Exception {
         UUID project = project();
         List<UUID> approved = List.of(approved(project), approved(project), approved(project));
         UUID returned = returned(approved(project), "Logo lệch");
         UUID request = projectRequest(project, cartons(approved, returned));
 
-        draw(request).andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("DESIGN_NOT_APPROVED"))
+        draw(request).andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.errorCode").value("PRICING_REQUEST_SOURCE_INVALID"))
+                .andExpect(jsonPath("$.details.reason").value("DESIGN_NOT_APPROVED"))
                 .andExpect(jsonPath("$.details.designIds.length()").value(1))
                 .andExpect(jsonPath("$.details.designIds[0]").value(returned.toString()));
         assertThat(requestStatus(request)).isEqualTo("OPEN");
@@ -144,7 +145,8 @@ class ProjectQuoteRequestDrawIntegrationTest {
                 .andExpect(jsonPath("$.errorCode").value("QUOTE_REQUEST_ALREADY_QUOTED"))
                 // A quote still DRAFT is Sales' own: the customer reads its id once it is sent (R5-5).
                 .andExpect(jsonPath("$.details.quoteId").doesNotExist());
-        assertThat(quote.path("status").asText()).isEqualTo("DRAFT");
+        assertThat(quote.path("status").asText()).as("a pricing request, for the coordinator to route")
+                .isEqualTo("AWAITING_ROUTE");
         assertThat(lineCount(request)).isEqualTo(3);
     }
 
@@ -155,7 +157,7 @@ class ProjectQuoteRequestDrawIntegrationTest {
         List<UUID> approved = List.of(approved(project), approved(project), approved(project));
         UUID returned = returned(approved(project), "Sửa màu");
         UUID request = projectRequest(project, cartons(approved, returned));
-        draw(request).andExpect(status().isConflict());
+        draw(request).andExpect(status().isUnprocessableEntity());
 
         // Fixed, submitted and approved again, as the review leaves it.
         tx.executeWithoutResult(s -> jdbc.update("UPDATE design.design_draft SET status = 'APPROVED', review_notes = "
@@ -203,13 +205,16 @@ class ProjectQuoteRequestDrawIntegrationTest {
                 UUID first = approved(project);
                 UUID second = approved(project);
                 UUID request = projectRequest(project, Map.of(first, 10, second, 20));
+                // Sales opened the confirm form before the race; the confirmation races the customer's drop.
+                var confirmations = new com.stockflow.support.QuoteRequestConfirmations(http, json, jdbc, tx);
+                String confirmation = confirmations.createBody(request, confirmations.prefill(sales, request));
                 CountDownLatch start = new CountDownLatch(1);
                 Future<MockHttpServletResponse> drop = pool.submit(race(start, () -> mvc.perform(post(
                         "/api/v1/design-projects/" + project + "/quote-requests").header("Authorization", customerToken)
                         .contentType(MediaType.APPLICATION_JSON).content(body(request, List.of(first))))));
                 Future<MockHttpServletResponse> quote = pool.submit(race(start, () -> mvc.perform(post(
-                        "/api/v1/design-project-quote-requests/" + request + "/quote")
-                        .header("Authorization", salesToken))));
+                        "/api/v1/pricing-requests").header("Authorization", salesToken)
+                        .contentType(MediaType.APPLICATION_JSON).content(confirmation))));
                 start.countDown();
                 MockHttpServletResponse dropped = drop.get(60, TimeUnit.SECONDS);
                 MockHttpServletResponse drawn = quote.get(60, TimeUnit.SECONDS);
@@ -219,15 +224,18 @@ class ProjectQuoteRequestDrawIntegrationTest {
                 JsonNode lines = json.readTree(drawn.getContentAsString(StandardCharsets.UTF_8)).path("data")
                         .path("lines");
                 if (dropped.getStatus() == 200) {
-                    assertThat(lines).as("round %d: the drop first", round).hasSize(1);
+                    // The confirmation carries what Sales confirmed on their form (HOP-DONG-API 2.5: the lines are
+                    // Sales'), here the form opened before the drop.
+                    assertThat(lines).as("round %d: the drop first", round).hasSize(2);
+                    assertThat(lineCount(request)).as("the request as the customer left it").isEqualTo(1);
                 } else {
                     assertThat(dropped.getStatus()).as("round %d: %s", round, dropped.getContentAsString())
                             .isEqualTo(409);
                     assertThat(json.readTree(dropped.getContentAsString(StandardCharsets.UTF_8)).path("errorCode")
                             .asText()).isEqualTo("QUOTE_REQUEST_ALREADY_QUOTED");
                     assertThat(lines).as("round %d: the draw first", round).hasSize(2);
+                    assertThat(lineCount(request)).as("the request keeps what was confirmed").isEqualTo(2);
                 }
-                assertThat(lineCount(request)).as("the request keeps what was quoted").isEqualTo(lines.size());
                 assertThat(requestStatus(request)).isEqualTo("CLOSED");
             }
         } finally {
@@ -374,8 +382,9 @@ class ProjectQuoteRequestDrawIntegrationTest {
                 .contentType(MediaType.APPLICATION_JSON).content(body(request, designs)));
     }
 
+    /** Sales answer the request: a pricing request confirmed from it (ADR-0022), no longer a quote drawn from it. */
     private ResultActions draw(UUID request) throws Exception {
-        return http.asRole(Role.SALES_STAFF, sales, post("/api/v1/design-project-quote-requests/" + request + "/quote"));
+        return new com.stockflow.support.QuoteRequestConfirmations(http, json, jdbc, tx).confirm(sales, request);
     }
 
     private ResultActions closure(UUID request, String body) throws Exception {

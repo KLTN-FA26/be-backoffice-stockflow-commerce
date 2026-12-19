@@ -101,6 +101,9 @@ class ProducerPrintMethodsIntegrationTest {
         body.put("code", code);
         body.put("name", "Xuong in " + code);
         body.put("channel", "PDF");
+        body.put("address", "12 Duong so 3, KCN Song Than, Di An, Binh Duong");
+        body.put("latitude", 10.9042);
+        body.put("longitude", 106.7623);
         if (printMethodIds != null) {
             body.put("printMethodIds", printMethodIds);
         }
@@ -120,6 +123,8 @@ class ProducerPrintMethodsIntegrationTest {
                 .path("data");
         UUID id = UUID.fromString(created.path("id").asText());
         assertThat(codes(created)).as("in display order").containsExactly("PPA" + suffix, "PPB" + suffix);
+        assertThat(created.path("address").asText()).as("quote rework 18/12: the address goods are collected from")
+                .isEqualTo("12 Duong so 3, KCN Song Than, Di An, Binh Duong");
         assertThat(created.path("printMethods").get(0).path("name").asText()).isEqualTo("In thử A " + suffix);
         assertThat(created.path("printMethods").get(0).path("status").asText()).isEqualTo("ACTIVE");
 
@@ -258,6 +263,63 @@ class ProducerPrintMethodsIntegrationTest {
         inactiveOne.put("printMethods", List.of(Map.of("id", inactive, "minOrderQuantity", 10)));
         assertThat(call(put("/api/v1/producers/" + id), inactiveOne, 409).path("errorCode").asText())
                 .isEqualTo("PRINT_METHOD_INACTIVE");
+    }
+
+    @Test
+    @DisplayName("quote rework 18/12: the address is required on register and edit (400), 1-500 characters")
+    void addressIsRequired() throws Exception {
+        Map<String, Object> body = producer("PAD-" + suffix, null);
+        body.remove("address");
+        call(post("/api/v1/producers"), body, 400);
+        body.put("address", " ");
+        call(post("/api/v1/producers"), body, 400);
+        body.put("address", "x".repeat(501));
+        call(post("/api/v1/producers"), body, 400);
+        body.put("address", "Lo B2, KCN Tan Tao");
+        JsonNode created = call(post("/api/v1/producers"), body, 201).path("data");
+        Map<String, Object> edit = producer("PAD-" + suffix, null);
+        edit.put("version", created.path("version").asLong());
+        edit.put("address", "Lo C7, KCN Tan Tao");
+        JsonNode edited = call(put("/api/v1/producers/" + created.path("id").asText()), edit, 200).path("data");
+        assertThat(edited.path("address").asText()).isEqualTo("Lo C7, KCN Tan Tao");
+        edit.remove("address");
+        call(put("/api/v1/producers/" + created.path("id").asText()), edit, 400);
+    }
+
+    @Test
+    @DisplayName("19/12: the address's Goong point is required with it on register and edit, in range, and read back")
+    void coordinatesAreRequired() throws Exception {
+        Map<String, Object> body = producer("PGEO-" + suffix, null);
+        for (String missing : List.of("latitude", "longitude")) {
+            Map<String, Object> without = new LinkedHashMap<>(body);
+            without.remove(missing);
+            assertThat(call(post("/api/v1/producers"), without, 400).path("errorCode").asText())
+                    .as("no " + missing).isEqualTo("VALIDATION_FAILED");
+        }
+        for (Map.Entry<String, Object> outOfRange : Map.<String, Object>of("latitude", 90.5, "longitude", -180.01)
+                .entrySet()) {
+            Map<String, Object> wrong = new LinkedHashMap<>(body);
+            wrong.put(outOfRange.getKey(), outOfRange.getValue());
+            call(post("/api/v1/producers"), wrong, 400);
+        }
+        JsonNode created = call(post("/api/v1/producers"), body, 201).path("data");
+        assertThat(created.path("latitude").decimalValue()).isEqualByComparingTo("10.9042");
+        assertThat(created.path("longitude").decimalValue()).isEqualByComparingTo("106.7623");
+
+        String id = created.path("id").asText();
+        Map<String, Object> edit = producer(null, null);
+        edit.put("version", created.path("version").asLong());
+        edit.put("address", "Lo B2, KCN Tan Tao, Binh Tan, TP Ho Chi Minh");
+        edit.remove("longitude");
+        call(put("/api/v1/producers/" + id), edit, 400);
+        edit.put("latitude", 10.7536781);
+        edit.put("longitude", 106.5904);
+        JsonNode edited = call(put("/api/v1/producers/" + id), edit, 200).path("data");
+        assertThat(edited.path("latitude").decimalValue()).as("kept at 6 places, as stored")
+                .isEqualByComparingTo("10.753678");
+        assertThat(edited.path("longitude").decimalValue()).isEqualByComparingTo("106.5904");
+        JsonNode read = call(get("/api/v1/producers/" + id), null, 200).path("data");
+        assertThat(read.path("latitude").decimalValue()).isEqualByComparingTo("10.753678");
     }
 
     @Test

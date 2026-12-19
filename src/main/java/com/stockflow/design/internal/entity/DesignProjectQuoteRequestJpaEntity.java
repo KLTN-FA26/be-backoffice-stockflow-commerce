@@ -44,6 +44,9 @@ public class DesignProjectQuoteRequestJpaEntity extends BaseEntity {
     @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.ARRAY)
     @Column(name = "desired_delivery_dates", nullable = false, columnDefinition = "date[]")
     private LocalDate[] desiredDeliveryDates = new LocalDate[0];
+    /** How many deliveries the customer would like (V20270421004000); null when not asked. */
+    @Column(name = "desired_batch_count")
+    private Short desiredBatchCount;
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 20)
     private QuoteRequestStatus status;
@@ -207,11 +210,12 @@ public class DesignProjectQuoteRequestJpaEntity extends BaseEntity {
         DesiredDelivery given = desired == null ? DesiredDelivery.NONE : desired;
         desiredDeliveryDate = given.date();
         desiredDeliveryDates = given.dates().toArray(LocalDate[]::new);
+        desiredBatchCount = given.batchCount() == null ? null : given.batchCount().shortValue();
     }
 
     /** When the customer would like the goods: the first date, and every date when they suggested several. */
     public DesiredDelivery desiredDelivery() {
-        return new DesiredDelivery(desiredDeliveryDate, getDesiredDeliveryDates());
+        return new DesiredDelivery(desiredDeliveryDate, getDesiredDeliveryDates(), getDesiredBatchCount());
     }
 
     /**
@@ -234,9 +238,23 @@ public class DesignProjectQuoteRequestJpaEntity extends BaseEntity {
         }
     }
 
+    /**
+     * Open again (decision of 19/12/2026): the pricing request Sales confirmed from it was cancelled, so nothing answers
+     * it any more and Sales confirm it anew. What closed it is forgotten; an open request changes nothing.
+     */
+    public void reopen() {
+        if (status == QuoteRequestStatus.CLOSED) {
+            status = QuoteRequestStatus.OPEN;
+            closedAt = null;
+            closedBy = null;
+            closeReason = null;
+        }
+    }
+
     public UUID getProjectId() { return projectId; }
     public UUID getRequestedBy() { return requestedBy; }
     public LocalDate getDesiredDeliveryDate() { return desiredDeliveryDate; }
+    public Integer getDesiredBatchCount() { return desiredBatchCount == null ? null : desiredBatchCount.intValue(); }
     public java.util.List<LocalDate> getDesiredDeliveryDates() {
         return desiredDeliveryDates == null ? java.util.List.of() : java.util.List.of(desiredDeliveryDates);
     }

@@ -61,9 +61,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  *   <li>The customer asks a quote on the design - added to its project's quote request, the only quote request since
  *       the owner's decision of 2026-12-01: the system posts the request's QUOTE_REQUEST card into the customer's
  *       open conversation (16 §4.2 step 5, BR-11).</li>
- *   <li>Sales press CREATE_QUOTE on it: a DRAFT priced from the customer's own tiers, the plate fee added unpriced (the
- *       SKU was never produced, 14 BR-17); the card ACTED.</li>
- *   <li>Sales type the plate fee and send: the QUOTE card appears.</li>
+ *   <li>Sales confirm a pricing request from it (CONFIRM_REQUEST on the card leads there; the card ACTED), the
+ *       coordinator locks the route, the accountant costs it and Sales draw the quote from it (quote rework 18/12,
+ *       ADR-0022): a DRAFT of the request's cartons and batches, its plate fee prefilled.</li>
+ *   <li>Sales price it - 1,050 a cup, the plate fee - and send: the QUOTE card appears.</li>
  *   <li>The customer accepts on the card - below the MOQ refused, 100 cartons taken at the 100-carton tier.</li>
  *   <li>Sales convert, draw the contract of two batches and three instalments (ON_SIGNING 30% / BEFORE_DELIVERY batch 1
  *       / AFTER_DELIVERY batch 2), send it (its card appears), upload the signed scan (the card ACTED).</li>
@@ -96,7 +97,12 @@ class Wf02ChatToConfirmedIntegrationTest {
     @Autowired DesignProjectQuoteRequestService quoteRequests;
     @Autowired ChatCardActions cardActions;
     @Autowired Quotes quotes;
-    @Autowired com.stockflow.order.internal.service.QuoteShippingFeeEstimateService freightBudgets;
+    @Autowired com.stockflow.order.internal.service.PricingRequestService pricing;
+    @Autowired com.stockflow.order.internal.service.PricingRouteService routes;
+    @Autowired com.stockflow.order.internal.service.PricingCostService costing;
+    @Autowired com.stockflow.order.internal.service.QuoteFromPricingRequestService drawing;
+    @Autowired com.stockflow.order.internal.domain.PricingRequestRepository pricingRows;
+    @Autowired com.stockflow.order.internal.repository.SkuCostSheetJpaRepository sheets;
     @Autowired com.stockflow.customer.api.CustomerService freightCustomers;
     @Autowired SalesContracts contracts;
     @Autowired OrderService orders;
@@ -109,13 +115,13 @@ class Wf02ChatToConfirmedIntegrationTest {
 
     private final CurrentUser portal = new CurrentUser(CUSTOMER_ACCOUNT, "demo.khachhang", Set.of(Role.CUSTOMER),
             Set.of(), DataScope.ALL, Set.of(), Set.of());
-    // CREATE_QUOTE on the card draws a quote, which needs sales-quotes:CREATE (WF-02 AUTH-2), as Sales Staff hold it.
+    // Drawing a quote needs sales-quotes:CREATE (WF-02 AUTH-2), as Sales Staff hold it.
     private final CurrentUser sales = new CurrentUser(SALES, "demo.sales", Set.of(Role.SALES_STAFF),
             Set.of(PermissionCode.parse("sales-quotes:CREATE")), DataScope.ALL, Set.of(), Set.of());
 
     @Test
-    @DisplayName("DS-02a in demo order on the seed: request on the approved design -> QUOTE_REQUEST card -> CREATE_QUOTE "
-            + "-> tier price, plate fee, VAT -> QUOTE card -> accepted >= MOQ -> order + contract of 2 batches -> "
+    @DisplayName("DS-02a in demo order on the seed: request on the approved design -> QUOTE_REQUEST card -> pricing "
+            + "request confirmed, routed, costed -> quote drawn -> price, plate fee, VAT -> QUOTE card -> accepted >= MOQ -> order + contract of 2 batches -> "
             + "sent, signed -> receipt on signing -> CONFIRMED by itself")
     void ds02aFromTheChatToAConfirmedOrder() throws Exception {
         LocalDate today = LocalDate.now(VIETNAM);
@@ -152,40 +158,68 @@ class Wf02ChatToConfirmedIntegrationTest {
             assertThat(line.path("cartons").asInt()).isEqualTo(60);
         });
 
-        // 2. Sales draw up the quote from the card: the suggested price, the plate fee prefilled with what the plates
-        // cost (B2.5: its floor; the demo SKU's kept set, not made yet).
-        assertThat(asStaff(() -> cardActions.staffAct(sales, conversation, requestCard, action("CREATE_QUOTE", null,
-                null))).card().state().name()).isEqualTo("ACTED");
-        UUID quoteId = UUID.fromString(payload(requestCard).path("quoteId").asText());
-        assertThat(payload(requestCard).path("status").asText()).as("the request answered").isEqualTo("CLOSED");
+        // 2. Sales confirm a pricing request of the request (CONFIRM_REQUEST on the card is navigation to it): 100
+        // cartons in the contract's two batches, to the customer's shipping address. The request card is ACTED and the
+        // project's request closed. The coordinator locks the route, the accountant costs the line, Sales draw the quote.
+        UUID address = jdbc.queryForObject("SELECT id FROM customer.address WHERE customer_id = ? AND type = 'SHIPPING' "
+                + "ORDER BY is_default DESC, id LIMIT 1", UUID.class, CUSTOMER);
+        com.stockflow.order.internal.service.PricingRequestViews.Detail confirmed = asStaff(() -> pricing.create(sales,
+                new com.stockflow.order.internal.service.PricingRequestService.Create(UUID.randomUUID(),
+                        com.stockflow.order.internal.domain.PricingRequestSource.QUOTE_REQUEST, CUSTOMER, requestId,
+                        null, null, null, 2, null, List.of(), address, null, List.of(
+                        new com.stockflow.order.internal.service.PricingRequestService.LineInput(SKU, DESIGN, 100,
+                                List.of(50, 50), null))))).request();
+        Await.until("the request card answered by the pricing request", ASYNC,
+                () -> "ACTED".equals(card(requestCard).path("state").asText()));
+        UUID coordinator = tx.execute(s -> com.stockflow.support.ReferenceRows.user(entityManager));
+        // The coordinator reads every customer's request by holding the routes' permission (PricingRequestReads).
+        CurrentUser routing = new CurrentUser(coordinator, "coordinator", Set.of(Role.PRODUCTION_COORDINATOR),
+                Set.of(PermissionCode.of(com.stockflow.order.internal.service.OrderPermissions.PRICING_ROUTES,
+                        com.stockflow.common.security.Action.READ), PermissionCode.of(
+                        com.stockflow.order.internal.service.OrderPermissions.PRICING_ROUTES,
+                        com.stockflow.common.security.Action.UPDATE)),
+                DataScope.ALL, Set.of(), Set.of());
+        UUID producer = new com.stockflow.support.PricingRequests(pricingRows, sheets, tx, jdbc, entityManager)
+                .producer();
+        UUID requestLine = confirmed.lines().getFirst().id();
+        com.stockflow.order.internal.service.PricingRequestViews.Detail routed = WithCurrentUser.call(routing,
+                DataScope.ALL, () -> routes.lock(routing, confirmed.id(),
+                        new com.stockflow.order.internal.service.PricingRouteService.Lock(confirmed.version(),
+                                DemoData.WAREHOUSE_HCM, null, Map.of(requestLine, producer))));
+        CurrentUser accounting = new CurrentUser(ACCOUNTANT, "demo.ketoan", Set.of(Role.ACCOUNTANT),
+                Set.of(PermissionCode.of(com.stockflow.order.internal.service.OrderPermissions.PRICING_ROUTES,
+                        com.stockflow.common.security.Action.READ)),
+                DataScope.ALL, Set.of(), Set.of());
+        WithCurrentUser.call(accounting, DataScope.ALL, () -> costing.enter(accounting, confirmed.id(),
+                new com.stockflow.order.internal.service.PricingCostService.Enter(routed.version(), null, null,
+                        List.of(new com.stockflow.order.internal.service.PricingCostService.LineCost(requestLine,
+                                new BigDecimal("700"))))));
+        UUID quoteId = asStaff(() -> drawing.draw(sales, confirmed.id(), null)).quote().id();
         Quotes.QuoteView drafted = quotes.get(sales, quoteId);
         assertThat(drafted.status()).isEqualTo(QuoteStatus.DRAFT);
+        assertThat(drafted.pricingRequest().id()).isEqualTo(confirmed.id());
         assertThat(drafted.lines()).singleElement().satisfies(line -> {
             assertThat(line.sku()).isEqualTo(SKU);
-            assertThat(line.cartons()).as("the cartons asked, a suggestion").isEqualTo(60);
+            assertThat(line.cartons()).as("the request's cartons").isEqualTo(100);
             assertThat(line.unitsPerCarton()).isEqualTo(1000);
-            // B2.3: one break at the cartons asked, at the SKU's suggested price (its demo cost marked up by 30 %).
-            assertThat(line.moq()).as("the one break is the MOQ").isEqualTo(60);
-            assertThat(line.tiers()).extracting(Quotes.Tier::minQuantity).containsExactly(60);
-            assertThat(line.proposedUnitPrice()).as("the suggested price").isPositive();
+            assertThat(line.batchCartons()).containsExactly(50, 50);
+            assertThat(line.proposedUnitPrice()).as("the suggested price from the request's cost").isPositive();
         });
         assertThat(drafted.fees()).singleElement().satisfies(fee -> {
             assertThat(fee.kind()).isEqualTo(FeeKind.PLATE_FEE);
             assertThat(fee.sku()).isEqualTo(SKU);
-            assertThat(fee.amount()).as("prefilled with the plates' cost").isEqualByComparingTo("1500000");
         });
 
-        // 3. Sales type the plate fee, set the cartons and the price agreed (1,050 a cup, above the suggested price)
-        // and send: the quote's card appears where the request was.
-        Quotes.QuoteView priced = quotes.edit(sales, quoteId, drafted.version(), new Quotes.Draft(drafted.validUntil(),
-                null, List.of(new Quotes.Line(SKU, 100, List.of(new Quotes.Tier(100, new BigDecimal("1050"))))),
-                drafted.requestedDeliveryDate(),
-                List.of(new Quotes.Fee(FeeKind.PLATE_FEE, SKU, new BigDecimal("1500000")))));
-        // VC-16: Sales set the 100 cartons the customer wants on the offer - the customer accepts them as offered.
+        // 3. Sales price the carton (1,050 a cup, above the suggested price) and the plate fee, and send: the quote's
+        // card appears where the request was.
+        Quotes.QuoteView priced = quotes.edit(sales, quoteId, drafted.version(), new Quotes.PricedEdit(
+                drafted.validUntil(), null, List.of(new Quotes.PricedLine(drafted.lines().getFirst().id(),
+                new BigDecimal("1050000"), null, null)),
+                List.of(new Quotes.Fee(FeeKind.PLATE_FEE, SKU, new BigDecimal("1500000"))), List.of()));
         assertThat(priced.proposedTotal()).as("105,000,000 + 1,500,000 + VAT")
                 .isEqualByComparingTo(new BigDecimal("106500000").add(VatOfTheDay.tax(105_000_000, rate))
                         .add(VatOfTheDay.tax(1_500_000, rate)));
-        Quotes.QuoteView sent = sendable().send(sales, quoteId, priced.version());
+        Quotes.QuoteView sent = quotes.send(sales, quoteId, priced.version());
         assertThat(sent.status()).isEqualTo(QuoteStatus.SENT);
         UUID quoteCard = awaitCard("QUOTE", "quoteId", quoteId);
         assertThat(card(quoteCard).path("conversation").asText()).isEqualTo(conversation.toString());
@@ -275,7 +309,9 @@ class Wf02ChatToConfirmedIntegrationTest {
         assertThat(card(contractCard).path("state").asText()).isEqualTo("ACTED");
         assertThat(jdbc.queryForList("SELECT note FROM chat.conversation_event WHERE conversation_id = ? AND type = "
                 + "'CARD_ACTION' ORDER BY occurred_at", String.class, conversation))
-                .as("BR-01: who pressed what").containsSubsequence("CREATE_QUOTE", "ACCEPT");
+                .as("BR-01: who pressed what - the quote drawn in the back office answers the request card with "
+                        + "its number (HOP-DONG-API 6.9), logged under the card's old button name; then the acceptance")
+                .containsExactly("CREATE_QUOTE", "ACCEPT");
     }
 
     // ---- helpers ----------------------------------------------------------------------------------------------------
@@ -319,11 +355,4 @@ class Wf02ChatToConfirmedIntegrationTest {
         return card(messageId).path("payload");
     }
 
-    /**
-     * What a send needs since the shipping fee plan of 2026-12-01 - the delivery address, the origin warehouse, the
-     * surcharges and a matching budget estimate (VC-2, VC-7, VC-9, VC-14) - made before each send here.
-     */
-    private com.stockflow.support.SendableQuotes sendable() {
-        return new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers, jdbc, tx, entityManager);
-    }
 }

@@ -73,7 +73,7 @@ import org.springframework.transaction.annotation.Transactional;
  *
  * <p><b>Asked before every design is approved</b> (BR-25, 2026-11-25): a line names a design waiting for review, one
  * returned for changes, or an approved one - asked with a batch submission ({@link #openFromBatch}) or on its own. The
- * sales staff draw the quote only once every line is approved ({@code QuoteFromRequestService}, under the request's
+ * sales staff draw the quote only once every line is approved (from its COSTED pricing request, {@code QuoteFromPricingRequestService}, under the request's
  * lock); the approval of the last one tells them so ({@link DesignProjectQuoteRequestReady}). A line that hangs - a
  * returned design never fixed - the customer drops (asking again without it; an empty ask closes the request), or a
  * salesperson closes the request with a reason ({@link #closeByStaff}). A deleted design leaves the request by itself
@@ -238,10 +238,22 @@ public class DesignProjectQuoteRequestService {
                                           Instant requestedAt, QuoteRequestStatus status, Instant closedAt,
                                           UUID closedBy, String closeReason, List<LineView> lines, long version,
                                           UUID deliveryAddressId, String deliveryAddressLabel, MergeView merge,
-                                          List<LocalDate> desiredDeliveryDates) {
+                                          List<LocalDate> desiredDeliveryDates, Integer desiredBatchCount) {
 
         public ProjectQuoteRequestView {
             desiredDeliveryDates = desiredDeliveryDates == null ? List.of() : List.copyOf(desiredDeliveryDates);
+        }
+
+        /** With no batch count asked (HOP-DONG-API §10). */
+        public ProjectQuoteRequestView(UUID id, UUID projectId, String projectName, UUID customerId,
+                                       String customerName, LocalDate desiredDeliveryDate, UUID requestedBy,
+                                       Instant requestedAt, QuoteRequestStatus status, Instant closedAt,
+                                       UUID closedBy, String closeReason, List<LineView> lines, long version,
+                                       UUID deliveryAddressId, String deliveryAddressLabel, MergeView merge,
+                                       List<LocalDate> desiredDeliveryDates) {
+            this(id, projectId, projectName, customerId, customerName, desiredDeliveryDate, requestedBy, requestedAt,
+                    status, closedAt, closedBy, closeReason, lines, version, deliveryAddressId, deliveryAddressLabel,
+                    merge, desiredDeliveryDates, null);
         }
 
         /** With no delivery dates suggested (plan 2 of 2026-12-04, section C). */
@@ -372,6 +384,15 @@ public class DesignProjectQuoteRequestService {
     public Asked request(UUID projectId, UUID actor, List<LineInput> asked, LocalDate desiredDeliveryDate,
                          List<LocalDate> desiredDeliveryDates, UUID requestId, Long version,
                          UUID deliveryAddressId) {
+        return request(projectId, actor, asked, desiredDeliveryDate, desiredDeliveryDates, null, requestId, version,
+                deliveryAddressId);
+    }
+
+    /** {@link #request} with the number of deliveries the customer would like (HOP-DONG-API §10). */
+    @Auditable(action = AuditAction.CREATE, resourceType = "design-project", resourceId = "#projectId")
+    public Asked request(UUID projectId, UUID actor, List<LineInput> asked, LocalDate desiredDeliveryDate,
+                         List<LocalDate> desiredDeliveryDates, Integer desiredBatchCount, UUID requestId,
+                         Long version, UUID deliveryAddressId) {
         List<LineInput> wanted = asked == null ? List.of() : asked;
         if (version != null && requestId == null) {
             String message = "version names the version of a request: send the requestId it was read from";
@@ -379,7 +400,7 @@ public class DesignProjectQuoteRequestService {
                     List.of(new FieldError("requestId", message, "NotNull")));
         }
         Set<UUID> named = requireValidAsk(wanted, desiredDeliveryDate);
-        DesiredDelivery wish = wish(desiredDeliveryDate, desiredDeliveryDates, "");
+        DesiredDelivery wish = wish(desiredDeliveryDate, desiredDeliveryDates, desiredBatchCount, "");
         // Open or closed: what a closed project's request may name is checked once its designs are read under lock.
         DesignProjectJpaEntity project = projectService.lock(projectId, actor);
         DeliveryAddress address;
@@ -487,13 +508,20 @@ public class DesignProjectQuoteRequestService {
     @Auditable(action = AuditAction.CREATE, resourceType = "design-project", resourceId = "#projectId")
     public Asked addLines(UUID projectId, UUID actor, List<LineInput> asked, LocalDate desiredDeliveryDate,
                           List<LocalDate> desiredDeliveryDates, UUID deliveryAddressId) {
+        return addLines(projectId, actor, asked, desiredDeliveryDate, desiredDeliveryDates, null, deliveryAddressId);
+    }
+
+    /** {@link #addLines} with the number of deliveries the customer would like (HOP-DONG-API §10). */
+    @Auditable(action = AuditAction.CREATE, resourceType = "design-project", resourceId = "#projectId")
+    public Asked addLines(UUID projectId, UUID actor, List<LineInput> asked, LocalDate desiredDeliveryDate,
+                          List<LocalDate> desiredDeliveryDates, Integer desiredBatchCount, UUID deliveryAddressId) {
         List<LineInput> wanted = asked == null ? List.of() : asked;
         if (wanted.isEmpty()) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Add at least one design to the quote request")
                     .localized("refusal.design.projectNoLine");
         }
         Set<UUID> named = requireValidAsk(wanted, desiredDeliveryDate);
-        DesiredDelivery wish = wish(desiredDeliveryDate, desiredDeliveryDates, "");
+        DesiredDelivery wish = wish(desiredDeliveryDate, desiredDeliveryDates, desiredBatchCount, "");
         DesignProjectJpaEntity project = projectService.lock(projectId, actor);
         requireActiveCustomer(actor, project);
         DeliveryAddress address = addressOf(project.getCustomerId(), deliveryAddressId, "deliveryAddressId");
@@ -518,6 +546,13 @@ public class DesignProjectQuoteRequestService {
      */
     public void requireValidBatchAsk(List<LineInput> asked, LocalDate desiredDeliveryDate,
                                      List<LocalDate> desiredDeliveryDates, Collection<UUID> batch) {
+        requireValidBatchAsk(asked, desiredDeliveryDate, desiredDeliveryDates, null, batch);
+    }
+
+    /** {@link #requireValidBatchAsk} with the number of deliveries asked, checked with the rest. */
+    public void requireValidBatchAsk(List<LineInput> asked, LocalDate desiredDeliveryDate,
+                                     List<LocalDate> desiredDeliveryDates, Integer desiredBatchCount,
+                                     Collection<UUID> batch) {
         LocalDate today = BusinessCalendar.date(clock.instant());
         List<FieldError> faults = new ArrayList<>();
         if (asked == null || asked.isEmpty()) {
@@ -544,8 +579,8 @@ public class DesignProjectQuoteRequestService {
             }
         }
         collect(faults, () -> QuoteRequestRules.requireValid(1, desiredDeliveryDate, today, "quoteRequest."));
-        collect(faults, () -> QuoteRequestRules.desiredDates(desiredDeliveryDate, desiredDeliveryDates, today,
-                "quoteRequest."));
+        collect(faults, () -> DesiredDelivery.asked(desiredDeliveryDate, desiredDeliveryDates, desiredBatchCount,
+                today, "quoteRequest."));
         if (!faults.isEmpty()) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, faults.size()
                     + " fault(s) in the quote request; nothing was submitted", faults);
@@ -572,10 +607,10 @@ public class DesignProjectQuoteRequestService {
      */
     UUID openFromBatch(DesignProjectJpaEntity project, UUID actor, List<LineInput> asked,
                        LocalDate desiredDeliveryDate, List<LocalDate> desiredDeliveryDates,
-                       Map<UUID, DesignDraftJpaEntity> designs, UUID deliveryAddressId) {
+                       Integer desiredBatchCount, Map<UUID, DesignDraftJpaEntity> designs, UUID deliveryAddressId) {
         DeliveryAddress address = addressOf(project.getCustomerId(), deliveryAddressId,
                 "quoteRequest.deliveryAddressId");
-        DesiredDelivery wish = wish(desiredDeliveryDate, desiredDeliveryDates, "quoteRequest.");
+        DesiredDelivery wish = wish(desiredDeliveryDate, desiredDeliveryDates, desiredBatchCount, "quoteRequest.");
         return mergeLines(project, actor, asked, wish, designs, false, address, "quoteRequest.lines[")
                 .request().getId();
     }
@@ -741,7 +776,7 @@ public class DesignProjectQuoteRequestService {
     }
 
     /**
-     * A salesperson closes a request with the quote drawn from it ({@code QuoteFromRequestService}): it no longer
+     * A salesperson closes a request with the quote drawn from it (since 18/12 through its pricing request): it no longer
      * reads as waiting, and the project asks again for its next order. Closing a closed request changes nothing.
      *
      * @throws BusinessException 404 for no such request
@@ -808,6 +843,29 @@ public class DesignProjectQuoteRequestService {
                     locked.project().getCustomerId(), actor, now));
         }
         return views(List.of(request)).getFirst();
+    }
+
+    /**
+     * Decision of 19/12/2026: Sales cancelled the pricing request confirmed from this request (cancelled, not superseded
+     * by a revision): nothing answers it any more, so it is OPEN again - Sales confirm it anew, and the customer's
+     * progress reads "Đang chốt yêu cầu" again instead of ending there. In the cancellation's transaction, under the
+     * project's lock. It stays as it is when it is open already, when it was merged into a quote, or when the customer
+     * asked again meanwhile with another request open for the same project and address (at most one:
+     * {@code uk_design_project_quote_request_open_address}) - that one is what Sales confirm.
+     *
+     * @return whether it opened again
+     * @throws BusinessException 404 for no such request
+     */
+    public boolean reopenAfterPricingCancelled(UUID requestId) {
+        LockedRequest locked = lockProjectRequest(requestId);
+        DesignProjectQuoteRequestJpaEntity request = locked.request();
+        if (request.getStatus() != QuoteRequestStatus.CLOSED || request.getMergedIntoQuoteId() != null
+                || requests.findOpen(request.getProjectId(), request.getAddressKey()).isPresent()) {
+            return false;
+        }
+        request.reopen();
+        requests.saveAndFlush(request);
+        return true;
     }
 
     /** 14 BR-25, audit round 2 Q4: who may close a request of the customer; set after construction. */
@@ -1000,6 +1058,13 @@ public class DesignProjectQuoteRequestService {
     DesiredDelivery wish(LocalDate desiredDeliveryDate, List<LocalDate> desiredDeliveryDates, String field) {
         return DesiredDelivery.asked(desiredDeliveryDate, desiredDeliveryDates, BusinessCalendar.date(clock.instant()),
                 field);
+    }
+
+    /** {@link #wish(LocalDate, List, String)} with the number of deliveries asked (HOP-DONG-API §10). */
+    DesiredDelivery wish(LocalDate desiredDeliveryDate, List<LocalDate> desiredDeliveryDates,
+                         Integer desiredBatchCount, String field) {
+        return DesiredDelivery.asked(desiredDeliveryDate, desiredDeliveryDates, desiredBatchCount,
+                BusinessCalendar.date(clock.instant()), field);
     }
 
     /** The delivery asked, as the project's history records it. */
@@ -1239,7 +1304,7 @@ public class DesignProjectQuoteRequestService {
                     request.getClosedBy(), request.getCloseReason(), inRequest, request.getVersion(), address,
                     address == null ? null : addresses.get(address),
                     mergeView(request, linesOf.getOrDefault(request.getId(), List.of()), mergeQuotes),
-                    request.getDesiredDeliveryDates());
+                    request.getDesiredDeliveryDates(), request.getDesiredBatchCount());
         }).toList();
     }
 
@@ -1307,7 +1372,8 @@ public class DesignProjectQuoteRequestService {
         // §4.2: the merge ask waiting on each quote, one statement for the lot.
         Map<UUID, UUID> pending = new HashMap<>();
         if (!live.isEmpty()) {
-            requests.findPendingMerges(live.stream().map(ProjectDeals.Deal::quoteId).toList())
+            requests.findPendingMerges(live.stream().filter(deal -> deal.stage() != ProjectDeals.Stage.PRICING)
+                            .map(ProjectDeals.Deal::quoteId).toList())
                     .forEach(ask -> pending.put(ask.getMergeQuoteId(), ask.getId()));
         }
         List<DealOption> inProgress = live.stream().map(deal -> {
@@ -1606,6 +1672,7 @@ public class DesignProjectQuoteRequestService {
     static String whereOf(ProjectDeals.Deal deal) {
         return switch (deal.stage()) {
             case OPEN_QUOTE -> "QUOTE";
+            case PRICING -> "PRICING";
             case UNSIGNED_ORDER -> "SUPPLEMENT";
             case SIGNED_CONTRACT -> "SIGNED_CONTRACT";
         };

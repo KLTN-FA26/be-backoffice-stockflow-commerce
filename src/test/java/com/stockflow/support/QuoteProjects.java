@@ -15,11 +15,6 @@ public final class QuoteProjects {
     private QuoteProjects() {
     }
 
-    /** {@code new Quotes.Create(requestId, customerId, draft)} as it was, with the project of the draft's SKUs. */
-    public static Quotes.Create create(JdbcTemplate jdbc, UUID requestId, UUID customerId, Quotes.Draft draft) {
-        return new Quotes.Create(requestId, customerId, projectOf(jdbc, customerId, draft), draft);
-    }
-
     /** The project of the draft's first SKU; the customer's test project when it has none. */
     public static UUID projectOf(JdbcTemplate jdbc, UUID customerId, Quotes.Draft draft) {
         List<Quotes.Line> lines = draft == null || draft.lines() == null ? List.of() : draft.lines();

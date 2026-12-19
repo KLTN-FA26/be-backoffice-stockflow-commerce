@@ -61,14 +61,31 @@ class ShippingWarehouseController {
     private final com.stockflow.order.internal.service.OrderOperations operations;
     /** Owner decision 2026-12-06: the warehouse the order's quote priced its freight from. */
     private final com.stockflow.order.internal.service.QuotedShippingWarehouse quoted;
+    /** Quote rework 18/12 (HOP-DONG-API §8.1): the route an order drawn from a pricing request follows. */
+    private final com.stockflow.order.internal.service.OrderRouteReads routes;
 
     ShippingWarehouseController(ShippingWarehouseService shippingWarehouses, OrderWarehouseVisibility visibility,
                                 com.stockflow.order.internal.service.OrderOperations operations,
-                                com.stockflow.order.internal.service.QuotedShippingWarehouse quoted) {
+                                com.stockflow.order.internal.service.QuotedShippingWarehouse quoted,
+                                com.stockflow.order.internal.service.OrderRouteReads routes) {
+        this.routes = routes;
         this.quoted = quoted;
         this.operations = operations;
         this.shippingWarehouses = shippingWarehouses;
         this.visibility = visibility;
+    }
+
+    @GetMapping("/{orderId}/route")
+    @Operation(summary = "The route an order follows (quote rework 18/12): for an order drawn from a pricing request, "
+            + "its locked route's warehouse and each line's producer, read-only - changed only by a route change; "
+            + "fromRoute false and nothing else for an order without one. producer is null on every line for a caller "
+            + "with neither production-dispatch:READ nor production-pricing-routes:READ")
+    @RequiresPermission(resource = OrderResources.ORDERS, action = Action.READ, scope = DataScope.ALL)
+    public ApiResponse<com.stockflow.order.internal.service.OrderRouteReads.OrderRoute> route(
+            @PathVariable UUID orderId, @AuthenticatedUser CurrentUser user) {
+        ScopeGuards.requireBackOffice(user);
+        visibility.requireVisible(orderId, user);
+        return ApiResponse.ok(routes.of(orderId, user));
     }
 
     @GetMapping("/{orderId}/shipping-warehouse/options")
@@ -108,7 +125,11 @@ class ShippingWarehouseController {
             + "there by SKU, in whole cartons, as much as is available, with no deadline; the rest is topped up when "
             + "stock arrives. 409 ORDER_SHIPPING_WAREHOUSE_LOCKED for another warehouse once stock is held. The system "
             + "chooses the quote's warehouse itself when the order is confirmed (owner decision 2026-12-06); this "
-            + "changes it, or chooses one when that could not be done. The fee is not repriced")
+            + "changes it, or chooses one when that could not be done. The fee is not repriced. Since the quote rework "
+            + "(18/12) the Production Coordinator chooses, and only for an order without a pricing request: 409 "
+            + "ORDER_SHIPPING_WAREHOUSE_FROM_ROUTE for one drawn from a request (its route's warehouse; a route change "
+            + "moves it) - except a first choice for one CONFIRMED without a warehouse, its route's warehouse inactive "
+            + "when it was confirmed")
     @RequiresPermission(resource = OrderResources.SHIPPING_WAREHOUSES, action = Action.UPDATE, scope = DataScope.ALL)
     public ApiResponse<ShippingWarehouseService.Coverage> choose(@PathVariable UUID orderId,
                                                                 @Valid @RequestBody ChooseRequest request,

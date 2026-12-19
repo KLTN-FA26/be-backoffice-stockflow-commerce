@@ -83,12 +83,9 @@ public interface PaymentService {
      * lowered by the goods closed - those tied to a batch the closure closed (none of its goods handed over, WF-05
      * TT-5) first, then the latest - so the customer never
      * pays more than the goods received and the fees; what was paid above that pays the closure's fee first and the
-     * rest is to be refunded; a shortfall becomes the cancellation fee item. The fee lines stay owed (D30, D32) - but
-     * when the closure leaves an order whose shipments came back or were lost with nothing delivered and nothing more to
-     * deliver ({@link SettleRemainderClosureCommand#shippingFee}), what they left of the shipping fee is waived with
-     * it, as with the last shipment back (Q-19 edge, owner 2026-11-23), and returned as
-     * {@link OrderSettlementResult#shippingFeeWaived} for the order to keep. In the caller's transaction, after the
-     * order's lock; once per closure.
+     * rest is to be refunded; a shortfall becomes the cancellation fee item. The fee lines stay owed (D30, D32; no
+     * shipping fee is waived, owner decision 18/12/2026). In the caller's transaction, after the order's lock; once per
+     * closure.
      *
      * @return empty for an order without installments
      */
@@ -110,16 +107,11 @@ public interface PaymentService {
      * WF-05 decisions Q-2, Q-7, Q-12 (BE-03, BE-14, BE-17): the units of a shipment the carrier brought back, or lost,
      * were closed. Settled as a customer's return is: their value comes off the installments of the shipment's own
      * batch first, then the older debt; what was paid above that is to be refunded, up to what was collected; the
-     * installments of batches still to come are lowered last. No fee. The plate fee lines are never lowered; the
-     * shipping fee is, by this shipment's goods' share of the order's goods (Q-19, owner 2026-11-23: one shipment of
-     * three equal ones brought back waives a third of it, all of them the whole fee) - or by all that is left of it when
-     * the order ends with nothing delivered, even with part of it closed before it shipped (the Q-19 edge, owner
-     * 2026-11-23) - which payment works out from {@link SettleShipmentReturnCommand#shippingFee} and the order's earlier
-     * settlements, and returns as
-     * {@link OrderSettlementResult#shippingFeeWaived} for the order to keep. Kind {@code SHIPMENT_RETURNED}. In the
-     * caller's transaction ({@code Propagation.MANDATORY}), after the order's lock (orders, then installments); once
-     * per {@code sourceId}, and once per shipment - a second closure of the same shipment settles nothing more and
-     * returns the first, its waiver included.
+     * installments of batches still to come are lowered last. No fee. The fee lines - plate fees, and the shipping fee
+     * of an order signed before 18/12/2026 - are never lowered: the WF-05 Q-19 waiver is gone for every order (owner
+     * decision 18/12/2026). Kind {@code SHIPMENT_RETURNED}. In the caller's transaction ({@code
+     * Propagation.MANDATORY}), after the order's lock (orders, then installments); once per {@code sourceId}, and once
+     * per shipment - a second closure of the same shipment settles nothing more and returns the first.
      *
      * <p>The installments paid after delivery are not reached here: that waits for the order's
      * {@code ShipmentReturnSettled}, after commit, which reads when the order counts as delivered.</p>

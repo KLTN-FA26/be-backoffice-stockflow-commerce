@@ -418,25 +418,42 @@ public class MarginPolicyService {
         }
         MarginPair pair = new MarginPair(command.minMarkupPercent(), command.targetMarkupPercent());
         List<DraftQuoteTiers.DraftTier> tiers = draftTiers.all();
-        Set<String> skus = tiers.stream().map(DraftQuoteTiers.DraftTier::sku).collect(Collectors.toSet());
         LocalDate today = BusinessCalendar.date(clock.instant());
-        CostBands bandsRead = reader.bandsOf(skus, today);
-        MarginPolicy now = bandsRead.policy();
-        MarginPolicy draft = switch (command.layer()) {
-            case DEFAULT -> {
+        // ADR-0022: a draft prices from its own pricing request's sheets, a draft of before from the SKU's; each is
+        // read as the draft reads it, and the change is laid over the policy each reading carries.
+        Map<UUID, Set<String>> skusByRequest = new LinkedHashMap<>();
+        Set<String> skusOfBefore = new HashSet<>();
+        for (DraftQuoteTiers.DraftTier tier : tiers) {
+            if (tier.pricingRequestId() == null) {
+                skusOfBefore.add(tier.sku());
+            } else {
+                skusByRequest.computeIfAbsent(tier.pricingRequestId(), r -> new HashSet<>()).add(tier.sku());
+            }
+        }
+        CostBands bandsOfBefore = reader.bandsOf(skusOfBefore, today);
+        Map<UUID, CostBands> bandsByRequest = new java.util.HashMap<>();
+        skusByRequest.forEach((request, skus) -> bandsByRequest.put(request,
+                reader.bandsOfRequest(request, skus, today)));
+        java.util.function.UnaryOperator<MarginPolicy> change = switch (command.layer()) {
+            case DEFAULT -> now -> {
                 PricingPolicy company = now.company();
-                yield now.withCompany(new PricingPolicy(pair, command.suggestedPriceStep() == null
+                return now.withCompany(new PricingPolicy(pair, command.suggestedPriceStep() == null
                         ? company.priceStep() : command.suggestedPriceStep(), company.costValidityDays(),
                         company.costExpiryNoticeDays(), company.costDigestTime(), company.costRequestDueHours(),
-                        company.priceReviewDueHours()));
+                        company.priceReviewDueHours(), company.routeDueHours()));
+            };
+            case PRODUCT_TYPE -> {
+                UUID typeId = type(command.key()).id();
+                yield now -> now.withProductType(typeId, pair);
             }
-            case PRODUCT_TYPE -> now.withProductType(type(command.key()).id(), pair);
             case SKU -> {
                 CostSheet sheet = sheetInForce(command.key());
-                yield now.withBand(sheet.id(), SkuMarginBand.set(null, sheet, pair, command.breaks(),
-                        "impact preview", actor, clock.instant(), null, 0));
+                SkuMarginBand band = SkuMarginBand.set(null, sheet, pair, command.breaks(), "impact preview", actor,
+                        clock.instant(), null, 0);
+                yield now -> now.withBand(sheet.id(), band);
             }
         };
+        Map<CostBands, MarginPolicy> drafts = new java.util.IdentityHashMap<>();
 
         int newlyBelowFloor = 0;
         int noLongerBelowFloor = 0;
@@ -445,6 +462,9 @@ public class MarginPolicyService {
         Map<UUID, DraftQuoteTiers.DraftTier> quotes = new LinkedHashMap<>();
         for (DraftQuoteTiers.DraftTier tier : tiers) {
             quotes.putIfAbsent(tier.quoteId(), tier);
+            CostBands bandsRead = tier.pricingRequestId() == null ? bandsOfBefore
+                    : bandsByRequest.get(tier.pricingRequestId());
+            MarginPolicy draft = drafts.computeIfAbsent(bandsRead, read -> change.apply(read.policy()));
             CostBands.Reading before = bandsRead.read(tier.sku(), tier.cartons());
             CostBands.Reading after = bandsRead.read(tier.sku(), tier.cartons(), draft);
             if (!before.priced() || !after.priced()) {

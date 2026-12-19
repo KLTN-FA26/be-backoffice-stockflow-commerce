@@ -156,6 +156,12 @@ public interface DeliveryFailureCases {
     List<DeliveryFailureCase> withRefundOwed(Collection<UUID> warehouses, Collection<UUID> customers, int limit);
 
     /**
+     * Owner decision 18/12/2026: the GT cases with a decision in force whose redelivery fee the Accountant has still to
+     * enter, oldest decision first - Accounting's worklist. Null {@code warehouses}: no limit; empty: none.
+     */
+    List<DeliveryFailureCase> withFeePending(Collection<UUID> warehouses, int limit);
+
+    /**
      * Round 4 R4-4: Accounting refunded what a case owed back, outside the system; round 5 m5-3: voided with why when
      * recorded by mistake ({@code voidedAt} null otherwise).
      */

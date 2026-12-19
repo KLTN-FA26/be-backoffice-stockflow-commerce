@@ -119,6 +119,7 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
                 address == null ? null : address.countryCode(), address == null ? null : address.postalCode(),
                 address == null ? null : address.geo(), offer.originWarehouseId());
         entity.priceReview(quote.priceReviewPending());
+        entity.pricingRequest(quote.pricingRequestId());
         entity.projectAndRevision(quote.projectId(), quote.revisionCause(), quote.revisionNote());
         Map<UUID, QuoteLineJpaEntity> existing = entity.getLines().stream()
                 .collect(Collectors.toMap(QuoteLineJpaEntity::getId, Function.identity()));
@@ -145,6 +146,7 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
                 row.applyCartons(line.lineNo(), line.sku().code(), line.uomConversionId(), line.unitsPerCarton(),
                         line.quantity(), tiers, line.acceptedQuantity(), price, line.taxClass(), line.taxRate());
                 row.applyShipping(line.batchCartons(), line.shippingSurchargePerCarton());
+                row.pricingRequestLine(line.pricingRequestLineId());
                 row.applyCartonSurcharge(
                         com.stockflow.order.internal.domain.CartonSurcharge.perCartonOf(line.cartonSurcharge()),
                         com.stockflow.order.internal.domain.CartonSurcharge.reasonOf(line.cartonSurcharge()));
@@ -434,12 +436,15 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
     public Optional<QuoteOfOrder> quoteOfOrder(UUID orderId) {
         @SuppressWarnings("unchecked")
         List<Object[]> rows = entityManager.createNativeQuery("""
-                        SELECT q.id, q.quote_number, q.origin_warehouse_id, q.sales_owner_id,
+                        SELECT q.id, q.quote_number, coalesce(q.origin_warehouse_id, route.warehouse_id),
+                               q.sales_owner_id,
                                (SELECT h.changed_by FROM ordering.quote_status_history h
                                  WHERE h.quote_id = q.id AND h.from_status IS NULL AND h.to_status = 'DRAFT'
                                  ORDER BY h.changed_at LIMIT 1),
                                q.sent_by
                           FROM ordering.quote q
+                          LEFT JOIN ordering.pricing_request request ON request.id = q.pricing_request_id
+                          LEFT JOIN ordering.pricing_request_route route ON route.id = request.current_route_id
                          WHERE q.converted_order_id = :order AND q.kind = 'STANDARD'
                          ORDER BY q.converted_at DESC NULLS LAST LIMIT 1""")
                 .setParameter("order", orderId)
@@ -629,6 +634,7 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
                 e.getCancellationReason(), e.getConvertedOrderId(), e.getConvertedAt(), e.isPriceReviewPending(),
                 e.getSalesOwnerId(), e.getProjectId(), e.isLegacyNoProject(), e.getRevisionCause(),
                 e.getRevisionNote());
+        quote.restorePricingRequest(e.getPricingRequestId());
         if (e.getRequotedFromQuoteId() != null || e.getRequotedFromOrderId() != null) {
             quote.requotedFrom(new Quote.RequotedFrom(e.getRequotedFromQuoteId(), e.getRequotedFromOrderId()));
         }
@@ -661,7 +667,8 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
                         l.getTaxRate(), l.getBatchCartons(), l.getShippingSurchargePerCarton())
                         .withCartonSurcharge(l.getCartonSurchargePerCarton() == null ? null
                                 : new com.stockflow.order.internal.domain.CartonSurcharge(
-                                        l.getCartonSurchargePerCarton(), l.getCartonSurchargeReason()));
+                                        l.getCartonSurchargePerCarton(), l.getCartonSurchargeReason()))
+                        .fromPricingRequestLine(l.getPricingRequestLineId());
     }
 
     private static QuoteLine withAmendment(QuoteLine line, QuoteLineJpaEntity l) {

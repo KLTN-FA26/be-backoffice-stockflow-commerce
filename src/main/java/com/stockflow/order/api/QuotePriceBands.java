@@ -38,8 +38,10 @@ public interface QuotePriceBands {
      * The band of each of {@code asked} today. A SKU at cartons with no cost in force covering them (no sheet, the sheet
      * expired, fewer cartons than its lowest break) is absent: there is no floor to read. Null or empty in, empty out.
      * A fixed number of statements whatever the number asked.
+     * Read from the sheets of the pricing request quote {@code quoteId} was drawn from (quote rework 18/12): a quote of
+     * before reads none.
      */
-    Map<Asked, Band> bandsOf(Collection<Asked> asked);
+    Map<Asked, Band> bandsOf(UUID quoteId, Collection<Asked> asked);
 
     /**
      * The band each carton line of a quote that left the draft was sent with (owner decision D1, 16/12/2026): the

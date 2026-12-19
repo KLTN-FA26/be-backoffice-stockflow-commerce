@@ -106,6 +106,11 @@ public class OrderLineJpaEntity {
         return batchCartons == null ? null : java.util.List.of(batchCartons);
     }
     public BigDecimal getShippingSurchargePerCarton() { return shippingSurchargePerCarton; }
+    /** V20270421000500 (D6): the pricing request line this order line is; null on a line of before. */
+    @Column(name = "pricing_request_line_id")
+    private UUID pricingRequestLineId;
+    public UUID getPricingRequestLineId() { return pricingRequestLineId; }
+    public void setPricingRequestLineId(UUID requestLineId) { this.pricingRequestLineId = requestLineId; }
     public void setShippingPlan(java.util.List<Integer> batchCartons, BigDecimal surcharge) {
         this.batchCartons = batchCartons == null ? null : batchCartons.toArray(Integer[]::new);
         this.shippingSurchargePerCarton = surcharge;

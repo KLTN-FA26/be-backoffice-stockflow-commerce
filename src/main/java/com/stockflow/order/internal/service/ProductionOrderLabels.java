@@ -54,6 +54,13 @@ public class ProductionOrderLabels {
     private final DelayAlertService alerts;
     private final PrintMethods printMethods;
     private final PlateSetService plateSets;
+    private com.stockflow.order.internal.repository.RouteProducerQueries routes;
+
+    /** Injected by setter (quote rework 18/12): the constructor stays the one the module's tests build. */
+    @org.springframework.beans.factory.annotation.Autowired
+    void routes(com.stockflow.order.internal.repository.RouteProducerQueries routes) {
+        this.routes = routes;
+    }
 
     ProductionOrderLabels(ProductionOrderReferences references, CustomerService customers, WarehouseService warehouses,
                           IdentityService identities, SkuDesigns designs, CustomerSkus customerSkus,
@@ -77,10 +84,18 @@ public class ProductionOrderLabels {
                          Map<UUID, List<DelayAlert>> flags, Map<UUID, String> productionOrderCodes,
                          Map<UUID, List<ProductionOrder.ReplacementRef>> replacements, Map<UUID, java.time.Instant> accepted,
                          Map<UUID, Map<String, ProducerPrintTerms>> producerPrintTerms,
-                         Map<UUID, PlateSetService.LinePlate> plates) {
+                         Map<UUID, PlateSetService.LinePlate> plates, Set<UUID> routed) {
 
         public static final Labels NONE = new Labels(Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
-                Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of());
+                Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Set.of());
+
+        /**
+         * Quote rework 18/12 (HOP-DONG-API §8.4): whether a line of the production order is routed by its pricing
+         * request - its producer is the route's, read-only.
+         */
+        public boolean fromRoute(UUID productionOrderId) {
+            return routed != null && routed.contains(productionOrderId);
+        }
 
         /** The plate set a line prints with, as the screen shows it; null for an unknown id. */
         public PlateSetService.LinePlate plate(UUID plateSetId) {
@@ -202,7 +217,24 @@ public class ProductionOrderLabels {
                 references.replacementsOf(productionOrderIds), references.acceptedAt(productionOrderIds),
                 printTermsByCode(ids(orders, ProductionOrder::producerId)),
                 plateSets.linePlates(orders.stream().flatMap(p -> p.lines().stream())
-                        .map(ProductionOrder.Line::plateSetId).filter(Objects::nonNull).distinct().toList()));
+                        .map(ProductionOrder.Line::plateSetId).filter(Objects::nonNull).distinct().toList()),
+                routed(orders));
+    }
+
+    /** The production orders of {@code orders} with a line routed by a pricing request: one statement. */
+    private Set<UUID> routed(Collection<ProductionOrder> orders) {
+        if (routes == null) {
+            return Set.of();
+        }
+        Set<UUID> routedLines = routes.producersOf(orders.stream().flatMap(p -> p.lines().stream())
+                .map(ProductionOrder.Line::orderLineId).distinct().toList()).keySet();
+        Set<UUID> found = new HashSet<>();
+        orders.forEach(p -> {
+            if (p.lines().stream().anyMatch(line -> routedLines.contains(line.orderLineId()))) {
+                found.add(p.id());
+            }
+        });
+        return found;
     }
 
     /**

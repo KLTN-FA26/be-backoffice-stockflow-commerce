@@ -63,7 +63,7 @@ class QuoteMergeIntegrationTest {
     @Autowired ObjectMapper json;
     @Autowired ApplicationContext context;
     @Autowired Quotes quotes;
-    @Autowired com.stockflow.order.internal.service.QuoteShippingFeeEstimateService freightBudgets;
+    @Autowired com.stockflow.support.DrawnQuotes drawnQuotes;
     @Autowired com.stockflow.customer.api.CustomerService freightCustomers;
 
     private SecuredMvc http;
@@ -72,6 +72,8 @@ class QuoteMergeIntegrationTest {
     private UUID account;
     private UUID customer;
     private UUID project;
+    /** The customer's SHIPPING address: the quotes deliver there (their requests name it) and the asks name it. */
+    private UUID address;
     private UUID cup;
     private String cupSku;
     private UUID mug;
@@ -89,6 +91,13 @@ class QuoteMergeIntegrationTest {
         tx.executeWithoutResult(s -> jdbc.update("UPDATE customer.customer SET user_id = ? WHERE id = ?", account,
                 customer));
         new SalesOwners(context).own(customer, salesId);
+        address = Identifiers.newId();
+        tx.executeWithoutResult(s -> jdbc.update("""
+                INSERT INTO customer.address (id, customer_id, type, recipient_name, phone, line1, ward, province,
+                                              country, is_default, ward_code, province_code, version, created_at,
+                                              created_by)
+                VALUES (?, ?, 'SHIPPING', 'Nguyen Van Nhan', '0901234567', '12 Nguyen Hue', 'Phuong Ben Nghe',
+                        'Thanh pho Ho Chi Minh', 'VN', TRUE, '26734', '79', 0, NOW(), 'test')""", address, customer));
         project = Identifiers.newId();
         tx.executeWithoutResult(s -> jdbc.update("""
                 INSERT INTO design.design_project (id, customer_id, owner_user_id, name, status, created_at)
@@ -117,8 +126,11 @@ class QuoteMergeIntegrationTest {
         absorb(quote.id(), request, version).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.id").value(quote.id().toString()));
 
+        // 6.6 (ADR-0022): the ask goes into a revision of the quote's pricing request, routed and costed again; the
+        // quote keeps its lines until Sales rebase it on that revision.
         Quotes.QuoteView merged = quotes.get(sales, quote.id());
-        assertThat(cartons(merged)).containsExactlyInAnyOrderEntriesOf(Map.of(cupSku, 12, mugSku, 4));
+        assertThat(cartons(merged)).containsExactlyInAnyOrderEntriesOf(Map.of(cupSku, 10));
+        assertThat(merged.pricingRequest().pendingRevision()).as("the revision it waits for").isNotNull();
         assertThat(merged.pendingMergeAsks()).isEmpty();
         assertThat(column(request, "status")).isEqualTo("CLOSED");
         assertThat(column(request, "merge_outcome")).isEqualTo("ABSORBED");
@@ -129,6 +141,10 @@ class QuoteMergeIntegrationTest {
         absorb(quote.id(), request, version).andExpect(status().isOk());
         assertThat(quotes.get(sales, quote.id()).version()).isEqualTo(merged.version());
         assertThat(decisions(request, "ABSORBED")).isEqualTo(1);
+
+        // Rebased on the costed revision: a new design is a new line, the one on the quote takes the cartons asked.
+        assertThat(cartons(drawnQuotes.rebased(sales, quote.id(), Map.of())))
+                .containsExactlyInAnyOrderEntriesOf(Map.of(cupSku, 12, mugSku, 4));
     }
 
     @Test
@@ -144,9 +160,9 @@ class QuoteMergeIntegrationTest {
         UUID set = tx.execute(s -> PlateSetRows.notMade(jdbc, charged));
         UUID mergedSkuId = jdbc.queryForObject("SELECT id FROM product.customer_skus WHERE sku = ?", UUID.class,
                 merged);
-        Quotes.QuoteView quote = quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customer, project,
-                new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null,
-                        List.of(new Quotes.Line(charged, 10, List.of(new Quotes.Tier(1, new BigDecimal("3000"))))))));
+        Quotes.QuoteView quote = drawnQuotes.create(sales, customer, new Quotes.Draft(
+                Instant.now().plus(Duration.ofDays(7)), null,
+                List.of(new Quotes.Line(charged, 10, List.of(new Quotes.Tier(1, new BigDecimal("3000")))))));
         assertThat(quote.fees()).singleElement().satisfies(fee -> assertThat(fee.sku()).isEqualTo(charged));
         tx.executeWithoutResult(s -> PlateSetRows.shareInstead(jdbc, set, mergedSkuId));
 
@@ -154,7 +170,7 @@ class QuoteMergeIntegrationTest {
                 .andExpect(status().isCreated())).path("id").asText());
         absorb(quote.id(), request, quotes.get(sales, quote.id()).version()).andExpect(status().isOk());
 
-        Quotes.QuoteView after = quotes.get(sales, quote.id());
+        Quotes.QuoteView after = drawnQuotes.rebased(sales, quote.id(), Map.of());
         assertThat(cartons(after)).containsExactlyInAnyOrderEntriesOf(Map.of(charged, 10, merged, 4));
         assertThat(after.fees()).filteredOn(fee -> fee.kind() == com.stockflow.order.api.FeeKind.PLATE_FEE)
                 .as("one making, one fee").singleElement()
@@ -234,18 +250,26 @@ class QuoteMergeIntegrationTest {
         UUID request = UUID.fromString(data(askMerge(quote, quote.version(), mug, 4, null)
                 .andExpect(status().isCreated())).path("id").asText());
 
-        JsonNode supplement = data(absorb(quote.id(), request, quotes.get(sales, quote.id()).version())
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.quoteNumber").value(quote.quoteNumber() + "-BS1"))
-                .andExpect(jsonPath("$.data.supplement.kind").value("SUPPLEMENT")));
-        UUID supplementId = UUID.fromString(supplement.path("id").asText());
-
-        Quotes.QuoteView drawn = quotes.get(sales, supplementId);
+        // D16 (ADR-0022): the ask becomes a SUPPLEMENT pricing request of the order, routed and costed like any; the
+        // supplementary quote is opened from it once costed.
+        absorb(quote.id(), request, quotes.get(sales, quote.id()).version()).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(quote.id().toString()));
+        assertThat(column(request, "merge_outcome")).isEqualTo("ABSORBED");
+        assertThat(column(request, "merged_into_quote_id")).isEqualTo(quote.id().toString());
+        UUID supplementRequest = jdbc.queryForObject("SELECT id FROM ordering.pricing_request "
+                + "WHERE amends_order_id = ? AND source = 'SUPPLEMENT'", UUID.class, orderId);
+        UUID warehouse = jdbc.queryForObject("""
+                SELECT r.warehouse_id FROM ordering.customer_order o
+                  JOIN ordering.pricing_request p ON p.id = o.pricing_request_id
+                  JOIN ordering.pricing_request_route r ON r.id = p.current_route_id
+                 WHERE o.id = ?""", UUID.class, orderId);
+        drawnQuotes.cost(supplementRequest, warehouse, Map.of());
+        Quotes.QuoteView drawn = context.getBean(com.stockflow.order.internal.service.QuoteSupplementService.class)
+                .open(sales, quote.id(), UUID.randomUUID(), null, supplementRequest);
+        assertThat(drawn.quoteNumber()).isEqualTo(quote.quoteNumber() + "-BS1");
         assertThat(drawn.supplement().lines()).extracting(Quotes.SupplementLine::sku, Quotes.SupplementLine::role)
                 .containsExactlyInAnyOrder(org.assertj.core.groups.Tuple.tuple(cupSku, "KEEP"),
                         org.assertj.core.groups.Tuple.tuple(mugSku, "ADD"));
-        assertThat(column(request, "merge_outcome")).isEqualTo("ABSORBED");
-        assertThat(column(request, "merged_into_quote_id")).isEqualTo(supplementId.toString());
         assertThat(quotes.get(sales, quote.id()).status()).isEqualTo(QuoteStatus.CONVERTED);
         assertThat(jdbc.queryForList("SELECT sku FROM ordering.order_line WHERE order_id = ?", String.class, orderId))
                 .as("the order changes only once the customer accepts the supplement").containsExactly(cupSku);
@@ -296,8 +320,10 @@ class QuoteMergeIntegrationTest {
         assertThat(before.path("quoteId").isMissingNode() || before.path("quoteId").isNull()).isTrue();
         assertThat(before.path("baseQuoteId").asText()).isEqualTo(quote.id().toString());
 
-        Quotes.QuoteView supplement = context.getBean(com.stockflow.order.internal.service.QuoteSupplementService.class)
-                .open(sales, quote.id(), UUID.randomUUID(), null);
+        UUID cupLine = jdbc.queryForObject("SELECT id FROM ordering.order_line WHERE order_id = ?", UUID.class,
+                quote.convertedOrder().orderId());
+        Quotes.QuoteView supplement = drawnQuotes.openSupplement(sales, quote.id(), UUID.randomUUID(), null,
+                List.of(new com.stockflow.support.PricingRequests.Line(cupSku, 12, null, cupLine)));
         JsonNode open = options().path("deals").get(0);
         assertThat(open.path("quoteId").asText()).isEqualTo(supplement.id().toString());
         assertThat(open.path("baseQuoteId").asText()).isEqualTo(quote.id().toString());
@@ -325,7 +351,7 @@ class QuoteMergeIntegrationTest {
         assertThat(quotes.get(sales, quote.id()).status()).isEqualTo(QuoteStatus.DRAFT);
 
         decline(quote.id(), request, "Bao gia rieng").andExpect(status().isOk());
-        assertThat(new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers, jdbc, tx, entityManager)
+        assertThat(new com.stockflow.support.SendableQuotes(quotes)
                 .send(sales, quote.id(), quotes.get(sales, quote.id()).version()).status()).isEqualTo(QuoteStatus.SENT);
     }
 
@@ -397,11 +423,10 @@ class QuoteMergeIntegrationTest {
     /** A draft of the cup priced under its floor, sent: it waits for the Sales Manager (BR-Q11). */
     private Quotes.QuoteView underPriceReview() {
         // Cost 2,900 a piece: the floor is 3,190, so 3,000 is under it.
-        com.stockflow.support.CostSheetRows.cover(jdbc, tx, entityManager, cupSku, 2_900);
         Quotes.Draft draft = new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null,
                 List.of(new Quotes.Line(cupSku, 10, List.of(new Quotes.Tier(1, new BigDecimal("3000"))))));
-        Quotes.QuoteView drafted = quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customer, project, draft));
-        Quotes.QuoteView waiting = new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers, jdbc, tx, entityManager)
+        Quotes.QuoteView drafted = drawnQuotes.create(sales, customer, draft, Map.of(cupSku, 2_900L));
+        Quotes.QuoteView waiting = new com.stockflow.support.SendableQuotes(quotes)
                 .send(sales, drafted.id(), drafted.version());
         assertThat(waiting.status()).isEqualTo(QuoteStatus.DRAFT);
         assertThat(waiting.priceReviewPending()).isTrue();
@@ -496,7 +521,7 @@ class QuoteMergeIntegrationTest {
     /** A quote of the cup, sent as the shipping plan wants it, accepted by the customer as offered and converted. */
     private Quotes.QuoteView converted() {
         Quotes.QuoteView drafted = draft();
-        Quotes.QuoteView sent = new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers, jdbc, tx, entityManager)
+        Quotes.QuoteView sent = new com.stockflow.support.SendableQuotes(quotes)
                 .send(sales, drafted.id(), drafted.version());
         assertThat(sent.status()).isEqualTo(QuoteStatus.SENT);
         CurrentUser portal = new CurrentUser(account, "portal-" + account, Set.of(Role.CUSTOMER), Set.of(),
@@ -510,7 +535,7 @@ class QuoteMergeIntegrationTest {
     private Quotes.QuoteView draft() {
         Quotes.Draft draft = new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null,
                 List.of(new Quotes.Line(cupSku, 10, List.of(new Quotes.Tier(1, new BigDecimal("3000"))))));
-        return quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customer, project, draft));
+        return drawnQuotes.create(sales, customer, draft);
     }
 
     /** {@code designCartonsChoice} as triples: a design, its cartons, and REPLACE / ADD or null. */
@@ -534,7 +559,8 @@ class QuoteMergeIntegrationTest {
             }
             lines.append('}');
         }
-        String body = "{\"lines\":[" + lines + "],\"destination\":{\"kind\":\"MERGE\",\"quoteId\":\"" + quoteId
+        String body = "{\"lines\":[" + lines + "],\"deliveryAddressId\":\"" + address
+                + "\",\"destination\":{\"kind\":\"MERGE\",\"quoteId\":\"" + quoteId
                 + "\",\"quoteVersion\":" + version + "}}";
         return http.asCustomer(account, post("/api/v1/design-projects/" + project + "/quote-request-lines")
                 .contentType(MediaType.APPLICATION_JSON).content(body));
@@ -555,7 +581,6 @@ class QuoteMergeIntegrationTest {
         UUID design = CustomerSkuRows.designOf(jdbc, issued);
         tx.executeWithoutResult(s -> jdbc.update("UPDATE design.design_draft SET project_id = ?, owner_user_id = ? "
                 + "WHERE id = ?", project, account, design));
-        com.stockflow.support.CostSheetRows.cover(jdbc, tx, entityManager, issued.sku());   // B2.3: priced from it
         return issued;
     }
 

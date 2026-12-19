@@ -22,15 +22,10 @@ CREATE FUNCTION pg_temp.holders(code TEXT) RETURNS TEXT[] LANGUAGE sql AS $$
 $$;
 
 \echo '--- the Sales shipping estimate of a quote (SE)'
-SELECT pg_temp.expect_true('W2-1 the estimate is the quoting roles'' (and the admin''s)',
-    pg_temp.holders('sales-quote-shipping-estimates:CREATE') = ARRAY['SALES_MANAGER', 'SALES_STAFF', 'SYSTEM_ADMIN']
-    AND pg_temp.holders('sales-quote-shipping-estimates:READ')
-        = ARRAY['SALES_MANAGER', 'SALES_STAFF', 'SYSTEM_ADMIN']);
-SELECT pg_temp.expect_true('W2-2 the customer holds no shipping estimate code',
-    NOT EXISTS (SELECT 1 FROM identity.role_permission rp
-                  JOIN identity.app_role r ON r.id = rp.role_id
-                  JOIN identity.permission p ON p.id = rp.permission_id
-                 WHERE r.code = 'CUSTOMER' AND p.code LIKE 'sales-quote-shipping-estimates:%'));
+-- W2-1 (the estimate the quoting roles' and the admin's) is retired: the quote rework of 18/12 (ADR-0022, D8) removed
+-- the quote's shipping estimate and V20270421002000 dropped sales-quote-shipping-estimates:* with its endpoints.
+SELECT pg_temp.expect_true('W2-2 nobody holds a shipping estimate code any more (V20270421002000)',
+    NOT EXISTS (SELECT 1 FROM identity.permission p WHERE p.code LIKE 'sales-quote-shipping-estimates:%'));
 
 \echo '--- only the customer designs (KE-HOACH §0 Q11)'
 SELECT pg_temp.expect_true('W2-3 Sales neither create nor edit designs',

@@ -188,8 +188,24 @@ from the code and these notes, not from the old docs. Where the flows live:
 
 ### Quotation → contract → order
 
-There is no cart and no checkout (team plan 5-2, 4B-10). Sales draw up a quote for a customer's own SKUs, by the
-carton; the customer accepts it; `QuoteService.accept` checks, under the quote's row lock, the version the customer
+There is no cart and no checkout (team plan 5-2, 4B-10). A quote is drawn only from a costed **pricing request**
+(ADR-0022, decided 2026-12-18), because what a cup costs depends on who prints it and where it ships from, and nobody
+had chosen either when costs were per SKU: Sales confirm the request (SKUs, cartons, address, batches - frozen from
+then on; a line below its SKU's MOQ - the first break of its variant's standard price - is let through only with
+`below_moq_note` saying why, owner 18/12/2026), the Production Coordinator locks its route (warehouse, a producer per line; the system proposes nothing),
+the Accountant types one unit cost per line on that route, freight included (`PricingRequestService`,
+`PricingRouteService`, `PricingCostService`). `QuoteFromPricingRequestService.draw` copies the request's lines and
+address into a DRAFT and marks the request QUOTED; Sales then change only prices, plate fees and a surcharge, and a
+newer revision (a merge ask absorbed, changes asked) reaches the draft by a rebase. The quote carries no freight of its
+own - no origin warehouse, surcharge or SHIPPING_FEE (`tg_quote_no_freight`) - and is sent only while its request is
+QUOTED (`quote_send_ready()`); the SKU-level cost sheets of before are CLOSED. Decisions of 19/12/2026: a request
+confirmed from a customer's design request and then cancelled (never a superseded revision, never a QUOTED one) opens
+that design request again in the same transaction (`QuoteRequests.reopenProject`), so Sales confirm it anew; a route
+change (`RouteChangeService`) that moves the warehouse while stock is held for the order at the old one is refused at
+the ask with the apply's own `ORDER_SHIPPING_WAREHOUSE_LOCKED` (`Order.requireShippingWarehouseMovable`); and the day
+"Khuôn lưu đến" is one day for Sales' quote screen and the customer's portal, `PlateFees.keptUntil` - the earliest
+keep-until of the sets the SKU prints with (`PlateFeeRule.keptUntil`). The customer accepts it;
+`QuoteService.accept` checks, under the quote's row lock, the version the customer
 saw, the validity and the payment term, and `convert` calls `OrderServiceImpl.placeQuotedOrder` in the same
 transaction: a DRAFT order that holds nothing, with a request id derived from the quote, so a second call returns the
 same order. `SalesContracts` (`order/internal/service/`) draws the contract up for that order (delivery batches,
@@ -523,9 +539,14 @@ recorded `DELIVERY_FAILED` - by its driver, on their behalf, or by a correction 
 `POST /orders/{id}/delivery-failures/{caseId}/decisions` (`DeliveryFailureService.decide`): `faultGroup` CUSTOMER /
 SELLER, a basis note and one of REDELIVER_SEPARATE / REDELIVER_WITH_NEXT_BATCH / REDELIVER_NEW_ADDRESS (goods back
 first), HOLD_FOR_CUSTOMER (→ AWAITING_CUSTOMER, no deadline) or TERMINATE (customer's fault; NOTICE after
-`reply_due_on`; the D58 termination closes the rest). Each decision is a row of `delivery_failure_decision`; a
-redelivery's fee is due at the decision (its FAILED_TRIP_FEE item named by the decision, 15 BR-35), never by
-`TripFee`. A redelivery is carried out by the D58 machinery below (release alone or with the batch, pick, check,
+`reply_due_on`; the D58 termination closes the rest). Each decision is a row of `delivery_failure_decision`. **The
+redelivery fee is the Accountant's to enter** (owner 18/12/2026, V20270421006100): Sales decide with no amount; a
+redelivery of the customer's fault under a contract printing the clause expects one (`fee_expected`, fixed at the
+decision; the Accountant is told, `CustomerFaultFeeAwaited`), and the Accountant enters it once, 0 allowed
+(`POST .../decisions/{decisionId}/fee`, `sales-redelivery-fees:CREATE`; worklist `GET /orders/delivery-failures/fees-pending`;
+`fee_entered_by/at`, moved once, `check_delivery_failure_decision`). The FAILED_TRIP_FEE item (named by the decision, 15
+BR-35) opens at that entry, never by `TripFee`; nothing in the redelivery waits for it, and a fee entered after its trip
+delivered goes on the next goods invoice. A decision withdrawn before its fee was entered charges nothing. A redelivery is carried out by the D58 machinery below (release alone or with the batch, pick, check,
 handover) but the case stays REDELIVERY until the new shipment's result: delivered (with or without exceptions) →
 REDELIVERED; failed → the same case OPEN again about that shipment (`failed_shipment_id`, GT-30). A decision is
 withdrawn only before its release (`.../decisions/{id}/withdrawal`); since GT-44 (owner 14/12/2026) that cancels the fee
@@ -537,6 +558,17 @@ back (`OrderReleaseService.caseAwaitsSales`) and the ordinary closure of the res
 `DeliveryFailureDecided`, `HoldForCustomerDecided`, `FailedDeliveryTerminated`. The rows written before are `legacy`:
 read only, their fee refunds still work; the D58 `/redelivery`, `/redelivery-withdrawal` and `/cancellation`
 endpoints are gone. What follows describes the D58 path those rows took.
+
+**An address change after signing takes effect at once; its surcharge is the Accountant's** (owner 18/12/2026,
+V20270421006200). `PUT /orders/{id}/shipping-address` carries no amount (the consent message or appendix evidence stays
+as it was); the `order_address_change` row of a signed order is written with its surcharge pending and the Accountant is
+told (`CustomerFaultFeeAwaited`). The Accountant enters it once, 0 allowed
+(`POST /orders/{id}/address-changes/{changeId}/surcharge`, `sales-address-change-fees:CREATE`; worklist
+`GET /orders/address-changes/surcharges-pending`); the ADDRESS_CHANGE_FEE item opens at the entry. The row stays
+append-only but for that one update, pending to entered with who and when, every other column as it was
+(`tg_order_address_change_surcharge_entry`). The surcharge is invoiced on the next goods invoice drawn after its entry.
+Neither fee is entered on a CANCELLED order (decision of 19/12/2026, V20270421009200): 409
+`ORDER_FEE_ENTRY_ORDER_CANCELLED`, stated again in both entry triggers, and such rows leave both worklists.
 
 **A delivery with exceptions gets a "Giao thiếu N thùng" card (P7b, V20270401000300-700; 17 §4.16, §5.8).**
 `ShortfallCardListener` (after commit, on `ShipmentDeliveredWithExceptions` and `DeliveryOutcomeCorrected`) calls
@@ -735,29 +767,21 @@ refunds recorded → REFUNDED / PARTIALLY_REFUNDED (DeliveryFailureService.follo
   `resumeAfterDeliveryFailure`) holds the order again for the newest of them, and resolving that one restores the next
   (`restoreSuspended`); a termination resolves them all with it, by the Sales user who decided (`resolveHoldRow`). The warehouse receiver never resolves a hold.
 - The cause Sales found (`delivery_failure_case.decided_cause`, written once, never on an OPEN case) is not the
-  shipment's `failure_reason`, which only chose the path. Open decision A1 lives in one method,
-  `DeliveryFailureService.waivesShippingFeeOnTermination`, per case: a customer's cause keeps the shipping fee owed on
-  a termination - also through the Q-19 "whole return" edge, which `OrderServiceImpl.ReturnsClosed` turns off when a
-  return's share is kept; any other cause waives the Q-19 share of the returned shipment
-  (`SettleRemainderClosureCommand.broughtBackGoods`, kept on `order_settlement.returned_goods_amount` for later
-  shares). A contract without the clause follows the same switch. The liquidation paper reads what was waived
-  (`ShippingFeeWaivers`), never "nothing delivered".
+  shipment's `failure_reason`, which only chose the path. It no longer decides any shipping fee: open decision A1
+  (`waivesShippingFeeOnTermination`) went with the Q-19 waiver (below).
 - Goods held for an OPEN case are only what came back into stock (`DeliveryFailureCase.unitsWanted`: restocked
   cartons, nothing on its way, nothing NOT_STOCKED), in whole cartons rounded down (`wholeCartonsToHold` never throws:
   one bad case must not stop every top-up).
 
-- Shipping fee (Q-19, owner 23/11): each closure waives the share of the order's shipping fee (with VAT) that the
-  shipment's goods are of the order's goods as signed - every shipment brought back waives the whole fee; the plate
-  fee is never waived. Payment works the share out (`OrderSettlement.shippingFeeShare`, a running total checked by
-  `tg_order_settlement_shipping_waiver`) from the fee and goods the order hands it
-  (`SettleShipmentReturnCommand.ShippingFee`, `OrderServiceImpl.shippingFeeOf`), takes it off the installments and
-  refunds it with the goods. Q-19 edge (owner 23/11): an order that ends a carrier return with nothing delivered is a
-  whole return and waives the whole fee, whichever came last - the return, or the rest closed before it shipped
-  (`ShippingFee.endsWithNothingDelivered` = `!Order.deliveredSomething() && Order.deliveriesOver()`, read after the
-  closure, on both `settleShipmentReturn` and `settleRemainderClosure`; the order is written before payment is asked,
-  whose trigger reads the shipments). `Order.deliveredSomething` is the one "nothing delivered": Q-6 liquidation,
-  PARTIALLY_RETURNED and Q-19 read it. The order keeps payment's answers (`order_shipment.shipping_fee_waived`,
-  `order_remainder_closure.shipping_fee_waived`); invoicing reads the total through `ShippingFeeWaivers.waivedOf`.
+- Shipping fee (owner decision 18/12/2026, "bỏ hẳn phí vận chuyển"; V20270421006000): **no shipping fee is ever
+  waived** - the WF-05 Q-19 waiver, its "whole return" edge and A1 are gone for every order. There is no shipping fee
+  line on a new order (the unit cost carries freight; a line has no per-carton surcharge, `SupplementRules` no longer
+  asks for one); an order signed before keeps its SHIPPING_FEE line as history, invoiced whole, shared by goods value
+  over its deliveries (`FeeAllocation.shippingShareByValue`) and its rest by the fee-rest invoice
+  (`drawUpShippingFeeRest`, `FeeAllocation.shippingRest`). A closure settles goods only (`order_shipment.closed_goods_value`,
+  `order_settlement` without `shipping_fee_waived_amount` / `returned_goods_amount`); a rest invoice takes no portal
+  reduction. `Order.deliveredSomething` is the one "nothing delivered": Q-6 liquidation and PARTIALLY_RETURNED read it.
+  The quote's shipping estimate went too (`ordering.quote_shipping_estimate` dropped, V20270421006010).
 - After delivery money: an order counts as delivered in full from its facts (`Order.deliveredInFullAt`, X-3): nothing
   still coming and something delivered; the date is the latest of the last delivery and the closures (Q-3). Never
   the date of whichever delivery happened to be recorded last (BE-04).

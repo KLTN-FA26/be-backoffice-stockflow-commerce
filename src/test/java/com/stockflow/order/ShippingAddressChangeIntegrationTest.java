@@ -40,6 +40,7 @@ import java.util.UUID;
 import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
@@ -94,31 +95,52 @@ class ShippingAddressChangeIntegrationTest {
                 .doesNotContain(agents);
 
         assertThat(refused(sales, orderId, new ShippingAddressChanges.AddressChange(moved)))
-                .as("signed: no consent, no surcharge").isEqualTo(ErrorCode.ORDER_ADDRESS_CHANGE_EVIDENCE_REQUIRED);
-        assertThat(refused(sales, orderId, new ShippingAddressChanges.AddressChange(moved, "ok", null, consent, null)))
-                .isEqualTo(ErrorCode.ORDER_ADDRESS_CHANGE_SURCHARGE_REQUIRED);
-        assertThat(refused(sales, orderId, new ShippingAddressChanges.AddressChange(moved, "ok", null, agents,
-                BigDecimal.ZERO))).as("an agent's message is no consent").isEqualTo(ErrorCode.VALIDATION_FAILED);
+                .as("signed: no consent").isEqualTo(ErrorCode.ORDER_ADDRESS_CHANGE_EVIDENCE_REQUIRED);
+        assertThat(refused(sales, orderId, new ShippingAddressChanges.AddressChange(moved, "ok", null, agents)))
+                .as("an agent's message is no consent").isEqualTo(ErrorCode.VALIDATION_FAILED);
         assertThat(count(orderId)).as("nothing recorded by a refusal").isZero();
 
         as(sales, () -> operations.changeShippingAddress(sales, orderId, new ShippingAddressChanges.AddressChange(moved,
-                "Khach xin doi kho nhan", null, consent, BigDecimal.ZERO)));
+                "Khach xin doi kho nhan", null, consent)));
 
         Map<String, Object> row = jdbc.queryForMap("SELECT * FROM ordering.order_address_change WHERE order_id = ?",
                 orderId);
         assertThat(row.get("contract_signed")).isEqualTo(true);
         assertThat(row.get("note")).isEqualTo("Khach xin doi kho nhan");
         assertThat(row.get("evidence_message_id")).isEqualTo(consent);
-        assertThat((BigDecimal) row.get("surcharge")).isEqualByComparingTo("0");
+        assertThat(row.get("surcharge")).as("owner decision 18/12/2026: pending, for the Accountant").isNull();
+        assertThat(row.get("surcharge_entered_at")).isNull();
         assertThat(row.get("surcharge_tax_rate")).isNull();
         assertThat(row.get("fee_installment_id")).isNull();
+        UUID changeId = (UUID) row.get("id");
+        assertThat(changes.surchargesPending(200)).extracting(ShippingAddressChanges.SurchargeView::changeId)
+                .as("on Accounting's worklist").contains(changeId);
         assertThat(jdbc.queryForObject("SELECT shipping_line1 FROM ordering.customer_order WHERE id = ?", String.class,
                 orderId)).as("at once, no pending state").isEqualTo("9 Hai Ba Trung");
 
         // The same address again: nothing more recorded.
         as(sales, () -> operations.changeShippingAddress(sales, orderId, new ShippingAddressChanges.AddressChange(moved,
-                "Khach xin doi kho nhan", null, consent, BigDecimal.ZERO)));
+                "Khach xin doi kho nhan", null, consent)));
         assertThat(count(orderId)).isEqualTo(1L);
+
+        // The Accountant enters 0, once; the table takes that one update and no other.
+        UUID accountant = sales.userId();
+        ShippingAddressChanges.SurchargeView entered = as(() -> changes.enterSurcharge(orderId, changeId,
+                BigDecimal.ZERO, accountant));
+        assertThat(entered.pending()).isFalse();
+        assertThat(entered.surcharge()).isEqualByComparingTo("0");
+        assertThat(entered.feeInstallmentId()).isNull();
+        assertThat(jdbc.queryForObject("SELECT surcharge_entered_by FROM ordering.order_address_change WHERE id = ?",
+                UUID.class, changeId)).isEqualTo(accountant);
+        Throwable twice = catchThrowable(() -> as(() -> changes.enterSurcharge(orderId, changeId, BigDecimal.ONE,
+                accountant)));
+        assertThat(((BusinessException) twice).errorCode())
+                .isEqualTo(ErrorCode.ORDER_ADDRESS_CHANGE_SURCHARGE_ALREADY_ENTERED);
+        assertThat(changes.surchargesPending(200)).extracting(ShippingAddressChanges.SurchargeView::changeId)
+                .doesNotContain(changeId);
+        assertThatThrownBy(() -> tx.executeWithoutResult(st -> jdbc.update(
+                "UPDATE ordering.order_address_change SET note = 'rewritten' WHERE id = ?", changeId)))
+                .as("still append-only otherwise").isInstanceOf(org.springframework.dao.DataAccessException.class);
 
         assertThat(as(() -> contracts.get(orderId)).appendixAvailable()).isTrue();
         String appendix = text(as(() -> papers.appendix(orderId)).content());
@@ -169,7 +191,7 @@ class ShippingAddressChangeIntegrationTest {
     }
 
     @Test
-    @DisplayName("DRAFT: as before - no evidence, no surcharge; the change is not one after signing")
+    @DisplayName("DRAFT: as before - no evidence; the change is not one after signing")
     void aDraftOrdersAddressChangesAsBefore() {
         ConfirmedOrders orders = new ConfirmedOrders(context);
         UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
@@ -181,8 +203,8 @@ class ShippingAddressChangeIntegrationTest {
                 null)).addressId();
         UUID consent = ChatRows.message(jdbc, tx, customer, orderId, "CUSTOMER");
 
-        assertThat(refused(sales, orderId, new ShippingAddressChanges.AddressChange(moved, "ok", null, consent,
-                BigDecimal.ZERO))).isEqualTo(ErrorCode.VALIDATION_FAILED);
+        assertThat(refused(sales, orderId, new ShippingAddressChanges.AddressChange(moved, "ok", null, consent)))
+                .isEqualTo(ErrorCode.VALIDATION_FAILED);
 
         as(sales, () -> operations.changeShippingAddress(sales, orderId,
                 new ShippingAddressChanges.AddressChange(moved)));

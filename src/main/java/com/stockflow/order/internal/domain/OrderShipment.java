@@ -61,12 +61,6 @@ public final class OrderShipment {
      */
     private BigDecimal closedGoodsValue;
     /**
-     * WF-05 Q-19: the part of the order's shipping fee, with its VAT, payment waived when the units were closed - the
-     * shipment's share of the order's goods (payment works it out; the order keeps its answer, for invoicing to
-     * invoice the fee less it). Zero otherwise.
-     */
-    private BigDecimal shippingFeeWaived = BigDecimal.ZERO;
-    /**
      * Redelivery spec G2 and D58 (9): when the shipment's path was fixed - its units left it at a return receipt
      * (either path), a lost closure, or a termination that closed goods on their way back. Set with
      * {@link #unitsClosedAt} by everything since the change; null on rows written before it, which keep the rules they
@@ -154,10 +148,9 @@ public final class OrderShipment {
         return this;
     }
 
-    /** Rehydration of what its closed units were worth and the shipping fee waived with them (WF-05 Q-2, Q-19). */
-    public OrderShipment restoreClosedMoney(BigDecimal goodsValue, BigDecimal feeWaived) {
+    /** Rehydration of what its closed units were worth (WF-05 Q-2). */
+    public OrderShipment restoreClosedMoney(BigDecimal goodsValue) {
         this.closedGoodsValue = goodsValue;
-        this.shippingFeeWaived = feeWaived == null ? BigDecimal.ZERO : feeWaived;
         return this;
     }
 
@@ -707,15 +700,6 @@ public final class OrderShipment {
         this.closedGoodsValue = goodsValue;
     }
 
-    /** The share of the shipping fee payment waived with its closed units (WF-05 Q-19); once, in the closure's unit. */
-    void recordShippingFeeWaived(BigDecimal waived) {
-        if (unitsClosedAt == null || waived.signum() < 0 || shippingFeeWaived.signum() != 0) {
-            throw new IllegalStateException("Shipment " + id + ": a waiver is recorded once, on closed units, zero or "
-                    + "more");
-        }
-        this.shippingFeeWaived = waived;
-    }
-
     /**
      * Whether the shipment still holds its units - with the carrier, with the customer, or on their way back after
      * the carrier reported it returned and before its receipt is confirmed. What the order counts as shipped.
@@ -781,6 +765,4 @@ public final class OrderShipment {
     public Instant unitsClosedAt() { return unitsClosedAt; }
     /** What its closed units were worth with VAT; null while they are not closed, or on a row closed before WF-05. */
     public BigDecimal closedGoodsValue() { return closedGoodsValue; }
-    /** The part of the order's shipping fee waived when its units were closed (Q-19); zero otherwise. */
-    public BigDecimal shippingFeeWaived() { return shippingFeeWaived; }
 }

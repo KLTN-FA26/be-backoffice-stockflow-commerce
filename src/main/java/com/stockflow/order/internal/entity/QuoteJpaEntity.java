@@ -155,6 +155,13 @@ public class QuoteJpaEntity extends BaseEntity {
     @Column(name = "base_quote_id", updatable = false)
     private UUID baseQuoteId;
 
+    /**
+     * Quote rework 18/12: the costed pricing request the quote was drawn from; moves only while a DRAFT, to a newer
+     * revision of the same root (tg_quote_pricing_request_customer).
+     */
+    @Column(name = "pricing_request_id")
+    private UUID pricingRequestId;
+
     @Column(name = "amends_order_id", updatable = false)
     private UUID amendsOrderId;
 
@@ -305,6 +312,8 @@ public class QuoteJpaEntity extends BaseEntity {
     }
 
     public UUID getRequotedFromQuoteId() { return requotedFromQuoteId; }
+    public UUID getPricingRequestId() { return pricingRequestId; }
+    public void pricingRequest(UUID pricingRequestId) { this.pricingRequestId = pricingRequestId; }
     public UUID getRequotedFromOrderId() { return requotedFromOrderId; }
 
     public String getKind() { return kind; }

@@ -213,14 +213,8 @@ class ShipmentReturnSettlementIntegrationTest {
 
     private SettleShipmentReturnCommand returned(UUID orderId, UUID shipmentId, UUID closureId, long goods,
                                                  SettleShipmentReturnCommand.Cause cause) {
-        return returned(orderId, shipmentId, closureId, goods, SettleShipmentReturnCommand.ShippingFee.NONE, cause);
-    }
-
-    private SettleShipmentReturnCommand returned(UUID orderId, UUID shipmentId, UUID closureId, long goods,
-                                                 SettleShipmentReturnCommand.ShippingFee fee,
-                                                 SettleShipmentReturnCommand.Cause cause) {
         return new SettleShipmentReturnCommand(orderId, shipmentId, null, closureId, dong(goods), cause,
-                Instant.now(), accountant, Set.of(), fee);
+                Instant.now(), accountant, Set.of());
     }
 
     private OrderSettlementResult settle(SettleShipmentReturnCommand command) {
@@ -269,7 +263,7 @@ class ShipmentReturnSettlementIntegrationTest {
                 dong(1_540_000));
         assertThat(result.fee()).isZero();
         assertThat(status(signed.seq(3))).isEqualTo(InstallmentStatus.CANCELLED);
-        assertThat(jdbc.queryForMap("SELECT kind, shipment_id, source_id, shipping_fee_waived_amount FROM "
+        assertThat(jdbc.queryForMap("SELECT kind, shipment_id, source_id FROM "
                 + "payment.order_settlement WHERE id = ?", result.settlementId()))
                 .containsEntry("kind", "SHIPMENT_RETURNED").containsEntry("shipment_id", shipment)
                 .containsEntry("source_id", closure);
@@ -289,11 +283,11 @@ class ShipmentReturnSettlementIntegrationTest {
                     INSERT INTO payment.order_settlement (id, order_id, contract_id, customer_id, order_number,
                         contract_number, kind, source_id, currency, collected_amount, closed_amount, reduced_amount,
                         surplus_amount, fee_amount, fee_covered_amount, refundable_amount, fee_owed_amount,
-                        settled_by, settled_at, shipment_id, shipping_fee_waived_amount, version, created_at)
+                        settled_by, settled_at, shipment_id, version, created_at)
                     SELECT ?, order_id, contract_id, customer_id, order_number, contract_number, kind, ?, currency,
                            collected_amount, closed_amount, reduced_amount, surplus_amount, fee_amount,
                            fee_covered_amount, refundable_amount, fee_owed_amount, settled_by, settled_at,
-                           shipment_id, shipping_fee_waived_amount, 0, NOW()
+                           shipment_id, 0, NOW()
                       FROM payment.order_settlement WHERE id = ?""", Identifiers.newId(), Identifiers.newId(),
                     result.settlementId());
         })).as("uk_order_settlement_shipment: one settlement per shipment")
@@ -339,168 +333,32 @@ class ShipmentReturnSettlementIntegrationTest {
                 SettleShipmentReturnCommand.Cause.LOST));
         assertThat(result.kind()).isEqualTo("SHIPMENT_RETURNED");
         assertThat(result.refundable()).isEqualByComparingTo(dong(660_000));
-        assertThat(jdbc.queryForObject("SELECT shipping_fee_waived_amount FROM payment.order_settlement WHERE id = ?",
-                BigDecimal.class, result.settlementId())).isZero();
     }
 
-    // ---- Q-19: the shipping fee, waived by share -------------------------------------------------------------------
+    // ---- the shipping fee is never waived (owner 18/12/2026) ----------------------------------------------------
 
     @Test
-    @DisplayName("Q-19 (owner 2026-11-23): each shipment brought back waives its goods' share of the shipping fee - "
-            + "1 of 3 a third, rounded half up; all 3 the whole fee, to the dong; the database holds the waivers within "
-            + "the fee line")
-    void shippingFeeWaivedByShare() {
-        // Goods 2,200,000 with VAT in three shipments of 733,333 / 733,333 / 733,334; the fee 300,000 + 30,000 VAT.
-        Signed signed = signed(300_000);
-        pay(signed.seq(1), 759_000);
-        awaitConfirmed(signed.orderId());
-        // Two of them, and the third while it is not known yet whether anything is delivered: the share. The third is
-        // the last of the goods, so it waives what is left either way.
-        SettleShipmentReturnCommand.ShippingFee fee = new SettleShipmentReturnCommand.ShippingFee(dong(330_000),
-                dong(2_200_000), false);
-        UUID first = shipment(signed.orderId(), "RETURNED", "REFUSED");
-        UUID second = shipment(signed.orderId(), "RETURNED", "REFUSED");
-        UUID third = shipment(signed.orderId(), "DELIVERY_FAILED", "LOST");
-
-        UUID firstClosure = Identifiers.newId();
-        OrderSettlementResult one = settle(returned(signed.orderId(), first, firstClosure, 733_333, fee,
-                SettleShipmentReturnCommand.Cause.CARRIER_RETURN));
-        assertThat(waived(one)).as("330,000 x 733,333 / 2,200,000 = 109,999.95").isEqualByComparingTo(
-                dong(110_000));
-        assertThat(one.shippingFeeWaived()).as("returned for the order to keep").isEqualByComparingTo(dong(110_000));
-        assertThat(settle(returned(signed.orderId(), first, firstClosure, 733_333, fee,
-                SettleShipmentReturnCommand.Cause.CARRIER_RETURN)).shippingFeeWaived())
-                .as("a replay returns the first waiver, and waives nothing more").isEqualByComparingTo(dong(110_000));
-        assertThat(one.reduced().add(one.surplus())).as("closed: the goods and their share of the fee")
-                .isEqualByComparingTo(dong(843_333));
-
-        // Only that one came back: the fee of the two others stands - and the database will not let more be waived than
-        // the fee line holds, whatever a caller claims the fee is.
-        UUID inflated = shipment(signed.orderId(), "RETURNED", "REFUSED");
-        assertThatThrownBy(() -> settle(returned(signed.orderId(), inflated, Identifiers.newId(), 100_000,
-                new SettleShipmentReturnCommand.ShippingFee(dong(990_000), dong(2_200_000), false),
-                SettleShipmentReturnCommand.Cause.CARRIER_RETURN))).as("tg_order_settlement_shipping_waiver")
-                .isInstanceOf(DataAccessException.class);
-
-        OrderSettlementResult two = settle(returned(signed.orderId(), second, Identifiers.newId(), 733_333, fee,
-                SettleShipmentReturnCommand.Cause.CARRIER_RETURN));
-        OrderSettlementResult three = settle(returned(signed.orderId(), third, Identifiers.newId(), 733_334, fee,
-                SettleShipmentReturnCommand.Cause.LOST));
-        assertThat(waived(two)).as("219,999.9 through two, less 110,000").isEqualByComparingTo(dong(110_000));
-        assertThat(waived(three)).as("the last takes what is left").isEqualByComparingTo(dong(110_000));
-        assertThat(three.shippingFeeWaived()).isEqualByComparingTo(dong(110_000));
-        assertThat(jdbc.queryForObject("SELECT sum(shipping_fee_waived_amount) FROM payment.order_settlement "
-                + "WHERE order_id = ?", BigDecimal.class, signed.orderId())).as("all three: the whole fee")
-                .isEqualByComparingTo(dong(330_000));
-        assertThat(refunds.detail(signed.orderId(), null).settlements())
-                .extracting(s -> s.shippingFeeWaived().longValueExact())
-                .containsExactly(110_000L, 110_000L, 110_000L);
-        assertThat(three.refundable()).as("everything collected comes back: nothing was delivered")
-                .isEqualByComparingTo(dong(759_000));
-    }
-
-    // ---- Q-19 edge (owner 2026-11-23): nothing delivered, the whole fee -------------------------------------------
-
-    @Test
-    @DisplayName("Q-19 edge (owner 2026-11-23): the rest closed before it shipped, the shipped half brought back, "
-            + "nothing delivered - the whole shipping fee is waived, not the half its goods are worth; once")
-    void nothingDeliveredRestClosedBeforeShipping() {
-        // Goods 2,200,000 with VAT, half of them on one shipment; the fee 300,000 + 30,000 VAT. The plan is of 2,530,000.
-        Signed signed = signed(300_000);
-        pay(signed.seq(1), 759_000);
-        awaitConfirmed(signed.orderId());
-        UUID shipped = shipment(signed.orderId(), "HANDED_OVER", null);
-
-        // The half never shipped is closed while the other is on its way: something may still be delivered.
-        OrderSettlementResult rest = closeRest(signed.orderId(), 1_100_000, shippingFee(false));
-        assertThat(rest.shippingFeeWaived()).as("the closing rule: the fee lines stay owed").isZero();
-
-        cameBack(shipped);
-        UUID closure = Identifiers.newId();
-        OrderSettlementResult back = settle(returned(signed.orderId(), shipped, closure, 1_100_000, shippingFee(true),
-                SettleShipmentReturnCommand.Cause.CARRIER_RETURN));
-
-        assertThat(waived(back)).as("the whole fee, not 165,000").isEqualByComparingTo(dong(330_000));
-        assertThat(back.shippingFeeWaived()).as("W for the order to keep, and for G3's fee invoice")
-                .isEqualByComparingTo(dong(330_000));
-        assertThat(back.refundable()).as("everything collected comes back: nothing was delivered")
-                .isEqualByComparingTo(dong(759_000));
-        assertThat(settle(returned(signed.orderId(), shipped, closure, 1_100_000, shippingFee(true),
-                SettleShipmentReturnCommand.Cause.CARRIER_RETURN)).shippingFeeWaived())
-                .as("a replay waives nothing more").isEqualByComparingTo(dong(330_000));
-        assertThat(jdbc.queryForObject("SELECT sum(shipping_fee_waived_amount) FROM payment.order_settlement "
-                + "WHERE order_id = ?", BigDecimal.class, signed.orderId())).isEqualByComparingTo(dong(330_000));
-        assertThat(jdbc.queryForObject("SELECT sum(closed_amount) FROM payment.order_settlement WHERE order_id = ?",
-                BigDecimal.class, signed.orderId())).as("the whole order closed, the fee with it")
-                .isEqualByComparingTo(dong(2_530_000));
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM payment.order_settlement WHERE order_id = ?", Long.class,
-                signed.orderId())).isEqualTo(2);
-    }
-
-    @Test
-    @DisplayName("Q-19 edge, the other way round: the shipped half brought back first waives its share, the closure "
-            + "of the rest that ends the order with nothing delivered waives the remainder - the database takes the "
-            + "closure's waiver, and refuses one while a shipment of the order is delivered")
-    void nothingDeliveredEndedByTheClosure() {
+    @DisplayName("owner 18/12/2026: a shipment brought back closes its goods and nothing more - an old order's shipping "
+            + "fee line stays owed whole, even when every shipment came back")
+    void shippingFeeNeverWaived() {
+        // Goods 2,200,000 with VAT; the fee 300,000 + 30,000 VAT. Everything comes back on one shipment.
         Signed signed = signed(300_000);
         pay(signed.seq(1), 759_000);
         awaitConfirmed(signed.orderId());
         UUID shipped = shipment(signed.orderId(), "RETURNED", "REFUSED");
 
-        OrderSettlementResult back = settle(returned(signed.orderId(), shipped, Identifiers.newId(), 1_100_000,
-                shippingFee(false), SettleShipmentReturnCommand.Cause.CARRIER_RETURN));
-        assertThat(back.shippingFeeWaived()).as("the rest still to ship: its share").isEqualByComparingTo(
-                dong(165_000));
-        OrderSettlementResult rest = closeRest(signed.orderId(), 1_100_000, shippingFee(true));
-
-        assertThat(waived(rest)).as("what the shipment left of the fee").isEqualByComparingTo(dong(165_000));
-        assertThat(rest.shippingFeeWaived()).isEqualByComparingTo(dong(165_000));
-        assertThat(jdbc.queryForMap("SELECT kind, closed_amount FROM payment.order_settlement WHERE id = ?",
-                rest.settlementId())).containsEntry("kind", "REMAINDER_CLOSED")
-                .satisfies(row -> assertThat((BigDecimal) row.get("closed_amount"))
-                        .isEqualByComparingTo(dong(1_265_000)));
-        assertThat(jdbc.queryForObject("SELECT sum(shipping_fee_waived_amount) FROM payment.order_settlement "
-                + "WHERE order_id = ?", BigDecimal.class, signed.orderId())).as("the whole fee, exactly")
-                .isEqualByComparingTo(dong(330_000));
-        assertThat(refunds.detail(signed.orderId(), null).standing().refundable()).as("all that was collected")
-                .isEqualByComparingTo(dong(759_000));
-
-        // A closure that claims nothing was delivered while a shipment of the order is: the database says no.
-        Signed other = signed(300_000);
-        pay(other.seq(1), 759_000);
-        awaitConfirmed(other.orderId());
-        UUID otherBack = shipment(other.orderId(), "RETURNED", "REFUSED");
-        settle(returned(other.orderId(), otherBack, Identifiers.newId(), 1_100_000, shippingFee(false),
+        OrderSettlementResult back = settle(returned(signed.orderId(), shipped, Identifiers.newId(), 2_200_000,
                 SettleShipmentReturnCommand.Cause.CARRIER_RETURN));
-        shipment(other.orderId(), "DELIVERED", null);
-        assertThatThrownBy(() -> closeRest(other.orderId(), 1_100_000, shippingFee(true)))
-                .as("tg_order_settlement_shipping_waiver").isInstanceOf(DataAccessException.class);
-        assertThat(closeRest(other.orderId(), 1_100_000, shippingFee(false)).shippingFeeWaived())
-                .as("told the truth, the closure waives nothing").isZero();
-    }
 
-    /** The order of {@link #signed(long) signed(300_000)}: its fee with VAT, its goods with VAT. */
-    private static SettleShipmentReturnCommand.ShippingFee shippingFee(boolean endsWithNothingDelivered) {
-        return new SettleShipmentReturnCommand.ShippingFee(dong(330_000), dong(2_200_000), endsWithNothingDelivered);
-    }
-
-    /** The rest of the order closed, as the order would in its transaction: goods never shipped, no agreed fee. */
-    private OrderSettlementResult closeRest(UUID orderId, long goods, SettleShipmentReturnCommand.ShippingFee fee) {
-        return tx.execute(s -> payments.settleRemainderClosure(new SettleRemainderClosureCommand(orderId,
-                Identifiers.newId(), dong(goods), null, null, null, sales.userId(), Instant.now(), Set.of(), fee)))
-                .orElseThrow();
-    }
-
-    /** The carrier brought the shipment back: RETURNED, as the order records it once the receipt is confirmed. */
-    private void cameBack(UUID shipmentId) {
-        tx.executeWithoutResult(s -> jdbc.update("""
-                UPDATE ordering.order_shipment SET status = 'RETURNED', failure_reason = 'REFUSED', outcome_at = NOW()
-                 WHERE id = ?""", shipmentId));
-    }
-
-    private BigDecimal waived(OrderSettlementResult result) {
-        return jdbc.queryForObject("SELECT shipping_fee_waived_amount FROM payment.order_settlement WHERE id = ?",
-                BigDecimal.class, result.settlementId());
+        assertThat(back.reduced().add(back.surplus())).as("the goods only, no share of the fee")
+                .isEqualByComparingTo(dong(2_200_000));
+        assertThat(jdbc.queryForObject("SELECT closed_amount FROM payment.order_settlement WHERE id = ?",
+                BigDecimal.class, back.settlementId())).isEqualByComparingTo(dong(2_200_000));
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM information_schema.columns
+                 WHERE table_schema = 'payment' AND table_name = 'order_settlement'
+                   AND column_name IN ('shipping_fee_waived_amount', 'returned_goods_amount')""", Long.class))
+                .isZero();
     }
 
     // ---- BE-51 ------------------------------------------------------------------------------------------------------
@@ -518,8 +376,7 @@ class ShipmentReturnSettlementIntegrationTest {
         OrderSettlementResult closure = tx.execute(s -> payments.settleRemainderClosure(
                 new SettleRemainderClosureCommand(signed.orderId(), Identifiers.newId(), dong(1_100_000),
                         dong(800_000), "Printed cups never shipped", "500 cups printed to the customer's design",
-                        sales.userId(), Instant.now(), null,
-                com.stockflow.payment.api.SettleShipmentReturnCommand.ShippingFee.NONE, null,
+                        sales.userId(), Instant.now(), null, null,
                 com.stockflow.payment.api.FeeBearer.CUSTOMER))).orElseThrow();
         assertThat(closure.feeOwed()).isEqualByComparingTo(dong(800_000));
         // The other half came back with the carrier: the deposit is refundable.

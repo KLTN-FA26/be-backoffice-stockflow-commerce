@@ -16,7 +16,6 @@ import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.order.api.QuoteCards;
-import com.stockflow.order.api.QuotesFromRequests;
 import com.stockflow.order.api.SampleRoundCards;
 import com.stockflow.payment.api.CustomerInstallments;
 import org.springframework.stereotype.Service;
@@ -34,8 +33,11 @@ import java.util.UUID;
  * then shows the result, and the action is logged on the conversation with who took it (BR-01).
  *
  * <p><b>Who acts.</b> The customer accepts or sends back a quote and answers a print sample (BR-10: "agent không duyệt
- * thay khách") - Sales are refused those, whatever the customer wrote. Sales draw up a quote from a project's quote request,
- * only once every design on it is approved (BR-11), and send transfer details, only as the system's card (BR-06). Each action is
+ * thay khách") - Sales are refused those, whatever the customer wrote. Sales send transfer details, only as the system's
+ * card (BR-06). A quote request's card offers Sales {@code CONFIRM_REQUEST}, which the back office turns into its
+ * confirm screen - no act of the server: the quote is drawn from the costed pricing request (quote rework 18/12,
+ * HOP-DONG-API §6.9), and the card follows by events ({@link PricingRequestCardAnswers},
+ * {@link QuoteRequestAnswers}). Each action is
  * offered only while the card is OPEN ({@link CardActions}); a document that moved meanwhile refuses it in its module,
  * which rolls the whole action back.</p>
  *
@@ -74,8 +76,6 @@ public class ChatCardActions {
     private final DocumentCards documents;
     private final ChatViews views;
     private final QuoteCards quotes;
-    private final QuotesFromRequests fromRequests;
-    private final QuoteRequestAnswers answers;
     private final SampleRoundCards samples;
     private final CustomerInstallments installments;
     private final ChatAccess access;
@@ -83,7 +83,7 @@ public class ChatCardActions {
 
     public ChatCardActions(ChatCallers callers, ConversationWriter writer, ChatMessageRepository messages,
                            ChatCards cards, DocumentCards documents, ChatViews views, QuoteCards quotes,
-                           QuotesFromRequests fromRequests, QuoteRequestAnswers answers, SampleRoundCards samples,
+                           SampleRoundCards samples,
                            CustomerInstallments installments, ChatAccess access, Clock clock) {
         this.callers = callers;
         this.access = access;
@@ -93,8 +93,6 @@ public class ChatCardActions {
         this.documents = documents;
         this.views = views;
         this.quotes = quotes;
-        this.fromRequests = fromRequests;
-        this.answers = answers;
         this.samples = samples;
         this.installments = installments;
         this.clock = clock;
@@ -151,72 +149,6 @@ public class ChatCardActions {
             default -> throw new BusinessException(ErrorCode.CHAT_CARD_ACTION_NOT_ALLOWED);
         }
         return views.message(messages.findById(card.id(), Audience.CUSTOMER).orElseThrow());
-    }
-
-    /**
-     * Sales act on a card of a conversation they are in charge of: draw up a DRAFT quote from a quote request (16 §4.2,
-     * BR-11; 14 BR-22) - its SKUs, the cartons asked as a suggestion, the delivery date asked - once every design on
-     * it is approved. Drawing it up and closing the request are the order module's {@link QuotesFromRequests}, the
-     * operation the back office's request inbox calls too, so the two cannot drift; this adds the chat's own checks
-     * before it (the conversation, who is in charge, the card offering the action) and its own error codes, which the
-     * chat's screen matches on, and then {@link QuoteRequestAnswers} shows the quote on the card and attaches it to
-     * the conversation, so the quote's card lands here when Sales send it. A request answered already from the inbox
-     * answers that quote here too.
-     *
-     * <p>Only a project's request is quoted. A card of a request asked on a single design - before quotes were asked
-     * per project only - names a request that no longer exists; the migration closed those cards, and this refuses
-     * one still reached (a stale screen, a card the migration missed) as a closed request, before any other check,
-     * so it reads the same whether the card is open or closed.</p>
-     *
-     * @throws BusinessException {@code DESIGN_QUOTE_REQUEST_CLOSED} for a single design's request card;
-     *         {@code CHAT_CARD_ACTION_NOT_ALLOWED} for the customer's actions (BR-10, BR-11), a card no longer open or
-     *         a request closed without a quote; {@code CHAT_DESIGN_NOT_APPROVED} while a design waits for review;
-     *         {@code CHAT_NOT_ASSIGNEE}
-     */
-    public ChatMessageView staffAct(CurrentUser user, UUID conversationId, UUID messageId, Action request) {
-        Actor staff = callers.staff(user);
-        Conversation c = writer.lock(conversationId);
-        access.requireReadable(user, c);
-        ChatMessage card = cardOf(c, messageId, Audience.STAFF);
-        JsonNode payload = cards.readPayload(card.card().payloadJson());
-        if (card.card().kind() == CardKind.QUOTE_REQUEST && !"PROJECT".equals(payload.path("scope").asText())) {
-            // Checked first: requireOffered would refuse such a card too (it offers nothing), but as "not available"
-            // when closed and "design not approved" when open - neither says why.
-            throw new BusinessException(ErrorCode.DESIGN_QUOTE_REQUEST_CLOSED,
-                    "A quote is asked per project only: this design's request is closed")
-                    .localized("refusal.design.requestNotOpen");
-        }
-        String action = requireOffered(card, request, false);
-        c.requireInCharge(staff, false);
-        if (!CardActions.CREATE_QUOTE.equals(action) || card.card().kind() != CardKind.QUOTE_REQUEST) {
-            throw new BusinessException(ErrorCode.CHAT_CARD_ACTION_NOT_ALLOWED);
-        }
-        QuotesFromRequests.Drawn quote;
-        try {
-            quote = fromRequests.draw(user, QuotesFromRequests.Scope.PROJECT, uuid(payload, "requestId"));
-        } catch (BusinessException refused) {
-            throw onTheCard(refused);
-        }
-        if (!quote.customerId().equals(c.customerId())) {
-            // BR-02: the quote is the request's customer's; a card about another customer's request draws up nothing.
-            throw new BusinessException(ErrorCode.CHAT_CARD_ACTION_NOT_ALLOWED);
-        }
-        answers.answer(c, card, quote.quoteId(), quote.quoteNumber(), staff);
-        return views.message(messages.findById(card.id(), Audience.STAFF).orElseThrow());
-    }
-
-    /**
-     * The card's own words for the request's refusals: the chat's screen matches on {@code CHAT_DESIGN_NOT_APPROVED},
-     * and a request gone or closed is an action the card no longer offers. The quote's own refusals pass through.
-     */
-    private static BusinessException onTheCard(BusinessException refused) {
-        return switch (refused.errorCode()) {
-            case DESIGN_NOT_APPROVED -> new BusinessException(ErrorCode.CHAT_DESIGN_NOT_APPROVED);
-            case DESIGN_QUOTE_REQUEST_CLOSED -> new BusinessException(ErrorCode.CHAT_CARD_ACTION_NOT_ALLOWED,
-                    "The quote request is closed").localized("refusal.chat.requestClosed");
-            case NOT_FOUND -> new BusinessException(ErrorCode.CHAT_CARD_ACTION_NOT_ALLOWED);
-            default -> refused;
-        };
     }
 
     /**
@@ -282,16 +214,6 @@ public class ChatCardActions {
         com.fasterxml.jackson.databind.JsonNode payload = cards.readPayload(card.card().payloadJson());
         CardActions.Available offered = CardActions.of(card.card().kind(), card.card().state(), payload);
         if (!(customer ? offered.customer() : offered.staff()).contains(action)) {
-            if (card.card().kind() == CardKind.QUOTE_REQUEST && card.card().state() == CardState.OPEN
-                    && CardActions.CREATE_QUOTE.equals(action)) {
-                if (payload != null && "PENDING".equals(payload.path("merge").path("state").asText())) {
-                    // G7: the customer's merge ask is Sales' to answer first, not a design to approve.
-                    throw new BusinessException(ErrorCode.CHAT_CARD_ACTION_NOT_ALLOWED,
-                            "The customer asked to merge this request into a quote: answer the ask first")
-                            .localized("refusal.chat.mergeAskPending");
-                }
-                throw new BusinessException(ErrorCode.CHAT_DESIGN_NOT_APPROVED);
-            }
             throw new BusinessException(ErrorCode.CHAT_CARD_ACTION_NOT_ALLOWED);
         }
         return action;

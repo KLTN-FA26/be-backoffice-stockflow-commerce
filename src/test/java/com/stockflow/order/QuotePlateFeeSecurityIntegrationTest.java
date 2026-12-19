@@ -26,7 +26,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -59,6 +58,8 @@ class QuotePlateFeeSecurityIntegrationTest {
         return "Bearer " + value;
     }
 
+    @Autowired com.stockflow.support.DrawnQuotes drawnQuotes;
+
     @Test
     @DisplayName("Sales read the plate fee as required, with its floor and prefill, and no cost field")
     void salesNeverReadAPlateCost() throws Exception {
@@ -72,13 +73,13 @@ class QuotePlateFeeSecurityIntegrationTest {
         tx.executeWithoutResult(s -> PlateSetRows.notMade(jdbc, sku));
         String sales = token(tx.execute(s -> ReferenceRows.user(entityManager)), "SALES_STAFF");
 
-        String created = mvc.perform(post("/api/v1/quotes").header("Authorization", sales)
-                        .contentType("application/json").content(json.writeValueAsString(Map.of(
-                                "requestId", UUID.randomUUID(), "customerId", customer,
-                                "projectId", com.stockflow.support.QuoteProjects.ofSku(jdbc, customer, sku),
-                                "validUntil", Instant.now().plus(Duration.ofDays(7)).toString(),
-                                "lines", List.of(Map.of("sku", sku, "cartons", 3,
-                                        "tiers", List.of(Map.of("minQuantity", 2, "unitPrice", 3000))))))))
+        // ADR-0022: the quote is drawn from a costed pricing request of the SKU.
+        java.util.UUID request = drawnQuotes.costedRequest(customer, new com.stockflow.order.internal.service.Quotes
+                .Draft(Instant.now().plus(Duration.ofDays(7)), null, List.of(new com.stockflow.order.internal.service
+                .Quotes.Line(sku, 3, List.of(new com.stockflow.order.internal.service.Quotes.Tier(3,
+                java.math.BigDecimal.valueOf(3000))))))).id();
+        String created = mvc.perform(post("/api/v1/pricing-requests/" + request + "/quote")
+                        .header("Authorization", sales).contentType("application/json").content("{}"))
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
         String id = json.readTree(created).path("data").path("id").asText();
         String body = mvc.perform(get("/api/v1/quotes/" + id).header("Authorization", sales))

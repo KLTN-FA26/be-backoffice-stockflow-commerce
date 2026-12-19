@@ -36,8 +36,7 @@ class SettlementBookAdapter implements SettlementBook, RefundSearch {
             id, order_id, contract_id, customer_id, order_number, contract_number, kind, source_id, currency,
             collected_amount, closed_amount, reduced_amount, surplus_amount, fee_amount, fee_percent, fee_reason,
             fee_detail, fee_covered_amount, refundable_amount, fee_owed_amount, fee_installment_id, settled_by,
-            settled_at, shipment_id, shipping_fee_waived_amount, carried_to_fee_amount, fee_bearer,
-            company_fee_amount, returned_goods_amount""";
+            settled_at, shipment_id, carried_to_fee_amount, fee_bearer, company_fee_amount""";
 
     private static final String RECORD_COLUMNS = """
             id, order_id, customer_id, order_number, amount, currency, refunded_on, reference, note, status, recorded_by,
@@ -73,7 +72,7 @@ class SettlementBookAdapter implements SettlementBook, RefundSearch {
     private List<OrderSettlement> settlements(String where, MapSqlParameterSource params) {
         List<Object[]> rows = jdbc.query("SELECT " + SETTLEMENT_COLUMNS + " FROM payment.order_settlement WHERE "
                 + where + " ORDER BY settled_at, id", params, (rs, n) -> {
-            Object[] row = new Object[29];
+            Object[] row = new Object[27];
             for (int i = 0; i < row.length; i++) {
                 row[i] = rs.getObject(i + 1);
             }
@@ -96,11 +95,11 @@ class SettlementBookAdapter implements SettlementBook, RefundSearch {
             settlements.add(new OrderSettlement(id, (UUID) r[1], (UUID) r[2], (UUID) r[3], (String) r[4],
                     (String) r[5], OrderSettlement.Kind.valueOf((String) r[6]), (UUID) r[7], (String) r[8],
                     (BigDecimal) r[9], (BigDecimal) r[10], (BigDecimal) r[11], (BigDecimal) r[12], (BigDecimal) r[13],
-                    terms((BigDecimal) r[14], ((BigDecimal) r[13]).add((BigDecimal) r[27]), (String) r[15],
-                            (String) r[16], (String) r[26]),
+                    terms((BigDecimal) r[14], ((BigDecimal) r[13]).add((BigDecimal) r[26]), (String) r[15],
+                            (String) r[16], (String) r[25]),
                     (BigDecimal) r[17], (BigDecimal) r[18], (BigDecimal) r[19], (UUID) r[20], (UUID) r[21],
-                    instant(r[22]), reductions.getOrDefault(id, List.of()), (UUID) r[23], (BigDecimal) r[24],
-                    (BigDecimal) r[25]).withReturnedGoods((BigDecimal) r[28]));
+                    instant(r[22]), reductions.getOrDefault(id, List.of()), (UUID) r[23],
+                    (BigDecimal) r[24]));
         }
         return settlements;
     }
@@ -126,8 +125,8 @@ class SettlementBookAdapter implements SettlementBook, RefundSearch {
                         , version, created_at, created_by)
                         VALUES (:id, :order, :contract, :customer, :orderNumber, :contractNumber, :kind, :source,
                                 :currency, :collected, :closed, :reduced, :surplus, :fee, :percent, :reason, :detail,
-                                :covered, :refundable, :owed, :feeItem, :by, :at, :shipment, :waived, :carried, :bearer,
-                                :companyFee, :returnedGoods, 0, NOW(), :createdBy)""",
+                                :covered, :refundable, :owed, :feeItem, :by, :at, :shipment, :carried, :bearer,
+                                :companyFee, 0, NOW(), :createdBy)""",
                 new MapSqlParameterSource("id", s.id())
                         .addValue("order", s.orderId())
                         .addValue("contract", s.contractId())
@@ -152,12 +151,10 @@ class SettlementBookAdapter implements SettlementBook, RefundSearch {
                         .addValue("by", s.settledBy())
                         .addValue("at", utc(s.settledAt()))
                         .addValue("shipment", s.shipmentId())
-                        .addValue("waived", s.shippingFeeWaived())
                         .addValue("carried", s.carriedToFee())
                         .addValue("bearer", s.feeBearer() == null ? null : s.feeBearer().name(),
                                 java.sql.Types.VARCHAR)
                         .addValue("companyFee", s.companyFee())
-                        .addValue("returnedGoods", s.returnedGoods())
                         .addValue("createdBy", s.settledBy() == null ? "system" : s.settledBy().toString()));
         for (OrderSettlement.Reduction reduction : s.reductions()) {
             jdbc.update("""

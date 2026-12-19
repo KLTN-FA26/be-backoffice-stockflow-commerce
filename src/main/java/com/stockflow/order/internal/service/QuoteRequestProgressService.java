@@ -1,6 +1,5 @@
 package com.stockflow.order.internal.service;
 
-import com.stockflow.common.domain.BusinessCalendar;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.error.NotFoundException;
@@ -10,37 +9,29 @@ import com.stockflow.customer.api.CustomerService;
 import com.stockflow.customer.api.CustomerSummary;
 import com.stockflow.design.api.QuoteRequests;
 import com.stockflow.identity.api.IdentityService;
-import com.stockflow.order.api.QuotesFromRequests;
-import com.stockflow.order.internal.domain.CostRequest;
-import com.stockflow.order.internal.domain.CostSheet;
 import com.stockflow.order.internal.domain.QuoteRequestProgress;
 import com.stockflow.order.internal.domain.QuoteStatus;
-import com.stockflow.order.internal.repository.CostSheetPersistenceMapper;
 import com.stockflow.order.internal.repository.QuoteRequestProgressQueries;
+import com.stockflow.order.internal.repository.QuoteRequestProgressQueries.PricingHead;
 import com.stockflow.order.internal.repository.QuoteRequestProgressQueries.QuoteHead;
 import com.stockflow.order.internal.repository.QuoteRequestProgressQueries.ReviewHead;
-import com.stockflow.order.internal.repository.SkuCostSheetJpaRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.Instant;
-import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.function.Function;
-import java.util.stream.Collectors;
 
 /**
- * The progress of a customer's quote request (B4.1; KE-HOACH 8.1; THIET-KE k.6): the facts read here - the request
- * and its designs as they are now through {@code design :: api QuoteRequests}, the cost sheets in force and the open
- * pricing requests of its SKUs, the quote that answers it and its latest price review - and the steps decided by the
- * pure {@link QuoteRequestProgress}.
+ * The progress of a customer's quote request (B4.1; KE-HOACH 8.1; THIET-KE k.6; HOP-DONG-API §7): the facts read here
+ * - the request and its designs as they are now through {@code design :: api QuoteRequests}, the pricing request
+ * confirmed from it, the quote that answers it and its latest price review - and the steps decided by the pure
+ * {@link QuoteRequestProgress}.
  *
  * <p>Sales read it for the customers they act for (anyone holding {@code sales-cost-sheets:READ} - the Accountant, the
  * Sales Manager - for every customer); the customer reads their own requests only, in the shorter version with no
@@ -50,9 +41,10 @@ import java.util.stream.Collectors;
 @Service
 public class QuoteRequestProgressService {
 
-    /** The staff version: the seven steps, with the name of the Sales who hold theirs. */
+    /** The staff version: the nine steps, with the name of the Sales who hold theirs, and the pricing request. */
     public record StaffProgress(UUID requestId, String requestStatus, UUID quoteId, String quoteNumber,
-                                String quoteStatus, List<StaffStep> steps) {
+                                String quoteStatus, List<StaffStep> steps, UUID pricingRequestId,
+                                String pricingRequestNumber) {
     }
 
     /** One step; {@code holderUserName} only on a Sales step and only when the customer has a salesperson. */
@@ -66,7 +58,6 @@ public class QuoteRequestProgressService {
 
     private final QuoteRequests requests;
     private final QuoteRequestProgressQueries queries;
-    private final SkuCostSheetJpaRepository sheets;
     private final CustomerOwnership ownership;
     private final CustomerService customers;
     private final IdentityService identity;
@@ -74,12 +65,10 @@ public class QuoteRequestProgressService {
 
     @SuppressWarnings("java:S107")
     QuoteRequestProgressService(QuoteRequests requests, QuoteRequestProgressQueries queries,
-                                SkuCostSheetJpaRepository sheets,
                                 CustomerOwnership ownership, CustomerService customers, IdentityService identity,
                                 Clock clock) {
         this.requests = requests;
         this.queries = queries;
-        this.sheets = sheets;
         this.ownership = ownership;
         this.customers = customers;
         this.identity = identity;
@@ -113,7 +102,8 @@ public class QuoteRequestProgressService {
         QuoteHead quote = facts.quote();
         return new StaffProgress(request.id(), request.status(), quote == null ? null : quote.id(),
                 quote == null ? null : quote.quoteNumber(), facts.quoteStatus() == null ? null
-                : facts.quoteStatus().name(), steps);
+                : facts.quoteStatus().name(), steps, facts.pricing() == null ? null : facts.pricing().id(),
+                facts.pricing() == null ? null : facts.pricing().requestNumber());
     }
 
     /**
@@ -142,50 +132,52 @@ public class QuoteRequestProgressService {
                 facts.progress().forCustomer());
     }
 
-    private record Facts(QuoteRequestProgress progress, QuoteHead quote, QuoteStatus quoteStatus) {
+    private record Facts(QuoteRequestProgress progress, QuoteHead quote, QuoteStatus quoteStatus,
+                         PricingHead pricing) {
     }
 
     private Facts facts(QuoteRequests.ProjectRequest request) {
         Instant now = clock.instant();
-        LocalDate today = BusinessCalendar.date(now);
-        Set<String> skus = request.lines().stream().filter(QuoteRequests.ProjectLine::approved)
-                .map(QuoteRequests.ProjectLine::customerSku).filter(Objects::nonNull).collect(Collectors.toSet());
-        Map<String, CostSheet> inForce = skus.isEmpty() ? Map.of() : sheets.findActiveWithBreaks(skus).stream()
-                .map(CostSheetPersistenceMapper::toDomain)
-                .collect(Collectors.toMap(CostSheet::sku, Function.identity(), (a, b) -> a));
-        Map<String, QuoteRequestProgressQueries.OpenCostRequest> open = queries.openCostRequests(skus).stream()
-                .collect(Collectors.toMap(QuoteRequestProgressQueries.OpenCostRequest::sku, Function.identity(),
-                        (a, b) -> a));
-
         List<QuoteRequestProgress.Line> lines = new ArrayList<>(request.lines().size());
-        Instant costingDoneAt = null;
         for (QuoteRequests.ProjectLine line : request.lines()) {
-            CostSheet sheet = line.customerSku() == null ? null : inForce.get(line.customerSku());
-            boolean priced = line.approved() && sheet != null
-                    && CostRequest.missing(List.of(line.cartons()), Optional.of(sheet), today).isEmpty();
-            if (priced && (costingDoneAt == null || sheet.enteredAt().isAfter(costingDoneAt))) {
-                costingDoneAt = sheet.enteredAt();
-            }
-            var asked = line.customerSku() == null ? null : open.get(line.customerSku());
-            lines.add(new QuoteRequestProgress.Line(line.designStatus(), line.statusSince(), priced,
-                    asked == null ? null : asked.openedAt(), asked == null ? null : asked.dueAt()));
+            lines.add(new QuoteRequestProgress.Line(line.designStatus(), line.statusSince()));
         }
-
-        QuoteHead quote = answeringQuote(request).orElse(null);
+        PricingHead pricing = queries.pricingOf(request.id()).orElse(null);
+        QuoteRequestProgress.PricingFacts pricingFacts = pricing == null ? null
+                : new QuoteRequestProgress.PricingFacts(pricing.status(), pricing.confirmedAt(), pricing.routeDueAt(),
+                        pricing.routedAt(), pricing.costDueAt(), pricing.costedAt(), pricing.returnedAt());
+        QuoteHead quote = answeringQuote(request, pricing).orElse(null);
         QuoteStatus status = quote == null ? null : statusAt(quote, now);
         QuoteRequestProgress.QuoteFacts quoteFacts = quote == null ? null : quoteFacts(quote, status);
-        return new Facts(QuoteRequestProgress.of(lines, "OPEN".equals(request.status()), costingDoneAt, quoteFacts,
-                now), quote, status);
+        return new Facts(QuoteRequestProgress.of(lines, "OPEN".equals(request.status()), pricingFacts, quoteFacts,
+                now), quote, status, pricing);
     }
 
-    /** The quote a merge ask was absorbed into, else the one drawn from the request. */
-    private Optional<QuoteHead> answeringQuote(QuoteRequests.ProjectRequest request) {
+    /**
+     * The quote a merge ask was absorbed into; else the one drawn from the pricing request confirmed from it (any
+     * revision); else - a request answered before the quote rework - the one drawn from the design request itself.
+     */
+    private Optional<QuoteHead> answeringQuote(QuoteRequests.ProjectRequest request, PricingHead pricing) {
         if (request.merge() != null && "ABSORBED".equals(request.merge().state())
                 && request.merge().mergedIntoQuoteId() != null) {
             return queries.quote(request.merge().mergedIntoQuoteId());
         }
-        return queries.quoteOfRequest(QuotesFromRequests.requestKeyOf(QuotesFromRequests.Scope.PROJECT,
-                request.id()));
+        if (pricing != null) {
+            Optional<QuoteHead> drawn = queries.quoteOfPricingRoot(pricing.rootId());
+            if (drawn.isPresent()) {
+                return drawn;
+            }
+        }
+        return queries.quoteOfRequest(legacyRequestKey(request.id()));
+    }
+
+    /**
+     * The request id a quote drawn straight from design request {@code requestId} carried before the quote rework
+     * ({@code QuotesFromRequests.requestKeyOf(PROJECT, id)}, removed with that path): such quotes stay readable.
+     */
+    static UUID legacyRequestKey(UUID requestId) {
+        return UUID.nameUUIDFromBytes(("quote-from-request:PROJECT:" + requestId)
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 
     private QuoteRequestProgress.QuoteFacts quoteFacts(QuoteHead quote, QuoteStatus status) {

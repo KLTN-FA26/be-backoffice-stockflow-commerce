@@ -111,6 +111,24 @@ class CustomerPlateKeepIntegrationTest {
     }
 
     @Test
+    @DisplayName("Decision of 19/12: kept at two producers, the day is the one the back office shows - the set the SKU "
+            + "prints with - never the latest of the two")
+    void twoProducersShowTheDayTheBackOfficeShows() throws Exception {
+        String sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 10).sku();
+        UUID first = tx.execute(s -> PlateSetRows.notMade(jdbc, sku));
+        LocalDate madeOn = LocalDate.now().minusMonths(2);
+        made(first, madeOn);
+        UUID other = jdbc.queryForObject("SELECT id FROM ordering.producer WHERE code <> 'INDN' AND status = 'ACTIVE' "
+                + "ORDER BY code LIMIT 1", UUID.class);
+        tx.executeWithoutResult(s -> PlateSetRows.keptAt(jdbc, sku, other, LocalDate.now()));
+
+        LocalDate expected = madeOn.plusMonths(idleMonths);
+        assertThat(plateSets.keptUntil(List.of(sku))).containsEntry(sku, expected);
+        http.asCustomer(account, get(path(sku))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.keepUntil").value(expected.toString()));
+    }
+
+    @Test
     @DisplayName("No day to show: plates made for every run, plates not made yet, a retired set - 204")
     void noDayToShow() throws Exception {
         // An issued SKU carries kept plates, made (CustomerSkuRows.issue): replaced by plates made for every run.

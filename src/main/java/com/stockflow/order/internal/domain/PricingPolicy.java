@@ -12,15 +12,24 @@ import java.util.Set;
  * Layer (a) of the margin policy and the settings of the cost flow (ADR-0021; THIET-KE c.1; BR-Q05): the company's
  * markup pair, the step the suggested price is rounded up to, the default validity of a cost sheet, how many days ahead
  * the Accountant hears of a sheet ending, the hour of the Sales Manager's digest, and the due times of a pricing request
- * and of a price review in working hours. One row, always there ({@code ck_pricing_policy_single}); the bounds below are
+ * and of a price review in working hours, and the due time of a pricing request's routing step. One row, always there ({@code ck_pricing_policy_single}); the bounds below are
  * its CHECKs ({@code ck_pricing_policy_markup}, {@code _price_step}, {@code _validity}, {@code _notice},
  * {@code _due_hours}).
  *
  * <p>{@link #changesTo} answers what a save moves, one entry per field - the rows of {@code margin_policy_change} - so a
  * save that moves nothing logs nothing.</p>
+ *
+ * <p>{@code routeDueHours} (V20270421000600, quote rework 18/12) is how many working hours the Production Coordinator
+ * has to route a pricing request; {@code costRequestDueHours} is now the costing step's, counted from the route's lock.
+ * The margin screen does not edit the routing step's hours (no screen does yet), so they are not one of {@link Field}s
+ * and {@link #changesTo} never reports them: the stored value is carried, never written by a margin save.</p>
  */
 public record PricingPolicy(MarginPair pair, int priceStep, int costValidityDays, int costExpiryNoticeDays,
-                            LocalTime costDigestTime, int costRequestDueHours, int priceReviewDueHours) {
+                            LocalTime costDigestTime, int costRequestDueHours, int priceReviewDueHours,
+                            int routeDueHours) {
+
+    /** The routing step's hours of a policy that does not say: one working day, the column's default. */
+    public static final int DEFAULT_ROUTE_DUE_HOURS = 8;
 
     /** The steps a suggested price may be rounded up to, in VND: {@code ck_pricing_policy_price_step}. */
     public static final Set<Integer> PRICE_STEPS = Set.of(1, 10, 50, 100, 500, 1000);
@@ -51,6 +60,14 @@ public record PricingPolicy(MarginPair pair, int priceStep, int costValidityDays
         costDigestTime = costDigestTime.withSecond(0).withNano(0);
         between("costRequestDueHours", costRequestDueHours, 1, 240);
         between("priceReviewDueHours", priceReviewDueHours, 1, 240);
+        between("routeDueHours", routeDueHours, 1, 240);
+    }
+
+    /** A policy whose routing step takes {@value #DEFAULT_ROUTE_DUE_HOURS} working hours. */
+    public PricingPolicy(MarginPair pair, int priceStep, int costValidityDays, int costExpiryNoticeDays,
+                         LocalTime costDigestTime, int costRequestDueHours, int priceReviewDueHours) {
+        this(pair, priceStep, costValidityDays, costExpiryNoticeDays, costDigestTime, costRequestDueHours,
+                priceReviewDueHours, DEFAULT_ROUTE_DUE_HOURS);
     }
 
     /**

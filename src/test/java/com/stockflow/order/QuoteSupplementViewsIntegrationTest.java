@@ -13,13 +13,11 @@ import com.stockflow.order.api.FeeKind;
 import com.stockflow.order.api.OrderService;
 import com.stockflow.order.api.OrderStatus;
 import com.stockflow.order.internal.domain.QuoteStatus;
-import com.stockflow.order.internal.service.QuoteShippingFeeEstimateService;
 import com.stockflow.order.internal.service.QuoteSupplementService;
 import com.stockflow.order.internal.service.Quotes;
 import com.stockflow.order.internal.service.SalesContracts;
 import com.stockflow.payment.api.PaymentService;
 import com.stockflow.support.CustomerSkuRows;
-import com.stockflow.support.DemoData;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.ReferenceRows;
@@ -71,10 +69,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class QuoteSupplementViewsIntegrationTest {
 
     private static final ZoneId VIETNAM = ZoneId.of("Asia/Ho_Chi_Minh");
+    @Autowired
+    com.stockflow.support.DrawnQuotes drawnQuotes;
+
 
     @Autowired Quotes quotes;
     @Autowired QuoteSupplementService supplements;
-    @Autowired QuoteShippingFeeEstimateService freightBudgets;
     @Autowired CustomerService customers;
     @Autowired SalesContracts contracts;
     @Autowired OrderService orders;
@@ -124,10 +124,6 @@ class QuoteSupplementViewsIntegrationTest {
         cup = CustomerSkuRows.issue(jdbc, tx, entityManager, customerId, 10, "STANDARD", false).sku();
         mug = CustomerSkuRows.issue(jdbc, tx, entityManager, customerId, 10, "STANDARD", false).sku();
         bowl = CustomerSkuRows.issue(jdbc, tx, entityManager, customerId, 10, "STANDARD", false).sku();
-        // B2.3: a cost to price each from, below every price these tests type.
-        for (String each : List.of(cup, mug, bowl)) {
-            com.stockflow.support.CostSheetRows.cover(jdbc, tx, entityManager, each);
-        }
         today = LocalDate.now(VIETNAM);
     }
 
@@ -145,7 +141,7 @@ class QuoteSupplementViewsIntegrationTest {
                 drawn(orderId, oneBatch(orderId)).version()));
         assertThat(asSales(() -> contracts.customerContract(customerId, orderId)).canSign()).isTrue();
 
-        Quotes.QuoteView opened = supplements.open(sales, base.id(), UUID.randomUUID(), null);
+        Quotes.QuoteView opened = open(base.id(), List.of(change(cup, 6, lineOf(orderId, cup))));
         // 4: the supplement says what it amends.
         assertThat(opened.supplement().amendsOrderNumber()).isEqualTo(orderNumber);
         assertThat(opened.supplement().baseQuoteNumber()).isEqualTo(base.quoteNumber());
@@ -169,9 +165,7 @@ class QuoteSupplementViewsIntegrationTest {
         assertThat(orderViews.open(orderId, false).quoteId()).isEqualTo(opened.id());
         assertThat(orderViews.open(orderId, true)).isNull();
 
-        Quotes.QuoteView sentSupplement = sentAsIs(quotes.edit(sales, opened.id(), opened.version(),
-                supplementDraft(opened, List.of(new Quotes.Line(cup, 6, tiers(), false, null, BigDecimal.ZERO, null,
-                        lineOf(orderId, cup))), List.of(), List.of())));
+        Quotes.QuoteView sentSupplement = sentAsIs(priced(opened, List.of()));
         assertThat(asSales(() -> contracts.customerContract(customerId, orderId)).openSupplement().quoteNumber())
                 .as("sent: the customer reads why the contract waits").isEqualTo(opened.quoteNumber());
         assertThat(orderViews.open(orderId, true).visibleToCustomer()).isTrue();
@@ -223,10 +217,8 @@ class QuoteSupplementViewsIntegrationTest {
     void aDraftOrderIsNotNamedToTheCustomer() {
         Quotes.QuoteView base = converted(Map.of(cup, 4));
         UUID orderId = base.convertedOrder().orderId();
-        Quotes.QuoteView opened = supplements.open(sales, base.id(), UUID.randomUUID(), null);
-        Quotes.QuoteView sentSupplement = sentAsIs(quotes.edit(sales, opened.id(), opened.version(),
-                supplementDraft(opened, List.of(new Quotes.Line(cup, 5, tiers(), false, null, BigDecimal.ZERO, null,
-                        lineOf(orderId, cup))), List.of(), List.of())));
+        Quotes.QuoteView opened = open(base.id(), List.of(change(cup, 5, lineOf(orderId, cup))));
+        Quotes.QuoteView sentSupplement = sentAsIs(priced(opened, List.of()));
         Quotes.QuoteView seen = quotes.get(portal, sentSupplement.id());
         assertThat(seen.supplement().amendsOrderNumber()).isNull();
         assertThat(seen.supplement().baseQuoteNumber()).isEqualTo(base.quoteNumber());
@@ -246,10 +238,9 @@ class QuoteSupplementViewsIntegrationTest {
                 new SalesContracts.Batch(today.plusDays(35), today.plusDays(37),
                         List.of(new SalesContracts.BatchLine(cupLine, 2)))));
         assertThat(asSales(() -> contracts.get(orderId)).contentStaleSince()).isNull();
-        Quotes.QuoteView opened = supplements.open(sales, base.id(), UUID.randomUUID(), null);
-        acceptedAsSent(quotes.edit(sales, opened.id(), opened.version(), supplementDraft(opened,
-                List.of(new Quotes.Line(bowl, 3, tiers(), false, null, BigDecimal.ZERO, null, null)), List.of(),
-                List.of(new Quotes.Fee(FeeKind.PLATE_FEE, bowl, new BigDecimal("400000"))))));
+        Quotes.QuoteView opened = open(base.id(), List.of(new com.stockflow.support.PricingRequests.Line(bowl, 3,
+                null, null)));
+        acceptedAsSent(priced(opened, List.of(new Quotes.Fee(FeeKind.PLATE_FEE, bowl, new BigDecimal("400000")))));
 
         SalesContracts.ContractView stale = asSales(() -> contracts.get(orderId));
         assertThat(stale.contentStaleSince()).isNotNull();
@@ -260,8 +251,9 @@ class QuoteSupplementViewsIntegrationTest {
     }
 
     @Test
-    @DisplayName("§6.3 + demo seed: both demo orders open a supplement; its KEEP lines carry the order line's own carton "
-            + "(SO-20261120-900001 was taken in a carton since retired) and VAT rate, not today's")
+    @DisplayName("§6.3 + demo seed: both demo orders open a supplement (from a SUPPLEMENT request adding another SKU of "
+            + "the customer, D16); its KEEP lines carry the order line's own carton (SO-20261120-900001 was taken in a "
+            + "carton since retired) and VAT rate, not today's")
     void demoOrdersOpenASupplementKeepingTheirCarton() {
         for (String number : List.of("SO-20261120-900001", "SO-20261202-900002")) {
             Map<String, Object> ordered = jdbc.queryForMap("""
@@ -274,9 +266,32 @@ class QuoteSupplementViewsIntegrationTest {
                     + "ordering.customer_order o ON o.customer_id = c.id WHERE o.order_number = ?", UUID.class, number);
             CurrentUser theirs = new CurrentUser(owner, "owner-" + owner, Set.of(Role.SALES_STAFF), Set.of(),
                     DataScope.ALL, Set.of(), Set.of());
+            // Another SKU of the customer to add (a request has at least one line); one is issued when the demo
+            // customer has none besides what the order holds.
+            UUID customerOfOrder = jdbc.queryForObject("SELECT customer_id FROM ordering.customer_order "
+                    + "WHERE order_number = ?", UUID.class, number);
+            String other = jdbc.queryForList("""
+                    SELECT c.sku FROM product.customer_skus c
+                      JOIN ordering.customer_order o ON o.customer_id = c.customer_id
+                     WHERE o.order_number = ? AND c.design_snapshot_id IS NOT NULL AND c.status = 'ACTIVE'
+                       AND c.sku NOT IN (SELECT l.sku FROM ordering.order_line l WHERE l.order_id = o.id)
+                       AND EXISTS (SELECT 1 FROM inventory.uom_conversions u WHERE u.variant_id = c.variant_id AND u.active)
+                     ORDER BY c.sku LIMIT 1""", String.class, number).stream().findFirst()
+                    .orElseGet(() -> com.stockflow.support.CustomerSkuRows.issueApproved(jdbc, tx, entityManager,
+                            customerOfOrder, 10).sku());
+            // A supplement's SKUs are of designs in the quote's project (tg_quote_line_in_project): the added SKU's
+            // design is put there when the quote has one.
+            tx.executeWithoutResult(s -> jdbc.update("""
+                    UPDATE design.design_draft d SET project_id = q.project_id
+                      FROM ordering.quote q, product.customer_skus c, design.design_snapshot n
+                     WHERE q.id = ? AND q.project_id IS NOT NULL AND c.sku = ? AND n.id = c.design_snapshot_id
+                       AND d.id = n.draft_id AND d.project_id IS DISTINCT FROM q.project_id""",
+                    ordered.get("quote_id"), other));
+            UUID request = drawnQuotes.costedSupplement(theirs, (UUID) ordered.get("quote_id"),
+                    List.of(new com.stockflow.support.PricingRequests.Line(other, 2, null, null)), Map.of()).id();
             tx.executeWithoutResult(s -> {
                 Quotes.QuoteView opened = supplements.open(theirs, (UUID) ordered.get("quote_id"), UUID.randomUUID(),
-                        null);
+                        null, request);
                 assertThat(opened.supplement().amendsOrderNumber()).isEqualTo(number);
                 entityManager.flush();
                 Map<String, Object> kept = jdbc.queryForMap("SELECT line_role, uom_conversion_id, units_per_carton, "
@@ -292,14 +307,30 @@ class QuoteSupplementViewsIntegrationTest {
         }
     }
 
-    /** Sent as it is, with a fresh freight estimate when the offer changed. */
+    /** Sent as it is. */
     private Quotes.QuoteView sentAsIs(Quotes.QuoteView draft) {
-        Quotes.QuoteView ready = quotes.get(sales, draft.id());
-        if (ready.freight() == null || !ready.freight().matchesOffer()) {
-            sendable().estimate(sales, ready);
-            ready = quotes.get(sales, draft.id());
-        }
-        return quotes.send(sales, draft.id(), ready.version());
+        return quotes.send(sales, draft.id(), quotes.get(sales, draft.id()).version());
+    }
+
+    /** An order line a supplement changes, to {@code cartons}. */
+    private static com.stockflow.support.PricingRequests.Line change(String sku, int cartons, UUID orderLineId) {
+        return new com.stockflow.support.PricingRequests.Line(sku, cartons, null, orderLineId);
+    }
+
+    /** The supplementary quote of {@code baseId}'s order, opened from a costed SUPPLEMENT request of {@code lines}. */
+    private Quotes.QuoteView open(UUID baseId, List<com.stockflow.support.PricingRequests.Line> lines) {
+        return drawnQuotes.openSupplement(sales, baseId, UUID.randomUUID(), null, lines);
+    }
+
+    /** The supplement priced as Sales write it (6.2): every line of its request at 3,000 a piece, its plate fees. */
+    private Quotes.QuoteView priced(Quotes.QuoteView supplement, List<Quotes.Fee> fees) {
+        java.util.Set<UUID> kept = new java.util.HashSet<>();
+        supplement.supplement().lines().stream().filter(line -> "KEEP".equals(line.role()))
+                .forEach(line -> kept.add(line.lineId()));
+        List<Quotes.PricedLine> lines = supplement.lines().stream().filter(line -> !kept.contains(line.id()))
+                .map(line -> new Quotes.PricedLine(line.id(), new BigDecimal("30000"), null, null)).toList();
+        return quotes.edit(sales, supplement.id(), supplement.version(), new Quotes.PricedEdit(supplement.validUntil(),
+                supplement.terms(), lines, fees, List.of()));
     }
 
 
@@ -317,7 +348,7 @@ class QuoteSupplementViewsIntegrationTest {
     }
 
     private SendableQuotes sendable() {
-        return new SendableQuotes(quotes, freightBudgets, customers, jdbc, tx, entityManager);
+        return new SendableQuotes(quotes);
     }
 
     /** A standard quote of {@code cartons} per SKU, each with its plate fee, sent, accepted as offered and converted. */
@@ -329,8 +360,7 @@ class QuoteSupplementViewsIntegrationTest {
             fees.add(new Quotes.Fee(FeeKind.PLATE_FEE, sku, new BigDecimal("500000")));
         });
         Quotes.Draft draft = new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null, lines, null, fees);
-        Quotes.QuoteView drafted = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc,
-                UUID.randomUUID(), customerId, draft));
+        Quotes.QuoteView drafted = drawnQuotes.create(sales, customerId, draft);
         Quotes.QuoteView sent = sendable().send(sales, drafted.id(), drafted.version());
         Quotes.QuoteView accepted = acceptedAsSent(sent);
         Quotes.QuoteView done = quotes.convert(sales, accepted.id(), new Quotes.Conversion(accepted.version(), null,
@@ -339,29 +369,17 @@ class QuoteSupplementViewsIntegrationTest {
         return done;
     }
 
-    /** Sent as it is (a fresh budget estimate when the offer changed), then accepted by the customer as offered. */
+    /** Sent as it is, then accepted by the customer as offered. */
     private Quotes.QuoteView acceptedAsSent(Quotes.QuoteView quote) {
         Quotes.QuoteView sent = quote;
         if (quote.status() == QuoteStatus.DRAFT) {
-            Quotes.QuoteView ready = quotes.get(sales, quote.id());
-            if (ready.freight() == null || !ready.freight().matchesOffer()) {
-                sendable().estimate(sales, ready);
-                ready = quotes.get(sales, quote.id());
-            }
-            sent = quotes.send(sales, quote.id(), ready.version());
+            sent = sentAsIs(quote);
         }
         assertThat(sent.status()).isEqualTo(QuoteStatus.SENT);
         Quotes.QuoteView seen = quotes.get(portal, sent.id());
         Map<UUID, Integer> as = new LinkedHashMap<>();
         seen.lines().forEach(line -> as.put(line.id(), line.cartons()));
         return quotes.accept(portal, sent.id(), new Quotes.Acceptance(seen.version(), as));
-    }
-
-    /** The supplement's offer as Sales write it: the lines they add or change, the order lines they remove. */
-    private Quotes.Draft supplementDraft(Quotes.QuoteView supplement, List<Quotes.Line> lines, List<UUID> removed,
-                                         List<Quotes.Fee> fees) {
-        return new Quotes.Draft(supplement.validUntil(), supplement.terms(), lines, null, fees, null, null, null,
-                null, DemoData.WAREHOUSE_HCM, removed);
     }
 
     private List<SalesContracts.Batch> oneBatch(UUID orderId) {

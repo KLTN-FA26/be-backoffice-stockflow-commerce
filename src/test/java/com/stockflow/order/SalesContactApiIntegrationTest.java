@@ -56,6 +56,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class SalesContactApiIntegrationTest {
 
     private static final String CONTACTS = "/api/v1/orders/sales-contacts";
+    @Autowired
+    com.stockflow.support.DrawnQuotes drawnQuotes;
+
 
     @Autowired MockMvc mvc;
     @MockitoBean JwtDecoder decoder;
@@ -64,7 +67,6 @@ class SalesContactApiIntegrationTest {
     @Autowired TransactionTemplate tx;
     @Autowired EntityManager entityManager;
     @Autowired Quotes quotes;
-    @Autowired com.stockflow.order.internal.service.QuoteShippingFeeEstimateService freightBudgets;
     @Autowired com.stockflow.customer.api.CustomerService freightCustomers;
 
     private SecuredMvc http;
@@ -134,9 +136,9 @@ class SalesContactApiIntegrationTest {
         // Strict mode (14 BR-25): Sales A works on the customer as its owner; the fixture takes it back for Sales B
         // when it draws its contract - the customer moving between the two, as a reassignment does.
         new com.stockflow.support.SalesOwners(context).own(customerId, salesA);
-        Quotes.QuoteView drafted = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
+        Quotes.QuoteView drafted = drawnQuotes.create(sales, customerId,
                 new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null, List.of(new Quotes.Line(sku.sku(), 3,
-                        List.of(new Quotes.Tier(2, new BigDecimal("3000"))))), null, List.of())));
+                        List.of(new Quotes.Tier(2, new BigDecimal("3000"))))), null, List.of()));
         Quotes.QuoteView sent = sendable().send(sales, drafted.id(), drafted.version());
         assertThat(sent.status()).isEqualTo(QuoteStatus.SENT);
         return sent;
@@ -224,6 +226,6 @@ class SalesContactApiIntegrationTest {
      * surcharges and a matching budget estimate (VC-2, VC-7, VC-9, VC-14) - made before each send here.
      */
     private com.stockflow.support.SendableQuotes sendable() {
-        return new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers, jdbc, tx, entityManager);
+        return new com.stockflow.support.SendableQuotes(quotes);
     }
 }

@@ -80,8 +80,6 @@ public class ContractPaperService {
     private final ContractLiquidationDocument liquidation;
     private final ShippingAddressChanges addressChanges;
     private final Clock clock;
-    /** Review money m2: every waiver of the order's shipping fee - its shipments' and its closures' of the rest. */
-    private final com.stockflow.order.api.ShippingFeeWaivers waivers;
 
     /** P9: whether an order the carrier's returns or a termination ended still has money to refund. */
     private com.stockflow.payment.api.PaymentService payments;
@@ -94,9 +92,7 @@ public class ContractPaperService {
     ContractPaperService(SalesContracts contracts, DeliveryBatchService batches, OrderRepository orders,
                          ReturnRequestRepository returns, ContractLedger ledger, SalesDocumentFacts shared,
                          ContractAppendixDocument appendix, ContractLiquidationDocument liquidation,
-                         ShippingAddressChanges addressChanges, Clock clock,
-                         com.stockflow.order.api.ShippingFeeWaivers waivers) {
-        this.waivers = waivers;
+                         ShippingAddressChanges addressChanges, Clock clock) {
         this.addressChanges = addressChanges;
         this.contracts = contracts;
         this.batches = batches;
@@ -253,19 +249,18 @@ public class ContractPaperService {
         byte[] pdf = liquidation.render(new ContractLiquidationDocument.Facts(number, contract.contractNumber(),
                 contract.signedOn(), today(), contract.seller(), contract.buyer(), reason, goods,
                 contract.totals().totalAmount(), performed, otherCharges,
-                charges(t, order, otherCharges, waivers.waivedOf(order.id().value())), payments, money.refunded(),
+                charges(t, order, otherCharges), payments, money.refunded(),
                 List.of()));
         return new Pdf(t.getString("document.file.contractLiquidation").formatted(number), pdf);
     }
 
     /**
      * The names of the fees inside {@code otherCharges}, for the note under "Giá trị thực hiện": the plate fees, which
-     * are kept once the plate is made; the shipping fee while some of it is kept - a delivery that came back or was
-     * lost waived its share (Q-19), and an order that delivered nothing waived all of it; and "other fees" for what is
-     * left beyond those two, a cancellation or failed-trip fee payment charged. The amount is the books' and is printed
+     * are kept once the plate is made; the shipping fee line of an order signed before 18/12/2026, which is never waived
+     * (owner decision 18/12/2026 removed the Q-19 waiver); and "other fees" for what is left beyond those, a cancellation or failed-trip fee payment charged. The amount is the books' and is printed
      * whole; this only says what it is made of.
      */
-    private static List<String> charges(ResourceBundle t, Order order, BigDecimal otherCharges, BigDecimal waived) {
+    private static List<String> charges(ResourceBundle t, Order order, BigDecimal otherCharges) {
         if (otherCharges.signum() <= 0) {
             return List.of();
         }
@@ -286,12 +281,9 @@ public class ContractPaperService {
         }
         BigDecimal shipping = order.fees().stream().filter(fee -> fee.kind() == FeeKind.SHIPPING_FEE)
                 .map(fee -> fee.gross().amount()).reduce(BigDecimal.ZERO, BigDecimal::add);
-        // Review money m2: what was waived is read whole - the shipments' and the closures' of the rest - and never
-        // assumed from "nothing delivered": a termination for a cause of the customer's keeps the fee owed even then.
-        BigDecimal shippingKept = shipping.subtract(waived).max(BigDecimal.ZERO);
-        if (shippingKept.signum() > 0) {
+        if (shipping.signum() > 0) {
             names.add(t.getString("contract.pdf.fee." + FeeKind.SHIPPING_FEE.name()));
-            named = named.add(shippingKept);
+            named = named.add(shipping);
         }
         if (otherCharges.compareTo(named) > 0) {
             names.add(t.getString("liquidation.pdf.settle.otherFees"));

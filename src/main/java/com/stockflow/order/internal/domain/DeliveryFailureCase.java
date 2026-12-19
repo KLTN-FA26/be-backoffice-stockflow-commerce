@@ -672,6 +672,27 @@ public final class DeliveryFailureCase {
     }
 
     /**
+     * The Accountant entered the redelivery fee of decision {@code decisionId} (owner decision 18/12/2026): once, on a
+     * decision in force that expects one, whatever the case has come to since - released, handed over, delivered or
+     * failed again: the trip was the customer's to pay for. Nothing on the case itself moves.
+     *
+     * @throws BusinessException {@code NOT_FOUND} (no such decision on this case), and what
+     *         {@link DeliveryFailureDecision#requireFeeOpen} refuses
+     */
+    public DeliveryFailureDecision enterFee(UUID decisionId, java.math.BigDecimal net, java.math.BigDecimal rate,
+                                            java.math.BigDecimal tax, UUID item, UUID by, Instant at) {
+        requireGt("take a redelivery fee");
+        DeliveryFailureDecision decision = decisions.stream().filter(d -> d.id().equals(decisionId)).findFirst()
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, ("No decision %s on delivery failure case "
+                        + "%s").formatted(decisionId, id)));
+        DeliveryFailureDecision entered = decision.feeEntered(net, rate, tax, item, by, at);
+        List<DeliveryFailureDecision> all = new java.util.ArrayList<>(decisions);
+        all.set(all.indexOf(decision), entered);
+        this.decisions = List.copyOf(all);
+        return entered;
+    }
+
+    /**
      * The goods delivered again left on {@code shipment} (handover): the decision is carried out; the case stays
      * REDELIVERY until that shipment's delivery result is known (GT-30).
      */

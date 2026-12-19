@@ -316,6 +316,44 @@ public final class PlateFeeRule {
                 .or(() -> live.stream().filter(s -> s.set().status() == PlateSetStatus.IN_USE).findFirst());
     }
 
+    /**
+     * The day the customer is told the plates of a SKU are kept until (decision of 19/12/2026): the <b>earliest</b>
+     * keep-until day among the sets the SKU prints with - the set {@link #printing} names and every base under it -
+     * the day up to which every plate it needs is surely kept. The back office's quote screen and the customer's
+     * portal both read this one day.
+     *
+     * <p>Empty - nothing to show - when no set prints it, when a link is made for every run, not made yet or retired,
+     * when a base was not found, when a link is worn by use (made again whatever the date, LUONG-NGHIEP-VU 4.3), or
+     * when no link is limited by days. A day already past stays: the plates were kept until then.</p>
+     *
+     * @param today the business day, to tell a set worn by use from one past its day
+     */
+    public static Optional<LocalDate> keptUntil(List<SetFacts> sets, LocalDate today) {
+        Objects.requireNonNull(today, "today");
+        Optional<SetFacts> printing = printing(sets);
+        if (printing.isEmpty()) {
+            return Optional.empty();
+        }
+        List<SetFacts> chain = new ArrayList<>(List.of(printing.get()));
+        chain.addAll(printing.get().bases());
+        LocalDate earliest = null;
+        for (SetFacts link : chain) {
+            PlateSet set = link.set();
+            if (set.perRun() || set.status() != PlateSetStatus.IN_USE || link.baseMissing()) {
+                return Optional.empty();
+            }
+            LocalDate keep = link.keepUntil();
+            boolean pastItsDay = keep != null && keep.isBefore(today);
+            if (link.expired() && !pastItsDay) {
+                return Optional.empty();   // worn by use: no day keeps it
+            }
+            if (keep != null && (earliest == null || keep.isBefore(earliest))) {
+                earliest = keep;
+            }
+        }
+        return Optional.ofNullable(earliest);
+    }
+
     private record Link(Reason reason) {
     }
 

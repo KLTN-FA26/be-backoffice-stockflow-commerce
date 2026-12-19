@@ -14,7 +14,6 @@ import com.stockflow.support.CostSheetRows;
 import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
-import com.stockflow.support.QuoteProjects;
 import com.stockflow.support.RedisContainer;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.SecuredMvc;
@@ -71,6 +70,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class MarginPolicyIntegrationTest {
 
     private static final String MARGINS = "/api/v1/pricing-settings/margins";
+    @Autowired
+    com.stockflow.support.DrawnQuotes drawnQuotes;
+
 
     @Autowired MockMvc mvc;
     @MockitoBean JwtDecoder decoder;
@@ -230,8 +232,9 @@ class MarginPolicyIntegrationTest {
     @Test
     @DisplayName("Layer (c): a band on the sheet in force wins, per break; the next sheet keeps it on request")
     void skuBand() throws Exception {
+        // A request's sheet has one break, at 1 carton (D3): the break's own pair is on that one.
         UUID sheet = CostSheetRows.sheet(jdbc, tx, sku, accountant, today, today.plusDays(30),
-                new long[][] {{1, 1000}, {50, 900}});
+                new long[][] {{1, 1000}});
         String path = "/api/v1/cost-sheets/" + sheet + "/margin-override";
 
         as(Role.SALES_MANAGER, manager, put(path), override(null, "20", "50", List.of(), " ", null))
@@ -241,11 +244,11 @@ class MarginPolicyIntegrationTest {
                 List.of(breakPair(10, "1", "2")), "big customer", null)).andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("MARGIN_POLICY_INVALID"));
         JsonNode banded = data(as(Role.SALES_MANAGER, manager, put(path), override(null, "20", "50",
-                List.of(breakPair(50, "5", "15")), "big customer", null)).andExpect(status().isOk()));
+                List.of(breakPair(1, "5", "15")), "big customer", null)).andExpect(status().isOk()));
         assertThat(banded.at("/breaks/0/band/layer").asText()).isEqualTo("SKU");
-        assertThat(banded.at("/breaks/0/band/floorUnitPrice").decimalValue()).isEqualByComparingTo("1200");
-        assertThat(banded.at("/breaks/0/band/suggestedUnitPrice").decimalValue()).isEqualByComparingTo("1500");
-        assertThat(banded.at("/breaks/1/band/floorUnitPrice").decimalValue()).isEqualByComparingTo("945");
+        assertThat(banded.at("/breaks/0/band/floorUnitPrice").decimalValue()).as("the break's own pair")
+                .isEqualByComparingTo("1050");
+        assertThat(banded.at("/breaks/0/band/suggestedUnitPrice").decimalValue()).isEqualByComparingTo("1150");
         assertThat(banded.at("/override/reason").asText()).isEqualTo("big customer");
         assertThat(banded.at("/override/setByName").asText()).isNotBlank();
         UUID band = UUID.fromString(banded.at("/override/id").asText());
@@ -255,16 +258,17 @@ class MarginPolicyIntegrationTest {
 
         JsonNode changed = data(as(Role.SALES_MANAGER, manager, put(path), override(bandVersion, "20", "50",
                 List.of(), "big customer", null)).andExpect(status().isOk()));
-        assertThat(changed.at("/breaks/1/band/floorUnitPrice").decimalValue()).as("the break follows the band")
-                .isEqualByComparingTo("1080");
+        assertThat(changed.at("/breaks/0/band/floorUnitPrice").decimalValue()).as("the break follows the band")
+                .isEqualByComparingTo("1200");
+        assertThat(changed.at("/breaks/0/band/suggestedUnitPrice").decimalValue()).isEqualByComparingTo("1500");
         assertThat(count("SELECT count(*) FROM ordering.margin_policy_change WHERE cost_sheet_id = '" + sheet + "'"))
                 .isEqualTo(3);
         JsonNode detail = data(as(Role.ACCOUNTANT, accountant, get("/api/v1/cost-sheets/" + sheet), null)
                 .andExpect(status().isOk()));
         assertThat(detail.at("/history").findValuesAsText("kind")).contains("BAND", "COST");
 
-        UUID newer = CostSheetRows.sheet(jdbc, tx, sku, accountant, today, today.plusDays(30),
-                new long[][] {{1, 1100}});
+        // Within a request a sheet is superseded only by a route change's cost (or its extension).
+        UUID newer = CostSheetRows.recost(jdbc, tx, CostSheetRows.requestOf(jdbc, sheet), sku, 1100, accountant);
         as(Role.SALES_MANAGER, manager, put(path), override(changed.at("/override/version").asLong(), "1", "2",
                 List.of(), "late", null)).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("COST_SHEET_SUPERSEDED"));
@@ -290,14 +294,16 @@ class MarginPolicyIntegrationTest {
     @Test
     @DisplayName("The impact preview measures the drafts against the change and writes nothing")
     void impact() throws Exception {
-        UUID sheet = CostSheetRows.cover(jdbc, tx, entityManager, sku, 1000);
         CurrentUser salesUser = new CurrentUser(sales, "sales", Set.of(Role.SALES_STAFF), Set.of(), DataScope.ALL,
                 Set.of(), Set.of());
         // 1,250 per unit on a cost of 1,000: within the band of the company's 10 % / 30 % and of the demo's paper cup
         // pair 15 % / 40 %, whichever the SKU follows; below the floor of a SKU band of 30 % / 40 %.
-        quotes.create(salesUser, QuoteProjects.create(jdbc, UUID.randomUUID(), customer, new Quotes.Draft(
+        // The SKU band is set on the draft's own request sheet (ADR-0022: a quote prices from its request's sheets).
+        Quotes.QuoteView draft = drawnQuotes.create(salesUser, customer, new Quotes.Draft(
                 Instant.now().plus(Duration.ofDays(7)), null, List.of(new Quotes.Line(sku, 5,
-                        List.of(new Quotes.Tier(1, new BigDecimal("1250"))))))));
+                        List.of(new Quotes.Tier(1, new BigDecimal("1250")))))), Map.of(sku, 1_000L));
+        UUID sheet = jdbc.queryForObject("SELECT id FROM ordering.sku_cost_sheet WHERE pricing_request_id = ? "
+                + "AND status = 'ACTIVE'", UUID.class, draft.pricingRequest().id());
         long policyRows = count("SELECT count(*) FROM ordering.margin_policy_change");
         long version = policyVersion();
 
@@ -328,7 +334,7 @@ class MarginPolicyIntegrationTest {
         List<String> skus = new ArrayList<>();
         for (int i = 0; i < 20; i++) {
             String each = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 10).sku();
-            CostSheetRows.cover(jdbc, tx, entityManager, each, 1000 + i);
+            CostSheetRows.requestSheet(jdbc, tx, entityManager, each, 1000 + i);
             skus.add(each);
         }
         long two = read(skus.subList(0, 2));

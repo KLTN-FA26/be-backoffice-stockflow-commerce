@@ -194,15 +194,13 @@ public class EInvoiceDrafts {
      *
      * @param shipping    the shipping fee, before tax, the order owes and no invoice carries: an invoice of the rest
      * @param plates      the plate fees no invoice of the order carries: on the same invoice (BE-62)
-     * @param overCarried the shipping fee, before tax, the order's rest invoices carry beyond what payment now keeps -
-     *                    its share was waived after they were issued (Q-19): a reduction of them
      * @param addressChanges the address changes whose surcharge no invoice of the order carries once its deliveries are
      *                    over (HOP-DONG-API-2 §C3.2): on the same invoice, after the plate fees, a line each
      * @param redeliveries the redelivery fees charged whose redelivery shipment never arrived (WF-05 redelivery spec PR
      *                    2, 21 BR-16, owner 2026-12-01) and that no invoice in force carries, once the deliveries are
      *                    over: on the same invoice, a line each, by case
      */
-    record FeeRest(BigDecimal shipping, List<DeliveredShipment.Fee> plates, BigDecimal overCarried,
+    record FeeRest(BigDecimal shipping, List<DeliveredShipment.Fee> plates,
                    List<DeliveredShipment.AddressChangeFee> addressChanges,
                    List<DeliveredShipment.RedeliveryFee> redeliveries) {
 
@@ -212,14 +210,14 @@ public class EInvoiceDrafts {
         }
 
         /** Without redelivery fees. */
-        FeeRest(BigDecimal shipping, List<DeliveredShipment.Fee> plates, BigDecimal overCarried,
+        FeeRest(BigDecimal shipping, List<DeliveredShipment.Fee> plates,
                 List<DeliveredShipment.AddressChangeFee> addressChanges) {
-            this(shipping, plates, overCarried, addressChanges, List.of());
+            this(shipping, plates, addressChanges, List.of());
         }
 
         /** Without address-change surcharges. */
-        FeeRest(BigDecimal shipping, List<DeliveredShipment.Fee> plates, BigDecimal overCarried) {
-            this(shipping, plates, overCarried, List.of());
+        FeeRest(BigDecimal shipping, List<DeliveredShipment.Fee> plates) {
+            this(shipping, plates, List.of());
         }
 
         /** The surcharges of {@link #addressChanges}, before tax, all told. */
@@ -236,16 +234,15 @@ public class EInvoiceDrafts {
             return shipping.signum() > 0 || !plates.isEmpty() || !addressChanges.isEmpty() || !redeliveries.isEmpty();
         }
 
-        /** Whether anything of the rest is still to invoice or to take off. */
+        /** Whether anything of the rest is still to invoice. */
         boolean outstanding() {
-            return toDrawUp() || overCarried.signum() > 0;
+            return toDrawUp();
         }
     }
 
     /**
-     * Within this much, before tax, an order's rest invoices and payment's figure are the same fee (audit r3 LM-2): the
-     * deliveries' shares are rounded to the dong one by one and payment rounds its waiver once, so the two may disagree
-     * by a dong without anything having happened. Once a rest invoice was issued, a dong either way is not a reason for
+     * Within this much, before tax, an order's rest invoices and the fee are the same (audit r3 LM-2): the deliveries'
+     * shares are rounded to the dong one by one, so the two may disagree by a dong without anything having happened. Once a rest invoice was issued, a dong either way is not a reason for
      * another invoice of a dong; a first rest invoice takes the rest to the dong, as before.
      */
     static final BigDecimal REST_ROUNDING = BigDecimal.ONE;
@@ -256,31 +253,26 @@ public class EInvoiceDrafts {
      * @param invoiced      what the order's originals in force carry ({@code invoicedOfOrder}), the rest invoices too
      * @param reducedOnRest the shipping fee lines of the live reductions of the order's rest invoices (at or below 0)
      * @param restShipping  what the order's issued rest invoices still carry of the shipping fee, those reductions taken
-     *                      off: the most a reduction may take, and whether the rest was decided before
+     *                      off: whether the rest was decided before
      */
     static FeeRest feeRest(OrderShippingFee order, FeeAllocation.Invoiced invoiced, BigDecimal reducedOnRest,
                            BigDecimal restShipping) {
         // The deliveries are over for the fees when every piece the order still means to deliver is on an invoice:
         // before, the delivery still to be invoiced carries the plate fee of its SKU and the rest of the shipping fee.
         boolean deliveriesOver = invoiced.units() >= order.orderUnits();
+        // The whole fee is owed: no share of it is waived any more (owner decision 18/12/2026 removed Q-19).
         BigDecimal owed = order.fee() == null ? BigDecimal.ZERO
-                : FeeAllocation.shippingFeeOwed(order.fee().amount(), order.shippingFeeWaiver().feeGross(),
-                        order.shippingFeeWaiver().waived());
+                : order.fee().amount().setScale(0, RoundingMode.HALF_UP);
         FeeAllocation.Invoiced net = new FeeAllocation.Invoiced(invoiced.units(),
                 invoiced.shippingFee().add(reducedOnRest), invoiced.plateFeeSkus(), invoiced.goodsValue());
-        // The share waived for shipments that came back (Q-19, owner 2026-11-23) is owed by nobody and not invoiced;
-        // nothing delivered, nothing invoiced, no part of it is owed (FeeAllocation.shippingRest answers 0 then).
         BigDecimal shipping = FeeAllocation.shippingRest(owed, order.orderUnits(), net);
         // BE-62 (Q-19): a plate fee no invoice of the order carries - its goods never reached the customer, so no
         // delivery's invoice took it, or the one that did was reduced to nothing (HĐ-3) - is owed all the same.
         List<DeliveredShipment.Fee> plates = !deliveriesOver ? List.of() : order.plateFees().stream()
                 .filter(fee -> fee.amount().signum() > 0 && FeeAllocation.carriesPlateFee(fee.sku(), invoiced))
                 .toList();
-        BigDecimal overCarried = !deliveriesOver ? BigDecimal.ZERO
-                : net.shippingFee().subtract(owed).min(restShipping.max(BigDecimal.ZERO)).max(BigDecimal.ZERO);
         if (restShipping.signum() > 0) {
             shipping = shipping.compareTo(REST_ROUNDING) <= 0 ? BigDecimal.ZERO : shipping;
-            overCarried = overCarried.compareTo(REST_ROUNDING) <= 0 ? BigDecimal.ZERO : overCarried;
         }
         // §C3.2: a surcharge rides whole on the first original drawn up after its change; one no original in force
         // carries once the deliveries are over - the invoice that carried it reversed, or nothing delivered - is owed
@@ -294,7 +286,7 @@ public class EInvoiceDrafts {
         List<DeliveredShipment.RedeliveryFee> redeliveries = !deliveriesOver ? List.of()
                 : FeeAllocation.redeliveriesToCarry(order.redeliveryFees(), DeliveredShipment.RedeliveryFee::key,
                         invoiced);
-        return new FeeRest(shipping, plates, overCarried, addressChanges, redeliveries);
+        return new FeeRest(shipping, plates, addressChanges, redeliveries);
     }
 
     /**
@@ -341,20 +333,18 @@ public class EInvoiceDrafts {
      *
      * <p>The rest was decided once, and the invoice of it returned to every later call. It is not settled once: a
      * delivery corrected to a failure afterwards takes its invoice - and the plate fee it carried - off the order
-     * (HĐ-3), and a carrier return afterwards waives the shipping fee the rest invoice carries (Q-19: nothing
-     * delivered, the whole fee). The plate fee then stood on no invoice (BE-62 again), the order waited for good on a
-     * rest no call would draw up - its contract never liquidated - and the issued rest invoice billed a fee payment no
-     * longer collected. So every call measures the rest again ({@link #feeRest}):</p>
+     * (HĐ-3). The plate fee then stood on no invoice (BE-62 again) and the order waited for good on a rest no call
+     * would draw up - its contract never liquidated. So every call measures the rest again ({@link #feeRest}):</p>
      * <ul>
      *   <li>a rest invoice still a draft (or refused) that no longer carries what is owed is voided and drawn up
      *       again; one at the provider is waited for;</li>
      *   <li>a plate fee or shipping fee owed that no invoice carries goes on a new rest invoice - another one beside an
      *       issued rest invoice ({@code uk_einvoice_shipping_fee_rest} now holds one unissued at a time, and
-     *       {@code tg_einvoice_rest_plate_once} a plate fee on one invoice);</li>
-     *   <li>shipping fee an issued rest invoice carries beyond what payment keeps is taken off it by a reduction
-     *       ({@code DELIVERY_FAILED}: the delivery it was charged for did not happen), drawn up for the accountant to
-     *       issue - an issued invoice is never changed, and only a reduction states the fee is not owed.</li>
+     *       {@code tg_einvoice_rest_plate_once} a plate fee on one invoice).</li>
      * </ul>
+     *
+     * <p>No shipping fee is waived any more (owner decision 18/12/2026), so a rest invoice never carries more of it than
+     * is owed and is never reduced for a waiver; the reductions drawn up for one before stay as they are.</p>
      *
      * <h2>Why an original of its own, and why dated the day the order's rest was closed</h2>
      *
@@ -382,8 +372,8 @@ public class EInvoiceDrafts {
      *
      * @param closedAt when the order's rest was closed: the invoice's date and the day of its VAT rate; now when the
      *                 accountant draws it up by hand
-     * @return the new rest invoice, else the new reduction of a rest invoice ({@code created} true), else the rest
-     *         invoice standing ({@code created} false); empty when the order has none and nothing is owed
+     * @return the new rest invoice ({@code created} true), else the rest invoice standing ({@code created} false); empty
+     *         when the order has none and nothing is owed
      * @throws BusinessException {@code EINVOICE_NOT_INVOICEABLE} for an order not priced in dong;
      *         {@code SELLER_PROFILE_UNAVAILABLE} while the seller is not configured
      */
@@ -412,24 +402,13 @@ public class EInvoiceDrafts {
             EInvoice draft = invoices.findByIdForUpdate(unissued.get().id()).orElseThrow();
             if ((draft.status() != EInvoiceStatus.DRAFT && draft.status() != EInvoiceStatus.REJECTED)
                     || carries(draft, rest)) {
-                // Kept as it is; shipping fee issued rest invoices over-carry is taken off them all the same. Before,
-                // an over-carry voided and drew up again a draft that carried just what it should - on every call
-                // while a share waited for the provider's portal (confirmation audit CF-4, CF-10).
-                Optional<EInvoice.Snapshot> reduction = rest.overCarried().signum() > 0
-                        ? reduceRest(order, rests, rest.overCarried(), closedAt) : Optional.empty();
-                return Optional.of(reduction.map(drawn -> new DrawnUp(drawn, true))
-                        .orElseGet(() -> new DrawnUp(draft.snapshot(), false)));
+                return Optional.of(new DrawnUp(draft.snapshot(), false));
             }
             voidUnissued(draft, "The rest of the order's fees changed since this invoice was drawn up: drawn up again");
             log.info("E-invoice {} of the rest of the fees of order {} voided: the rest changed since it was drawn up",
                     LogSafe.text(draft.code()), LogSafe.text(order.orderNumber()));
         }
-        Optional<EInvoice.Snapshot> reduction = rest.overCarried().signum() > 0
-                ? reduceRest(order, rests, rest.overCarried(), closedAt) : Optional.empty();
         if (!rest.toDrawUp()) {
-            if (reduction.isPresent()) {
-                return Optional.of(new DrawnUp(reduction.get(), true));
-            }
             return rests.issued().stream().findFirst().map(standing -> new DrawnUp(standing.snapshot(), false));
         }
         if (!EInvoice.VND.equals(order.currency())) {
@@ -539,123 +518,6 @@ public class EInvoiceDrafts {
                 BigDecimal::add));
         return onDraft.keySet().equals(owed.keySet()) && onDraft.entrySet().stream()
                 .allMatch(entry -> entry.getValue().compareTo(owed.get(entry.getKey())) == 0);
-    }
-
-    /**
-     * Of {@code over} - shipping fee the order's issued rest invoices carry beyond what payment keeps - what each rest
-     * invoice takes, the latest first, and whether a reduction drawn up here can take it off or only one made on the
-     * provider's portal (confirmation audit CF-4, CF-10). The one rule {@link #reduceRest} and the portal record
-     * ({@code EInvoicePortalReductions}) both apply, so what the record takes is what the draw-up left to it.
-     *
-     * <ul>
-     *   <li>A rest invoice not issued, without a shipping fee line, or carrying none of it any more takes nothing;</li>
-     *   <li>one with a replacement in progress waits for it (Q-9) and takes nothing now;</li>
-     *   <li>a replacement in force is never adjusted (Q-9; TT 91/2026 Điều 10 khoản 6 điểm a): its share is the
-     *       portal's;</li>
-     *   <li>an original whose reduction of this kind the accountant voided as no provider could send it (an old
-     *       provider's invoice, HĐ-5; or refused for good) is the portal's too - drawn up again, it would only be
-     *       voided again, for ever, with the order waiting on it;</li>
-     *   <li>every other rest invoice is reduced here.</li>
-     * </ul>
-     */
-    static List<RestShare> restShares(EInvoiceRepository invoices, RestInvoices rests, BigDecimal over) {
-        List<RestShare> shares = new ArrayList<>();
-        BigDecimal left = over;
-        for (EInvoice rest : rests.issued()) {
-            if (left.signum() <= 0) {
-                break;
-            }
-            BigDecimal carried = shippingOn(rest).add(rests.reducedOf().getOrDefault(rest.id(), BigDecimal.ZERO));
-            boolean hasLine = rest.lines().stream()
-                    .anyMatch(candidate -> candidate.feeKind() == EInvoiceLine.FeeKind.SHIPPING_FEE);
-            if (rest.status() != EInvoiceStatus.ISSUED || !hasLine || carried.signum() <= 0
-                    || invoices.correctionsOf(rest.id()).liveReplacement()) {
-                continue;
-            }
-            BigDecimal take = left.min(carried);
-            boolean onPortal = rest.type() == EInvoiceType.REPLACEMENT
-                    || invoices.hasVoidedUnsendableReversal(rest.id());
-            shares.add(new RestShare(rest, take, onPortal));
-            left = left.subtract(take);
-        }
-        return shares;
-    }
-
-    /** What rest invoice {@code rest} takes of the over-carry ({@link #restShares}), and where it is taken off. */
-    record RestShare(EInvoice rest, BigDecimal take, boolean onPortal) {
-    }
-
-    /**
-     * What of the shipping fee waived since rest invoice {@code restId} was issued only a reduction made on the
-     * provider's portal can take off it now ({@link #restShares}); 0 when nothing, or when a reduction drawn up here
-     * takes it. What the portal record of a rest invoice takes off - its shipping fee line, by that much, never its
-     * plate fees (confirmation audit CF-4, CF-10).
-     */
-    static BigDecimal portalShareOf(EInvoiceRepository invoices, OrderShippingFee order, UUID restId) {
-        RestInvoices rests = RestInvoices.of(invoices, order.orderId());
-        BigDecimal over = feeRest(order, invoices.invoicedOfOrder(order.orderId()), rests.reduced(), rests.shipping())
-                .overCarried();
-        if (over.signum() <= 0) {
-            return BigDecimal.ZERO;
-        }
-        return restShares(invoices, rests, over).stream()
-                .filter(share -> share.onPortal() && share.rest().id().equals(restId))
-                .map(RestShare::take).findFirst().orElse(BigDecimal.ZERO);
-    }
-
-    /**
-     * Takes {@code over} - shipping fee the order's issued rest invoices carry beyond what payment keeps - off them,
-     * the latest first ({@link #restShares}), each by a draft reduction of its shipping fee line ({@code
-     * DELIVERY_FAILED}: what it charged for was not delivered, Q-19), dated the day it is drawn up and re-dated to the
-     * day it is issued (Q-1). A share only the provider's portal can take off - a replacement, or an original whose
-     * reduction no provider could send - is told to the accountants ({@code REDUCE_ON_PROVIDER_PORTAL}), and the order
-     * waits until it is recorded ({@code EInvoicePortalReductions}): its rest is still outstanding, as
-     * {@link #feeRestOf} measures it. So is a rest invoice being replaced, waited for.
-     *
-     * @return the last reduction drawn up; empty when none could be
-     */
-    private Optional<EInvoice.Snapshot> reduceRest(OrderShippingFee order, RestInvoices rests, BigDecimal over,
-                                                   Instant on) {
-        List<EInvoice> issuedRests = rests.issued();
-        ResourceBundle t = ResourceBundle.getBundle("i18n.messages", Locale.forLanguageTag("vi"));
-        LocalDate day = BusinessCalendar.date(on != null ? on : clock.instant());
-        BigDecimal left = over;
-        Optional<EInvoice.Snapshot> last = Optional.empty();
-        for (RestShare share : restShares(invoices, rests, over)) {
-            left = left.subtract(share.take());
-            EInvoice rest = invoices.findByIdForUpdate(share.rest().id()).orElseThrow();
-            if (share.onPortal()) {
-                log.warn("Order {}: {} of the shipping fee its rest invoice {} carries is waived and is reduced on the "
-                        + "provider's portal", LogSafe.text(order.orderNumber()), share.take(), LogSafe.text(rest.code()));
-                events.publishEvent(new EInvoiceNeedsAttention(rest.id(), rest.code(), rest.orderId(),
-                        order.orderNumber(), EInvoiceNeedsAttention.Cause.REDUCE_ON_PROVIDER_PORTAL, null,
-                        rest.submittedAt(), rest.issueDueAt()));
-                continue;
-            }
-            EInvoiceLine line = rest.lines().stream()
-                    .filter(candidate -> candidate.feeKind() == EInvoiceLine.FeeKind.SHIPPING_FEE).findFirst()
-                    .orElseThrow();
-            EInvoiceLine off = line.corrected(Identifiers.newId(), 1, -1, null, line.unit(), share.take(),
-                    line.taxRate(), line.itemName());
-            EInvoice adjustment = EInvoice.drawUpAdjustment(Identifiers.newId(), invoices.nextCode(day), rest,
-                    CorrectionBasis.DELIVERY_FAILED,
-                    t.getString("einvoice.correction.shippingFeeWaived").formatted(order.orderNumber()),
-                    rest.buyer(), List.of(off), day, null, List.of(), invoices.correctionsOf(rest.id()));
-            last = Optional.of(invoices.save(adjustment).snapshot());
-            log.info("E-invoice {}: {} of the shipping fee its rest invoice {} carries is taken off - payment waived "
-                    + "it since", LogSafe.text(last.get().code()), share.take(), LogSafe.text(rest.code()));
-        }
-        if (left.signum() > 0) {
-            EInvoice standing = issuedRests.isEmpty() ? null : issuedRests.getFirst();
-            log.warn("Order {}: {} of the shipping fee its rest invoices carry is waived and could not be taken off "
-                    + "here", LogSafe.text(order.orderNumber()), left);
-            if (standing != null) {
-                events.publishEvent(new EInvoiceNeedsAttention(standing.id(), standing.code(), standing.orderId(),
-                        order.orderNumber(), EInvoiceNeedsAttention.Cause.REDUCE_ON_PROVIDER_PORTAL, null,
-                        standing.submittedAt(), standing.issueDueAt()));
-            }
-        }
-        return last;
     }
 
     /**
@@ -2050,11 +1912,9 @@ public class EInvoiceDrafts {
                 name = fee.reason() == null ? t.getString("einvoice.line.cartonSurcharge").formatted(fee.sku())
                         : t.getString("einvoice.line.cartonSurchargeWithReason").formatted(fee.sku(), fee.reason());
             } else {
-                // Q-19: the share waived for shipments that came back is not invoiced - payment does not collect it -
-                // and the rest is shared by the goods' value, as payment waives it, so no invoice carries more than
-                // is collected; in pieces only for a caller that gives no value.
-                BigDecimal owed = FeeAllocation.shippingFeeOwed(fee.amount(), delivered.shippingFeeWaiver().feeGross(),
-                        delivered.shippingFeeWaiver().waived());
+                // A legacy shipping fee line (orders signed before 18/12/2026), owed whole - no share is waived any
+                // more - shared by the goods' value; in pieces only for a caller that gives no value.
+                BigDecimal owed = fee.amount().setScale(0, RoundingMode.HALF_UP);
                 DeliveredShipment.ShippingBasis basis = delivered.shippingBasis();
                 if (basis != null) {
                     // Pricing round 2 item 11: the lines' shipping surcharges made the fee, so it is shared by them -

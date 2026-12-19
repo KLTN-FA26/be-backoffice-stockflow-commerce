@@ -27,14 +27,16 @@ public class QuoteSupplementService {
     }
 
     /**
-     * §6.2: the supplementary quote of the order {@code baseQuoteId} became, opened with every order line kept - or
+     * §6.2: the supplementary quote of the order {@code baseQuoteId} became, drawn from the COSTED SUPPLEMENT pricing
+     * request {@code pricingRequestId} of that order (D16; its added and changed lines), every other order line kept - or
      * the one already open (at most one per order, {@code uk_quote_supplement_live}).
      *
      * @throws com.stockflow.common.error.BusinessException 409 {@code QUOTE_SUPPLEMENT_NOT_ALLOWED} with
      *                                                      {@code details.reason}
      */
     @Auditable(action = AuditAction.CREATE, resourceType = "quote", resourceId = "#result?.id()")
-    public QuoteView open(CurrentUser user, UUID baseQuoteId, UUID requestId, Instant validUntil) {
-        return quotes.openSupplement(user, baseQuoteId, requestId, validUntil);
+    public QuoteView open(CurrentUser user, UUID baseQuoteId, UUID requestId, Instant validUntil,
+                          UUID pricingRequestId) {
+        return quotes.openSupplement(user, baseQuoteId, requestId, validUntil, pricingRequestId);
     }
 }

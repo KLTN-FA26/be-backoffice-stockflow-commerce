@@ -45,7 +45,6 @@ class OrderModuleTest {
     @MockitoBean com.stockflow.notification.api.EInvoiceDirectory einvoiceDirectoryMock;
     // Role screens wave 2 (SE2): order's own SPI for a quote's vehicles, implemented by fulfillment, which depends on
     // order and is not booted here.
-    @MockitoBean com.stockflow.order.spi.QuoteShippingEstimator quoteShippingEstimatorMock;
 
     @Test
     @DisplayName("order starts and answers through its api with the other modules absent")
