@@ -379,11 +379,13 @@ public final class PricingRequest {
      * date ({@code ck_pricing_request_dates}, as a quote's).
      */
     private static void requireDates(Draft draft) {
+        // Draft took the dates with List.copyOf, which refuses a null one: there is none to look for here, and
+        // contains(null) on that immutable list would throw instead of answering.
         List<LocalDate> dates = draft.deliveryDates();
         if (dates.isEmpty()) {
             return;
         }
-        if (dates.size() > draft.batchCount() || dates.contains(null)) {
+        if (dates.size() > draft.batchCount()) {
             throw refused(ErrorCode.PRICING_REQUEST_BATCHES_INVALID, "deliveryDates",
                     "At most one delivery date per batch");
         }

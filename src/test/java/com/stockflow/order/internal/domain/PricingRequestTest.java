@@ -114,6 +114,29 @@ class PricingRequestTest {
     }
 
     @Test
+    void deliveryDatesAreCheckedNotThrownOn() {
+        LocalDate first = LocalDate.of(2027, 1, 10);
+        PricingRequest.Draft dated = new PricingRequest.Draft(CUSTOMER, null, PricingRequestSource.REORDER, null, null,
+                null, null, 2, first, List.of(first, first.plusDays(14)), address(), null,
+                List.of(line("SKU-A", 10, List.of(5, 5))), SALES);
+        PricingRequest request = PricingRequest.create(Identifiers.newId(), "YCG-20261221-0003", dated,
+                BusinessHours.standard(), 8, NOW);
+        assertThat(request.deliveryDates()).containsExactly(first, first.plusDays(14));
+
+        PricingRequest revision = request.revise(Identifiers.newId(), dated, "khach giu ngay", false,
+                BusinessHours.standard(), 8, NOW);
+        assertThat(revision.deliveryDates()).containsExactly(first, first.plusDays(14));
+
+        PricingRequest.Draft tooMany = new PricingRequest.Draft(CUSTOMER, null, PricingRequestSource.REORDER, null,
+                null, null, null, 1, first, List.of(first, first.plusDays(14)), address(), null,
+                List.of(line("SKU-A", 10, List.of(10))), SALES);
+        assertThatThrownBy(() -> PricingRequest.create(Identifiers.newId(), "YCG-20261221-0004", tooMany,
+                BusinessHours.standard(), 8, NOW))
+                .extracting(e -> ((BusinessException) e).errorCode())
+                .isEqualTo(ErrorCode.PRICING_REQUEST_BATCHES_INVALID);
+    }
+
+    @Test
     void aSkuTwiceIsRefused() {
         assertThatThrownBy(() -> PricingRequest.create(Identifiers.newId(), "YCG-20261221-0001",
                 draft(1, line("SKU-A", 10, List.of(10)), line("SKU-A", 2, List.of(2))), BusinessHours.standard(), 8,
