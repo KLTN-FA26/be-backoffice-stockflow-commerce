@@ -386,6 +386,53 @@ class PricingRequestIntegrationTest {
         assertThat(route.path("lines")).hasSize(((Number) legacy.get("line_count")).intValue());
     }
 
+    @Test
+    @DisplayName("a REORDER takes the design project of its lines' SKUs: routed, costed, quote drawn (201); lines "
+            + "of two projects are refused 409 PRICING_REQUEST_PROJECT_UNRESOLVED at confirmation")
+    void reorderQuoteTakesTheProjectOfItsSkus() throws Exception {
+        String first = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 50).sku();
+        String second = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 50).sku();
+        UUID project = ReferenceRows.designProject(jdbc, customer);
+
+        JsonNode created = data(send(Role.SALES_STAFF, sales, post(REQUESTS),
+                create(Identifiers.newId(), "REORDER", new java.util.TreeMap<>(Map.of(first, 10, second, 10))))
+                .andExpect(status().isCreated()));
+        UUID id = UUID.fromString(created.path("id").asText());
+        assertThat(jdbc.queryForObject("SELECT project_id FROM ordering.pricing_request WHERE id = ?", UUID.class, id))
+                .isEqualTo(project);
+        JsonNode lines = created.path("lines");
+        JsonNode routed = data(send(Role.PRODUCTION_COORDINATOR, coordinator, put(REQUESTS + "/" + id + "/route"),
+                Map.of("version", created.path("version").asLong(), "warehouseId", DemoData.WAREHOUSE_HCM, "lines",
+                        List.of(Map.of("lineId", lines.get(0).path("id").asText(), "producerId", producer),
+                                Map.of("lineId", lines.get(1).path("id").asText(), "producerId", producer))))
+                .andExpect(status().isOk()));
+        JsonNode costed = data(send(Role.ACCOUNTANT, accountant, post(REQUESTS + "/" + id + "/costs"),
+                Map.of("version", routed.path("version").asLong(), "lines", List.of(
+                        Map.of("lineId", lines.get(0).path("id").asText(), "unitCost", 1500),
+                        Map.of("lineId", lines.get(1).path("id").asText(), "unitCost", 1500))))
+                .andExpect(status().isOk()));
+        assertThat(costed.path("status").asText()).isEqualTo("COSTED");
+
+        JsonNode quote = data(send(Role.SALES_STAFF, sales, post(REQUESTS + "/" + id + "/quote"), Map.of())
+                .andExpect(status().isCreated()));
+        assertThat(quote.path("lines")).hasSize(2);
+        assertThat(jdbc.queryForObject("SELECT project_id FROM ordering.quote WHERE id = ?::uuid", UUID.class,
+                quote.path("id").asText())).isEqualTo(project);
+
+        UUID other = Identifiers.newId();
+        tx.executeWithoutResult(s -> {
+            jdbc.update("""
+                    INSERT INTO design.design_project (id, customer_id, owner_user_id, name, status, created_at)
+                    VALUES (?, ?, ?, 'Du an khac', 'ACTIVE', NOW())""", other, customer, account);
+            jdbc.update("UPDATE design.design_draft SET project_id = ? WHERE id = (SELECT draft_id FROM "
+                    + "design.design_snapshot WHERE id = (SELECT design_snapshot_id FROM product.customer_skus "
+                    + "WHERE sku = ?))", other, second);
+        });
+        send(Role.SALES_STAFF, sales, post(REQUESTS), create(Identifiers.newId(), "REORDER",
+                new java.util.TreeMap<>(Map.of(first, 10, second, 10)))).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("PRICING_REQUEST_PROJECT_UNRESOLVED"));
+    }
+
     // ---- helpers ----------------------------------------------------------------------------------------------------
 
     private JsonNode confirm(Map<String, Integer> cartons) throws Exception {

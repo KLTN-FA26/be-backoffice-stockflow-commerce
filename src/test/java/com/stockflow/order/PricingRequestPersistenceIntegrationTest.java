@@ -137,7 +137,7 @@ class PricingRequestPersistenceIntegrationTest {
         PricingRequest revision = tx.execute(s -> {
             PricingRequest locked = requests.findForUpdate(confirmed.id()).orElseThrow();
             PricingRequest next = locked.revise(Identifiers.newId(), new PricingRequest.Draft(DemoData.CUSTOMER_ID,
-                    null, locked.source(), null, null, null, null, 1, null, List.of(), locked.address(), "12 thung",
+                    locked.projectId(), locked.source(), null, null, null, null, 1, null, List.of(), locked.address(), "12 thung",
                     locked.lines().stream().map(l -> new PricingRequest.LineDraft(Identifiers.newId(),
                             l.customerSkuId(), l.sku(), l.designSnapshotId(), null, l.uomConversionId(),
                             l.unitsPerCarton(), 12, List.of(12), null)).toList(), locked.confirmedBy()),

@@ -486,6 +486,10 @@ public class PricingRequestService {
             default -> throw new IllegalStateException("unreachable");
         }
         requireActive(customer);
+        if (projectId == null && (command.source() == PricingRequestSource.REORDER
+                || command.source() == PricingRequestSource.REQUOTE)) {
+            projectId = projectOfLines(customer.customerId(), command.lines());
+        }
         PricingRequest.Draft draft = draftOf(user, customer.customerId(), projectId, command.source(),
                 command.sourceQuoteRequestId(), command.requotedFromQuoteId(), command.requotedFromOrderId(),
                 command.amendsOrderId(), command.batchCount(), command.requestedDeliveryDate(),
@@ -504,6 +508,36 @@ public class PricingRequestService {
         log.info("Pricing request {} confirmed for customer {} ({} line(s), {} batch(es))", number,
                 customer.customerId(), request.lines().size(), request.batchCount());
         return new Confirmed(get(user, request.id()), true);
+    }
+
+    /**
+     * The design project of a request that names no design request (a reorder, a requote of an order): the project its
+     * lines' SKUs are designed in, because a quote is of one project (Quote.draft) and a line outside it is refused
+     * (tg_quote_line_in_project). Only the customer's active SKUs are read: any other SKU is refused with its own error
+     * by the lines' validation that follows. Null when no line has a SKU to read, which that validation refuses too.
+     *
+     * @throws BusinessException {@code PRICING_REQUEST_PROJECT_UNRESOLVED} when the lines are in several projects or in none
+     */
+    private UUID projectOfLines(UUID customerId, List<LineInput> lines) {
+        List<String> skus = lines == null ? List.of() : lines.stream().map(LineInput::sku)
+                .filter(sku -> sku != null && !sku.isBlank()).distinct().toList();
+        if (skus.isEmpty()) {
+            return null;
+        }
+        Set<String> owned = customerSkus.activeOwnedBy(customerId, skus);
+        Map<String, SkuDesign> designs = skuDesigns.ofSkus(skus.stream().filter(owned::contains).toList());
+        Set<UUID> projects = new java.util.LinkedHashSet<>();
+        for (SkuDesign design : designs.values()) {
+            if (design.projectId() != null) {
+                projects.add(design.projectId());
+            }
+        }
+        if (projects.size() != 1 && !owned.isEmpty()) {
+            throw new BusinessException(ErrorCode.PRICING_REQUEST_PROJECT_UNRESOLVED, "The lines are of "
+                    + projects.size() + " design projects; a quote is of one", List.of(),
+                    Map.of("projectIds", projects.stream().map(UUID::toString).toList()));
+        }
+        return projects.isEmpty() ? null : projects.iterator().next();
     }
 
     // ---- revising (§2.6) --------------------------------------------------------------------------------------------

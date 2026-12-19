@@ -25,6 +25,7 @@ class PricingRequestTest {
 
     static final Instant NOW = Instant.parse("2026-12-21T02:00:00Z"); // a Monday, 09:00 in Vietnam
     static final UUID CUSTOMER = Identifiers.newId();
+    static final UUID PROJECT = Identifiers.newId();
     static final UUID SALES = Identifiers.newId();
     static final UUID COORDINATOR = Identifiers.newId();
     static final UUID ACCOUNTANT = Identifiers.newId();
@@ -42,7 +43,7 @@ class PricingRequestTest {
     }
 
     static PricingRequest.Draft draft(int batches, PricingRequest.LineDraft... lines) {
-        return new PricingRequest.Draft(CUSTOMER, null, PricingRequestSource.REORDER, null, null, null, null, batches,
+        return new PricingRequest.Draft(CUSTOMER, PROJECT, PricingRequestSource.REORDER, null, null, null, null, batches,
                 null, List.of(), address(), null, List.of(lines), SALES);
     }
 
@@ -90,7 +91,7 @@ class PricingRequestTest {
     }
 
     static PricingRequest.Draft belowMoq(String note) {
-        return new PricingRequest.Draft(CUSTOMER, null, PricingRequestSource.REORDER, null, null, null, null, 1, null,
+        return new PricingRequest.Draft(CUSTOMER, PROJECT, PricingRequestSource.REORDER, null, null, null, null, 1, null,
                 List.of(), address(), null, List.of(line("SKU-A", 2, List.of(2))), SALES, note, List.of("SKU-A"));
     }
 
@@ -116,7 +117,7 @@ class PricingRequestTest {
     @Test
     void deliveryDatesAreCheckedNotThrownOn() {
         LocalDate first = LocalDate.of(2027, 1, 10);
-        PricingRequest.Draft dated = new PricingRequest.Draft(CUSTOMER, null, PricingRequestSource.REORDER, null, null,
+        PricingRequest.Draft dated = new PricingRequest.Draft(CUSTOMER, PROJECT, PricingRequestSource.REORDER, null, null,
                 null, null, 2, first, List.of(first, first.plusDays(14)), address(), null,
                 List.of(line("SKU-A", 10, List.of(5, 5))), SALES);
         PricingRequest request = PricingRequest.create(Identifiers.newId(), "YCG-20261221-0003", dated,
@@ -127,7 +128,7 @@ class PricingRequestTest {
                 BusinessHours.standard(), 8, NOW);
         assertThat(revision.deliveryDates()).containsExactly(first, first.plusDays(14));
 
-        PricingRequest.Draft tooMany = new PricingRequest.Draft(CUSTOMER, null, PricingRequestSource.REORDER, null,
+        PricingRequest.Draft tooMany = new PricingRequest.Draft(CUSTOMER, PROJECT, PricingRequestSource.REORDER, null,
                 null, null, null, 1, first, List.of(first, first.plusDays(14)), address(), null,
                 List.of(line("SKU-A", 10, List.of(10))), SALES);
         assertThatThrownBy(() -> PricingRequest.create(Identifiers.newId(), "YCG-20261221-0004", tooMany,
@@ -314,7 +315,7 @@ class PricingRequestTest {
                 Identifiers::newId, ACCOUNTANT, NOW);
 
         PricingRequest same = PricingRequest.create(Identifiers.newId(), "YCG-20261221-0008",
-                new PricingRequest.Draft(CUSTOMER, null, PricingRequestSource.REORDER, null, null, null, null, 1, null,
+                new PricingRequest.Draft(CUSTOMER, PROJECT, PricingRequestSource.REORDER, null, null, null, null, 1, null,
                         List.of(), address(), null, earlier.lines().stream().map(l -> new PricingRequest.LineDraft(
                                 Identifiers.newId(), l.customerSkuId(), l.sku(), l.designSnapshotId(), null,
                                 l.uomConversionId(), l.unitsPerCarton(), l.cartons(), l.batchCartons(), null))

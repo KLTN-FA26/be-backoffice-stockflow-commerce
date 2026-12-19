@@ -212,6 +212,11 @@ class QuoteService implements Quotes {
                 .map(line -> new Line(line.sku(), line.cartons(), List.of(), true, line.batchCartons(), null, null,
                         line.amendsOrderLineId()))
                 .toList(), request.requestedDeliveryDate(), List.of(), request.batchCount(), null, null, null, null);
+        if (request.projectId() == null) {
+            // Confirmation resolves it (PricingRequestService.projectOfLines); a row from before that has none.
+            throw new BusinessException(ErrorCode.PRICING_REQUEST_PROJECT_UNRESOLVED, "Pricing request "
+                    + request.requestNumber() + " names no design project");
+        }
         Quote.Offer offer = offer(request.customerId(), request.projectId(), draft, PlateFeeScope.NEW, request);
         requireActiveSkus(null, offer);
         Quote quote = Quote.drawFrom(Identifiers.newId(), quotes.nextNumber(today()), requestKey, request, offer,

@@ -316,8 +316,10 @@ public final class PricingRequest {
                     && (d.requotedFromQuoteId() == null) != (d.requotedFromOrderId() == null);
             case SUPPLEMENT -> d.amendsOrderId() != null && d.sourceQuoteRequestId() == null
                     && d.requotedFromQuoteId() == null && d.requotedFromOrderId() == null;
+            // A quote is of one design project (Quote.draft), and a reorder has no design request to name it: Sales'
+            // confirmation resolves it from the lines' SKUs, so a reorder without one cannot be drawn into a quote.
             case REORDER -> d.sourceQuoteRequestId() == null && d.requotedFromQuoteId() == null
-                    && d.requotedFromOrderId() == null && d.amendsOrderId() == null;
+                    && d.requotedFromOrderId() == null && d.amendsOrderId() == null && d.projectId() != null;
         };
         if (!ok) {
             throw new IllegalArgumentException("a " + d.source() + " request does not name these sources");

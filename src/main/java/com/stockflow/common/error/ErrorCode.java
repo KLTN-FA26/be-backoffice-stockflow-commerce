@@ -484,6 +484,11 @@ public enum ErrorCode {
      * not approved. {@code details.reason}, {@code details.designIds}.
      */
     PRICING_REQUEST_SOURCE_INVALID("A pricing request cannot be drawn from this", 422),
+    /**
+     * A reorder (or a requote of an order) names no design request, so its quote's project is the one design project
+     * its lines' SKUs are in; refused 409 when they are in several projects (details {@code projectIds}), or in none.
+     */
+    PRICING_REQUEST_PROJECT_UNRESOLVED("The lines of this pricing request are not all of one design project", 409),
     /** A line twice, a SKU not the customer's or not active, cartons below the method's minimum (field errors). */
     PRICING_REQUEST_LINES_INVALID("The pricing request's lines are not valid", 400),
     /** The delivery batches break DeliveryBatchSplit's rules (field errors {@code lines[i].batchCartons}). */

@@ -93,7 +93,8 @@ public final class PricingRequests {
      * confirmed now by a staff user: AWAITING_ROUTE.
      */
     public PricingRequest confirmed(UUID customerId, List<Line> lines, int batches, PricingDeliveryAddress address) {
-        return confirmed(customerId, null, lines, batches, address);
+        // A reorder is of one design project (the customer's test project), as confirmation resolves it from the SKUs.
+        return confirmed(customerId, ReferenceRows.designProject(jdbc, customerId), lines, batches, address);
     }
 
     /** {@link #confirmed(UUID, List, int, PricingDeliveryAddress)} for the design project {@code projectId}. */
