@@ -53,7 +53,7 @@ class ProducerRepositoryAdapter implements ProducerRepository, ProducerSearch {
         }
         entity.apply(p.name(), p.contactName(), p.contactPhone(), p.email(), p.channel(), p.standardLeadDays(),
                 p.status(), p.note());
-        entity.applyAddress(p.address());
+        entity.applyAddress(p.address(), p.latitude(), p.longitude());
         entity.declarePrintMethods(p.printMethods().entrySet().stream()
                 .map(m -> new ProducerPrintMethodJpaEmbeddable(m.getKey(), m.getValue().minOrderQuantity(),
                         m.getValue().leadTimeDays()))
@@ -74,7 +74,7 @@ class ProducerRepositoryAdapter implements ProducerRepository, ProducerSearch {
 
     private static Producer toDomain(ProducerJpaEntity e) {
         return new Producer(e.getId(), e.getCode(), e.getName(), e.getContactName(), e.getContactPhone(), e.getEmail(),
-                e.getChannel(), e.getStandardLeadDays(), e.getStatus(), e.getNote(), e.getAddress(), printMethodsOf(e),
+                e.getChannel(), e.getStandardLeadDays(), e.getStatus(), e.getNote(), e.getAddress(), e.getLatitude(), e.getLongitude(), printMethodsOf(e),
                 e.getVersion());
     }
 

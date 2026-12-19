@@ -19,6 +19,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -76,22 +77,25 @@ public class ProducerService {
     @Auditable(action = AuditAction.CREATE, resourceType = "producer", resourceId = "#result?.id()")
     public Producer register(String code, Producer.Details details, Set<UUID> printMethodIds,
                              Map<UUID, ProducerPrintTerms> printMethods) {
-        return register(code, details, printMethodIds, printMethods, null);
+        return register(code, details, printMethodIds, printMethods, null, null, null);
     }
 
     /**
      * Quote rework 18/12 (HOP-DONG-API §9): with the address goods are collected from, which a route needs - a
-     * producer without one is not routable ({@link Producer#routable()}). Required on the HTTP body; the service
-     * overloads without it stay for fixtures registering producers no route names.
+     * producer without one is not routable ({@link Producer#routable()}) - and, since 19/12, the point Goong gave it.
+     * Required on the HTTP body; the service overloads without them stay for fixtures registering producers no route
+     * names.
      *
-     * @param address where goods are collected; null leaves it unset
+     * @param address   where goods are collected; null leaves it unset (and the point with it)
+     * @param latitude  the address's point, with {@code longitude} or neither ({@link Producer#changeAddress})
      */
     @Auditable(action = AuditAction.CREATE, resourceType = "producer", resourceId = "#result?.id()")
     public Producer register(String code, Producer.Details details, Set<UUID> printMethodIds,
-                             Map<UUID, ProducerPrintTerms> printMethods, String address) {
+                             Map<UUID, ProducerPrintTerms> printMethods, String address, BigDecimal latitude,
+                             BigDecimal longitude) {
         Producer producer = Producer.register(code, details);
         if (address != null) {
-            producer.changeAddress(address);
+            producer.changeAddress(address, latitude, longitude);
         }
         declare(producer, printMethodIds, printMethods);
         if (producers.codeTaken(producer.code())) {
@@ -133,16 +137,18 @@ public class ProducerService {
     @Auditable(action = AuditAction.UPDATE, resourceType = "producer", resourceId = "#id")
     public Producer update(UUID id, long version, Producer.Details details, Producer.Status status,
                            Set<UUID> printMethodIds, Map<UUID, ProducerPrintTerms> printMethods) {
-        return update(id, version, details, status, printMethodIds, printMethods, null);
+        return update(id, version, details, status, printMethodIds, printMethods, null, null, null);
     }
 
     /**
-     * Quote rework 18/12 (HOP-DONG-API §9): an edit carrying the producer's address.
+     * Quote rework 18/12 (HOP-DONG-API §9): an edit carrying the producer's address and, since 19/12, its point.
      *
-     * @param address where goods are collected; null keeps the one recorded
+     * @param address  where goods are collected; null keeps the one recorded, and its point
+     * @param latitude the new address's point, with {@code longitude} or neither ({@link Producer#changeAddress})
      */
     public Producer update(UUID id, long version, Producer.Details details, Producer.Status status,
-                           Set<UUID> printMethodIds, Map<UUID, ProducerPrintTerms> printMethods, String address) {
+                           Set<UUID> printMethodIds, Map<UUID, ProducerPrintTerms> printMethods, String address,
+                           BigDecimal latitude, BigDecimal longitude) {
         Producer producer = find(id);
         if (producer.version() != version) {
             throw new BusinessException(ErrorCode.OPTIMISTIC_LOCK,
@@ -150,7 +156,7 @@ public class ProducerService {
         }
         producer.edit(details);
         if (address != null) {
-            producer.changeAddress(address);
+            producer.changeAddress(address, latitude, longitude);
         }
         if (status != null) {
             producer.changeStatus(status);
