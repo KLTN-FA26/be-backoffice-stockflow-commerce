@@ -20,9 +20,12 @@ public interface OrderAddressChangeJpaRepository extends BaseJpaRepository<Order
 
     /**
      * Accounting's worklist (owner decision 18/12/2026): the changes after signing whose surcharge is still to enter,
-     * oldest first - the partial index {@code ix_order_address_change_surcharge_pending}.
+     * oldest first - the partial index {@code ix_order_address_change_surcharge_pending}; none of a cancelled order,
+     * which takes no surcharge (decision of 19/12/2026).
      */
     @Query("SELECT c FROM OrderAddressChangeJpaEntity c WHERE c.contractSigned = true AND c.surchargeEnteredAt IS NULL "
+            + "AND NOT EXISTS (SELECT 1 FROM OrderJpaEntity o WHERE o.id = c.orderId "
+            + "AND o.status = com.stockflow.order.api.OrderStatus.CANCELLED) "
             + "ORDER BY c.changedAt ASC, c.id ASC")
     List<OrderAddressChangeJpaEntity> findSurchargePending(Pageable page);
 

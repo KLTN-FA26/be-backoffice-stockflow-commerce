@@ -825,6 +825,7 @@ public class DeliveryFailureService {
             throw new BusinessException(ErrorCode.DELIVERY_FAILURE_CASE_NOT_FOUND, "No delivery failure case " + caseId
                     + " of order " + orderId);
         }
+        requireNotCancelled(order);
         if (failure.version() != version) {
             throw new BusinessException(ErrorCode.OPTIMISTIC_LOCK, ("Delivery failure case %s changed since it was read "
                     + "(version %d, now %d)").formatted(caseId, version, failure.version()));
@@ -862,8 +863,22 @@ public class DeliveryFailureService {
     }
 
     /**
+     * Decision of 19/12/2026: the Accountant enters no fee on a cancelled order (orders in every other status, completed
+     * included, take it as before). Stated again by {@code ordering.check_delivery_failure_decision} and
+     * {@code ordering.check_order_address_change_surcharge_entry}.
+     *
+     * @throws BusinessException 409 {@code ORDER_FEE_ENTRY_ORDER_CANCELLED}
+     */
+    static void requireNotCancelled(Order order) {
+        if (order.status() == OrderStatus.CANCELLED) {
+            throw new BusinessException(ErrorCode.ORDER_FEE_ENTRY_ORDER_CANCELLED, ("Order %s is cancelled: no fee is "
+                    + "entered on it").formatted(order.orderNumber()));
+        }
+    }
+
+    /**
      * Accounting's worklist (owner decision 18/12/2026): the GT cases with a redelivery fee still to enter, oldest
-     * decision first, at most 200.
+     * decision first, at most 200; none of a cancelled order (decision of 19/12/2026).
      *
      * @param warehouses the caller's warehouse limit; null: none
      */

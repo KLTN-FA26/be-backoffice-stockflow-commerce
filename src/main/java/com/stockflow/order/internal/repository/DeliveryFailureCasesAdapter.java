@@ -434,7 +434,10 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
         // (one carried out and failed again, then the next, GT-30): EXISTS keeps it once.
         String pending = "FROM ordering.delivery_failure_decision d WHERE d.case_id = c.id AND d.fee_expected"
                 + " AND d.fee_entered_at IS NULL AND d.withdrawn_at IS NULL";
-        StringBuilder where = new StringBuilder("WHERE NOT c.legacy AND EXISTS (SELECT 1 " + pending + ")");
+        // Decision of 19/12/2026: a cancelled order takes no fee, so its decisions leave the list.
+        StringBuilder where = new StringBuilder("WHERE NOT c.legacy AND EXISTS (SELECT 1 " + pending + ")"
+                + " AND NOT EXISTS (SELECT 1 FROM ordering.customer_order o WHERE o.id = c.order_id"
+                + " AND o.status = 'CANCELLED')");
         if (warehouses != null) {
             where.append(" AND c.warehouse_id IN (:warehouses)");
             parameters.put("warehouses", warehouses);

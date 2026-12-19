@@ -201,6 +201,7 @@ class ShippingAddressChangeService implements ShippingAddressChanges {
         OrderAddressChangeJpaEntity row = changes.findById(changeId).filter(c -> c.getOrderId().equals(orderId))
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, ("No address change %s of order %s")
                         .formatted(changeId, orderId)));
+        DeliveryFailureService.requireNotCancelled(order);
         if (!row.isContractSigned()) {
             throw new BusinessException(ErrorCode.ORDER_ADDRESS_CHANGE_SURCHARGE_NOT_EXPECTED, ("Order %s: the change "
                     + "was made before signing and has no surcharge").formatted(order.orderNumber()));

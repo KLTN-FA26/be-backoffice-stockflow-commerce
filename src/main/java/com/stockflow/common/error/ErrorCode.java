@@ -1155,6 +1155,11 @@ public enum ErrorCode {
     ORDER_ADDRESS_CHANGE_SURCHARGE_NOT_EXPECTED("This address change has no surcharge to enter", 409),
     /** Owner decision 18/12/2026: an address-change surcharge is entered once (0 included). */
     ORDER_ADDRESS_CHANGE_SURCHARGE_ALREADY_ENTERED("The surcharge of this address change was entered already", 409),
+    /**
+     * Decision of 19/12/2026: the Accountant enters no redelivery fee and no address-change surcharge on a cancelled
+     * order; such entries leave the two pending lists.
+     */
+    ORDER_FEE_ENTRY_ORDER_CANCELLED("The order is cancelled: no fee is entered on it", 409),
     /** SCRUM-466: a task is picked in one warehouse; the order's stock is held in more than one, or elsewhere. */
     FULFILLMENT_HOLDS_OUTSIDE_WAREHOUSE("Stock held for this order is in another warehouse", 409),
     /** SCRUM-267 (docs 07 step 6): the bin scanned is not the one this pick line takes its goods from. */
