@@ -459,4 +459,29 @@ class PlateFeeRuleTest {
         assertThat(charge.zone(new BigDecimal("1199999"))).isEqualTo(PriceZone.BELOW_FLOOR);
         assertThat(charge.zone(BigDecimal.ZERO)).as("a waiver is below the floor").isEqualTo(PriceZone.BELOW_FLOOR);
     }
+
+    @Test
+    @DisplayName("Decision of 19/12: the day the customer is told is the earliest keep-until of the chain the SKU prints "
+            + "with; worn by use, not made, per run or nothing limited by days - no day")
+    void keptUntilIsTheEarliestOfTheChain() {
+        LocalDate today = LocalDate.of(2027, 1, 10);
+        PlateSet baseSet = set(PlateSetCause.NEW_DESIGN, PlateSetStatus.IN_USE, false, false, null, null, 1_500_000);
+        PlateFeeRule.SetFacts base = new PlateFeeRule.SetFacts(baseSet, false, LocalDate.of(2027, 4, 24), false, null);
+        PlateFeeRule.SetFacts partial = new PlateFeeRule.SetFacts(set(PlateSetCause.PARTIAL, PlateSetStatus.IN_USE,
+                false, false, null, null, 600_000L, baseSet.id()), false, LocalDate.of(2027, 5, 25), false, base);
+        assertThat(PlateFeeRule.keptUntil(List.of(partial), today)).contains(LocalDate.of(2027, 4, 24));
+
+        PlateFeeRule.SetFacts pastItsDay = new PlateFeeRule.SetFacts(baseSet, true, LocalDate.of(2026, 12, 1), false,
+                null);
+        assertThat(PlateFeeRule.keptUntil(List.of(pastItsDay), today)).as("a day past stays")
+                .contains(LocalDate.of(2026, 12, 1));
+        PlateFeeRule.SetFacts worn = new PlateFeeRule.SetFacts(baseSet, true, LocalDate.of(2027, 4, 24), false, null);
+        PlateFeeRule.SetFacts onWorn = new PlateFeeRule.SetFacts(partial.set(), false, LocalDate.of(2027, 5, 25), false,
+                worn);
+        assertThat(PlateFeeRule.keptUntil(List.of(onWorn), today)).as("a worn base keeps nothing").isEmpty();
+        assertThat(PlateFeeRule.keptUntil(List.of(perRun()), today)).isEmpty();
+        assertThat(PlateFeeRule.keptUntil(List.of(notMade(PlateSetCause.NEW_DESIGN, 1_500_000)), today)).isEmpty();
+        assertThat(PlateFeeRule.keptUntil(List.of(inUse()), today)).as("not limited by days").isEmpty();
+        assertThat(PlateFeeRule.keptUntil(List.of(), today)).isEmpty();
+    }
 }

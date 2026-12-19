@@ -19,6 +19,13 @@ interface PlateFees {
     Map<String, List<PlateFeeRule.SetFacts>> feeFacts(Collection<String> skus);
 
     /**
+     * The day each SKU's plates are kept until, as the customer is told it ({@link PlateFeeRule#keptUntil}, decision
+     * of 19/12/2026): the one source of the back office's quote screen and the customer's portal. A SKU with no day to
+     * show is absent.
+     */
+    Map<String, java.time.LocalDate> keptUntil(Collection<String> skus);
+
+    /**
      * Order {@code orderId} carries the fee of each set of {@code charged} (set id to the SKU charged on it), under the
      * plate locks, after the order; refused 409 {@code QUOTE_PLATE_FEE_REORDER} when another order carries one. A making
      * {@code skus} print with that is still owed afterwards is told to the order's Sales and the Sales Managers

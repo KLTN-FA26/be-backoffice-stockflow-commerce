@@ -571,7 +571,8 @@ public interface Quotes {
      * @param amount        the fee on the quote; null when none
      * @param verdict       {@code AT_OR_ABOVE_SUGGESTED} or {@code BELOW_FLOOR}; null with no fee to measure
      * @param plateStatus   the set's status ({@code NOT_MADE}, {@code IN_USE}, {@code RETIRED}); null when sent
-     * @param keepUntil     the last day the set is kept; null when nothing limits it by days, or when sent
+     * @param keepUntil     the day the SKU's plates are kept until, as the customer's portal says it
+     *                      ({@code PlateFeeRule.keptUntil}); null when there is no day to show, or when sent
      */
     record PlateFeeCheck(String sku, String decision, String reason, BigDecimal floorAmount, BigDecimal prefillAmount,
                          BigDecimal amount, String verdict, boolean needsApproval, String cause, String plateStatus,

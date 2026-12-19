@@ -1385,6 +1385,8 @@ class QuoteService implements Quotes {
      */
     private List<PlateFeeCheck> plateChecks(Quote quote, Quote.Offer offer) {
         Map<String, PlateFeeRule.Verdict> verdicts = plateVerdicts(quote, offer);
+        // Decision of 19/12/2026: the day the plates are kept until is the customer portal's, from one method.
+        Map<String, java.time.LocalDate> keptUntil = verdicts.isEmpty() ? Map.of() : plates.keptUntil(verdicts.keySet());
         List<PlateFeeCheck> checks = new ArrayList<>();
         for (PlateFeeRule.Verdict verdict : verdicts.values()) {
             // SOAT-CODE-8 #2: a fee left as prefilled reads as the floor of now, which the send gives it.
@@ -1400,7 +1402,7 @@ class QuoteService implements Quotes {
             checks.add(new PlateFeeCheck(verdict.sku(), verdict.decision().name(), verdict.reason().name(),
                     verdict.floor(), verdict.prefill(), amount, zone, below,
                     set == null ? null : set.set().cause().name(), set == null ? null : set.set().status().name(),
-                    set == null ? null : set.keepUntil()));
+                    keptUntil.get(verdict.sku())));
         }
         return checks;
     }
