@@ -3434,9 +3434,9 @@ class FtlDispatchIntegrationTest {
     @Test
     @DisplayName("audit r3 LM-2 end to end (TT-5, GH-2/HĐ-3, GH-1): a plate fee and a shipping fee, two batches; batch 1 "
             + "delivered and invoiced, the rest closed and its fee rest invoiced; the delivery corrected to a failure "
-            + "and the shipment brought back - the plate fee goes on a second rest invoice, the shipping fee waived is "
-            + "taken off the issued rest invoice, the fee rest is invoiced again, and the order closes with its "
-            + "contract liquidated")
+            + "and the shipment brought back - the plate fee and the shipping fee batch 1 no longer carries go on a "
+            + "second rest invoice (nothing waived since 18/12/2026, the issued rest invoice stands), and the order "
+            + "closes with its contract liquidated")
     void theFeeRestIsDecidedAgainOnceTheDeliveryIsUndone() throws Exception {
         UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
         UUID accountant = staff("ACCOUNTANT");
@@ -3511,24 +3511,26 @@ class FtlDispatchIntegrationTest {
         issueEInvoice(firstReduced, accountant);
 
         // The goods come back; their receipt (P7a: what makes the shipment RETURNED) closes the case the failure opened
-        // and the order ends with nothing delivered: the whole shipping fee is waived (Q-19), the plate fee is still owed
-        // - and only the reversed invoice carried it.
+        // and the order ends with nothing delivered. No share of the shipping fee is waived any more (owner decision
+        // 18/12/2026 removed Q-19): the legacy fee line is owed whole, so R stands as issued and the second rest
+        // invoice carries the plate fee - only the reversed invoice carried it - and the part of the fee batch 1's
+        // reversed invoice no longer carries.
         assertThat(caseRow(caseOf(shipment))).containsEntry("status", "OPEN");
         assertThat(caseRow(receivedBack(shipment, null))).containsEntry("status", "CANCELLED");
 
-        UUID plate = awaitDraft(orderId, "a second rest invoice for the plate fee",
+        long restShipping = jdbc.queryForObject("SELECT amount::bigint FROM invoicing.einvoice_line "
+                + "WHERE einvoice_id = ? AND fee_kind = 'SHIPPING_FEE'", Long.class, rest);
+        UUID plate = awaitDraft(orderId, "a second rest invoice for the plate fee and the fee left",
                 "type = 'ORIGINAL' AND shipment_id IS NULL");
-        assertThat(jdbc.queryForList("SELECT fee_kind || ':' || sku || ':' || amount::bigint FROM "
+        assertThat(jdbc.queryForList("SELECT fee_kind || ':' || coalesce(sku, '') || ':' || amount::bigint FROM "
                 + "invoicing.einvoice_line WHERE einvoice_id = ?", String.class, plate))
-                .containsExactly("PLATE_FEE:" + cup.sku() + ":500000");
-        UUID restReduced = awaitDraft(orderId, "the reduction of the rest invoice",
-                "type = 'ADJUSTMENT' AND correction_basis = 'DELIVERY_FAILED' AND original_einvoice_id = ?", rest);
-        assertThat(jdbc.queryForObject("SELECT grand_total FROM invoicing.einvoice WHERE id = ?", BigDecimal.class,
-                restReduced)).as("the shipping fee R billed, no longer collected").isEqualByComparingTo(restTotal.negate());
+                .containsExactlyInAnyOrder("PLATE_FEE:" + cup.sku() + ":500000",
+                        "SHIPPING_FEE::" + (1_000_000 - restShipping));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM invoicing.einvoice WHERE original_einvoice_id = ?",
+                Long.class, rest)).as("R is never reduced: the fee it billed is still owed").isZero();
         assertThat(deliveryInvoices.shippingFeeUnissued(orderId)).as("the fee rest is not invoiced yet").isTrue();
 
         issueEInvoice(plate, accountant);
-        issueEInvoice(restReduced, accountant);
         assertThat(deliveryInvoices.shippingFeeUnissued(orderId)).as("the fee rest invoiced again").isFalse();
         var drafts = context.getBean(com.stockflow.invoicing.internal.service.EInvoiceDrafts.class);
         int before = einvoices(orderId).size();
@@ -3536,7 +3538,7 @@ class FtlDispatchIntegrationTest {
                 () -> drafts.drawUpShippingFeeRest(orderId, java.time.Instant.now()));
         assertThat(einvoices(orderId)).as("asked again, nothing new is drawn up").hasSize(before);
 
-        // The customer pays what is still owed - the plate fee - and the order closes once its delay has passed; nothing
+        // The customer pays what is still owed - the plate fee and the shipping fee - and the order closes once its delay has passed; nothing
         // was delivered, so its contract is LIQUIDATED.
         for (Map<String, Object> owed : jdbc.queryForList("""
                 SELECT id, amount - paid_amount - reduced_amount AS left FROM payment.installment

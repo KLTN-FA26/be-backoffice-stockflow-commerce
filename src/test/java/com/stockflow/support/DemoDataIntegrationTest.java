@@ -275,8 +275,11 @@ class DemoDataIntegrationTest {
                 .containsEntry("status", "CONFIRMED").containsEntry("from_route", true);
         assertThat(jdbc.queryForObject("SELECT status FROM ordering.route_change_request "
                 + "WHERE id = md5('demo:pricing:route-change:chain')::uuid", String.class)).isEqualTo("REQUESTED");
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.producer WHERE status = 'ACTIVE' "
-                + "AND address IS NULL", Long.class)).as("active producers with no address").isZero();
+        // The demo seed's own producers, by code: the column stays nullable for producers registered without one
+        // (ProducerService.register with no address), which other tests in the same database create and keep.
+        assertThat(jdbc.queryForList("SELECT code FROM ordering.producer WHERE code IN ('INDN', 'INLX') "
+                + "AND status = 'ACTIVE' AND address IS NOT NULL ORDER BY code", String.class))
+                .as("the demo producers are active and have an address").containsExactly("INDN", "INLX");
 
         for (String key : List.of("cost-cps", "cost-moq", "returned", "costed", "draft", "sent", "chain")) {
             Map<String, Object> request = row("""
