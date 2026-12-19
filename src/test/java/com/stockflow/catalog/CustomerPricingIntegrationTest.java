@@ -188,7 +188,7 @@ class CustomerPricingIntegrationTest {
 
         // Invalid prices are refused on the server, whoever negotiated them.
         for (String invalid : List.of("0", "10.5", "-5")) {
-            org.assertj.core.api.Assertions.assertThatThrownBy(() -> drawnQuotes.create(salesUser, buyer.customerId(), quote(buyer, sku, invalid)))
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> drawnQuotes.create(salesUser, buyer.customerId(), quote(sku, invalid)))
                     .isInstanceOfSatisfying(BusinessException.class,
                             e -> assertThat(e.errorCode()).as(invalid).isIn(ErrorCode.VALIDATION_FAILED,
                                     // 10.5 a piece: a carton price that gives no whole price a piece.
@@ -197,7 +197,7 @@ class CustomerPricingIntegrationTest {
 
         // Below the floor: Sales sends it, and it waits for the Sales Manager - still a draft.
         // What a send needs of its shipping (VC-2, VC-7, VC-9, VC-14): an address, a warehouse, surcharges, a budget.
-        Quotes.QuoteView created = sendable().prepare(salesUser, drawnQuotes.create(salesUser, buyer.customerId(), quote(buyer, sku, "800"),
+        Quotes.QuoteView created = sendable().prepare(salesUser, drawnQuotes.create(salesUser, buyer.customerId(), quote(sku, "800"),
                 java.util.Map.of(sku, 750L)));
         assertThat(created.lines().getFirst().tiers()).extracting(t -> t.unitPrice().longValue()).containsExactly(800L);
         mvc.perform(post("/api/v1/quotes/" + created.id() + "/sending").header("Authorization", "Bearer " + warehouse)
@@ -244,7 +244,7 @@ class CustomerPricingIntegrationTest {
                 .extracting(t -> t.unitPrice().longValue()).containsExactly(800L);
     }
 
-    private Quotes.Draft quote(Buyer buyer, String sku, String unitPrice) {
+    private Quotes.Draft quote(String sku, String unitPrice) {
         return (
                 new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null,
                         List.of(new Quotes.Line(sku, 1, List.of(new Quotes.Tier(1, new BigDecimal(unitPrice)))))));

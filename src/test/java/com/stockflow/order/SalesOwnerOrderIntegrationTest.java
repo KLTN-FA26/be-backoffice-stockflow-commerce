@@ -101,7 +101,7 @@ class SalesOwnerOrderIntegrationTest {
 
     // ---- fixtures ----------------------------------------------------------------------------------------------------
 
-    private Quotes.Draft draftFor(UUID customerId, String code) {
+    private Quotes.Draft draftFor(String code) {
         return (new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)),
                 null, List.of(new Quotes.Line(code, 3, List.of(new Quotes.Tier(1, new BigDecimal("3000")))))));
     }
@@ -151,7 +151,7 @@ class SalesOwnerOrderIntegrationTest {
     @Test
     @DisplayName("BR-25 / case 17: another salesperson drafts no quote for an owned customer; the refusal names the owner")
     void anotherSalespersonIsRefused() {
-        assertThatThrownBy(() -> drawnQuotes.create(other, customer, draftFor(customer, sku.sku())))
+        assertThatThrownBy(() -> drawnQuotes.create(other, customer, draftFor(sku.sku())))
                 .isInstanceOfSatisfying(BusinessException.class, refusal -> {
                     assertThat(refusal.errorCode()).isEqualTo(ErrorCode.CUSTOMER_OWNED_BY_OTHER_SALES);
                     assertThat(refusal.details()).containsEntry("salesOwnerId", owner.userId());
@@ -168,7 +168,7 @@ class SalesOwnerOrderIntegrationTest {
         owners.cover(owner.userId(), cover.userId(), today());
 
         for (CurrentUser allowed : List.of(owner, cover, manager)) {
-            Quotes.QuoteView drafted = drawnQuotes.create(allowed, customer, draftFor(customer, sku.sku()));
+            Quotes.QuoteView drafted = drawnQuotes.create(allowed, customer, draftFor(sku.sku()));
             assertThat(quoteOwner(drafted.id())).as("14 BR-26: the owner of the moment, whoever drafts")
                     .isEqualTo(owner.userId());
         }
@@ -180,7 +180,7 @@ class SalesOwnerOrderIntegrationTest {
         UUID unowned = tx.execute(s -> ReferenceRows.customer(entityManager));
         CustomerSkuRows.Issued itsSku = CustomerSkuRows.issue(jdbc, tx, entityManager, unowned, 10);
 
-        Quotes.QuoteView drafted = drawnQuotes.create(other, unowned, draftFor(unowned, itsSku.sku()));
+        Quotes.QuoteView drafted = drawnQuotes.create(other, unowned, draftFor(itsSku.sku()));
 
         assertThat(quoteOwner(drafted.id())).isNull();
         assertThat(jdbc.queryForObject("SELECT sales_owner_state FROM customer.customer WHERE id = ?", String.class,
@@ -192,7 +192,7 @@ class SalesOwnerOrderIntegrationTest {
     @DisplayName("BR-25 / case 11, case 27: once the customer moves, the old owner may no longer touch its quote, the "
             + "new one may; the quote keeps the owner it was drawn up under")
     void aTransferMovesWhoMayActNotWhoseSaleItWas() {
-        Quotes.QuoteView drafted = drawnQuotes.create(owner, customer, draftFor(customer, sku.sku()));
+        Quotes.QuoteView drafted = drawnQuotes.create(owner, customer, draftFor(sku.sku()));
         refused(() -> sendable().send(other, drafted.id(), drafted.version()));
         refused(() -> quotes.cancel(other, drafted.id(), drafted.version(), "not ours"));
 
@@ -209,7 +209,7 @@ class SalesOwnerOrderIntegrationTest {
     void aLockedOwnerBlocksNobody() {
         owners.lock(owner.userId());
 
-        Quotes.QuoteView drafted = drawnQuotes.create(other, customer, draftFor(customer, sku.sku()));
+        Quotes.QuoteView drafted = drawnQuotes.create(other, customer, draftFor(sku.sku()));
 
         assertThat(drafted.status()).isEqualTo(com.stockflow.order.internal.domain.QuoteStatus.DRAFT);
     }
@@ -358,7 +358,7 @@ class SalesOwnerOrderIntegrationTest {
     void theWorkloadBoard() {
         ConfirmedOrders.Confirmed order = confirmedOrders.confirmed(customer,
                 ConfirmedOrders.Line.cartons(sku, 10, PRICE));
-        drawnQuotes.create(owner, customer, draftFor(customer, sku.sku()));
+        drawnQuotes.create(owner, customer, draftFor(sku.sku()));
         BigDecimal total = jdbc.queryForObject("SELECT total_amount FROM ordering.customer_order WHERE id = ?",
                 BigDecimal.class, order.orderId());
 
