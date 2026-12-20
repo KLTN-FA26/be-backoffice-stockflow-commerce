@@ -88,7 +88,7 @@ class AfterSalesCardsAdapter implements AfterSalesCards {
                     order.customerId(), failure.shipmentId(), failure.status().name(),
                     failure.failureReason() == null ? null : failure.failureReason().name(),
                     redelivery == null ? null : redelivery.mode() == RedeliveryMode.OWN_TRIP ? "ALONE" : "WITH_BATCH",
-                    rides, redelivery == null ? null : redelivery.feeGross(), VND, failure.redeliveryShipmentId(),
+                    rides, feeGross(failure), VND, failure.redeliveryShipmentId(),
                     latest(failure.closedAt(), failure.redeliveredAt(), failure.decidedAt(), failure.goodsBackAt(),
                             failure.openedAt()),
                     !failure.status().isClosed() && failure.awaitingReceipt(), dueAt(order, failure),
@@ -97,6 +97,19 @@ class AfterSalesCardsAdapter implements AfterSalesCards {
                     batches.batch(order, failure.deliveryBatchId()).map(DeliveryBatch::seq).orElse(null),
                     failure.decisionInForce().map(d -> d.kind().name()).orElse(null), failure.replyDueOn());
         }));
+    }
+
+    /**
+     * The redelivery fee with VAT the card shows. A GT case's is the one the Accountant entered on its redelivery
+     * decision (owner decision 18/12/2026; its own terms keep 0): null until entered, for a fee of 0 and once Sales'
+     * withdrawal cancelled it. A legacy case keeps its own terms, as before.
+     */
+    private static BigDecimal feeGross(DeliveryFailureCase failure) {
+        if (!failure.legacy()) {
+            return failure.owedRedeliveryFee().map(com.stockflow.order.internal.domain.DeliveryFailureDecision::feeGross)
+                    .orElse(null);
+        }
+        return failure.redelivery() == null ? null : failure.redelivery().feeGross();
     }
 
     /** Audit D3: the end of the answer period, as the case view computes it ({@code DeliveryFailureService.view}). */

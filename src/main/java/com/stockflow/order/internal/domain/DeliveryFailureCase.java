@@ -543,6 +543,20 @@ public final class DeliveryFailureCase {
         return java.util.Optional.empty();
     }
 
+    /**
+     * The redelivery fee the customer owes on a GT case, as the customer reads it (owner decision 18/12/2026): the latest
+     * redelivery decision's, once the Accountant entered it above 0, unless Sales' withdrawal cancelled it (GT-44; a
+     * fee kept through a missed ride still counts). Empty before the entry, for a fee of 0, and on a legacy case - whose
+     * fee is its own {@link #redelivery()} terms.
+     */
+    public java.util.Optional<DeliveryFailureDecision> owedRedeliveryFee() {
+        if (legacy) {
+            return java.util.Optional.empty();
+        }
+        return decisions.stream().filter(d -> d.kind().redelivers()).reduce((first, second) -> second)
+                .filter(d -> d.feeEnteredAt() != null && d.charged() && !d.feeCancelled());
+    }
+
     /** The number the next decision takes. */
     public int nextDecisionSeq() {
         return decisions.size() + 1;
