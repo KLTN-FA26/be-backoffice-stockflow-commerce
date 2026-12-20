@@ -196,7 +196,10 @@ or returns it (owner 20/12: no route - nothing chosen or stored; refused while a
 ACTIVE producer, `PRICING_REQUEST_NO_PRODUCER`), and the Accountant types one base unit cost per line, freight
 included, from facts listing every ACTIVE producer able to print each line and every ACTIVE warehouse
 (`PricingRequestService`, `PricingFeasibilityService`, `PricingCostService`). After the order is CONFIRMED the
-coordinator chooses its shipping warehouse and each production order's producer freely. `QuoteFromPricingRequestService.draw` copies the request's lines and
+coordinator chooses its shipping warehouse and each production order's producer freely; a confirmed order with no
+shipping warehouse is reported to the holders of `sales-order-shipping-warehouses:UPDATE` (FLOW-2, at confirmation and
+hourly, `SalesFollowUpService`, owner 21/12), no longer to its salesperson, and the L6 notice asking Sales to choose it
+is gone. `QuoteFromPricingRequestService.draw` copies the request's lines and
 address into a DRAFT and marks the request QUOTED; Sales then change only prices, plate fees and a surcharge, and a
 newer revision (a merge ask absorbed, changes asked) reaches the draft by a rebase. The quote carries no freight of its
 own - no origin warehouse, surcharge or SHIPPING_FEE (`tg_quote_no_freight`) - and is sent only while its request is
@@ -209,7 +212,11 @@ keep-until of the sets the SKU prints with (`PlateFeeRule.keptUntil`). The custo
 saw, the validity and the payment term, and `convert` calls `OrderServiceImpl.placeQuotedOrder` in the same
 transaction: a DRAFT order that holds nothing, with a request id derived from the quote, so a second call returns the
 same order. `SalesContracts` (`order/internal/service/`) draws the contract up for that order (delivery batches,
-payment plan, free sample rounds), sends it and records it signed; the installments live in `payment`. Money reaches
+payment plan, free sample rounds), sends it and records it signed; the installments live in `payment`. A new draft's
+delivery schedule starts from the pricing request's batches (owner 21/12/2026, `ContractTerms.requestedSchedule`: each
+line's cartons per batch, the day asked as the window) while the request still describes the order exactly, else one
+batch as before; a draft's `ContractView.requestedBatchCount` lets the back office warn when Sales change the number of
+batches - a warning only, nothing is refused. Money reaches
 the order as an event: `PaymentEventListener` (`@ApplicationModuleListener`) takes `PaymentReceiptRecorded` /
 `PaymentReceiptVoided`, because a receipt the accountant recorded must not wait for, or be rolled back by, what the
 order does next. `accept` does not convert: `convert` is Sales' own step afterwards. Sending a contract checks the credit its plan asks
@@ -242,9 +249,15 @@ decision 2026-12-05, the bank ledger `Sổ dòng tiền`, `docs/bank-feed-sepay.
 `NO_REFUND_MATCHED`; every reading of incoming money asks for direction IN, and a refund's record and void lock the
 matching transfer's row before the order. `BankLedger` (pure) works the balance from the opening the Accountant types.
 
+**VAT rate periods are the Accountant's** (owner 21/12/2026, `TaxRatePeriodService`, `/api/v1/tax-rate-periods`,
+`sales-tax-rate-periods`, V20270421009800): a temporary rate of a tax class over its own (`TaxRates.onDay`), kept on a
+screen rather than in a migration. A period is added, changed or removed only before
+its first day - one that has started is read only, so what was drawn at a day's rate keeps it; two periods of a class
+never share a day (checked first by the service, `ex_tax_rate_period_overlap` decides a race). Nothing caches the rates.
+
 ### Holding an order's stock — what still justifies the single transaction
 
-When Sales chooses the shipping warehouse, `ShippingWarehouseService.choose` holds the order's stock there, one
+When the coordinator (or the system, from the quote) chooses the shipping warehouse, `ShippingWarehouseService.choose` holds the order's stock there, one
 `@Transactional` method (ADR-0010 says why the in-transaction design survived the rescope):
 
 ```
@@ -664,8 +677,8 @@ V20270402000900), one fee item (CANCELLATION_FEE, FAILED_TRIP_FEE, ADDRESS_CHANG
 as a bank receipt) - of another order of the credit's customer, at most what is left of the credit and what the item
 owes; a void restores the credit; not in the bank ledger nor in the finance overview's money in (TT-16, TT-17). A
 receipt of an order that kept money as a credit, or that a reduction or a cancelled GT fee (GT-44) worked out on
-afterwards, is not voided (TT-18). *GT redelivery fees*: due at the decision (P7a) and invoiced once each
-by decision (`einvoice_line.delivery_failure_decision_id`, `tg_einvoice_redelivery_fee_once`): on the shipment that
+afterwards, is not voided (TT-18). *GT redelivery fees*: due when the Accountant enters them (P7a, owner 18/12/2026) and invoiced
+once each by decision (`einvoice_line.delivery_failure_decision_id`, `tg_einvoice_redelivery_fee_once`): on the shipment that
 delivered again for it, else - its trip will not arrive (the system withdrew it, the case moved on, it came back) - on
 the next goods invoice or the rest's (`DeliveredShipmentsService`); a fee cancelled with Sales' withdrawal never
 (GT-44). D58 cases keep one fee per case. *P9*: no new REFUNDED / PARTIALLY_REFUNDED
@@ -717,8 +730,8 @@ Sales terminate (POST /orders/{id}/delivery-failures/{caseId}/cancellation): cau
     lifted, the whole undelivered rest closed with the agreed fee (REMAINDER_CLOSED) - labelled cartons of later
     batches too: fulfillment cancels them as a cancelled order's (OrderRemainderClosedListener, reason
     DELIVERY_FAILED).
-Sales deliver again (POST .../{caseId}/redelivery, PR 2): mode OWN_TRIP | WITH_NEXT_BATCH, cause, redeliveryFee (before
-    VAT, required, 0 allowed), only once the goods are received (DELIVERY_FAILURE_GOODS_NOT_RECEIVED before) →
+Sales deliver again (POST .../{caseId}/redelivery, PR 2; gone, legacy rows only - a GT case's fee is the Accountant's,
+    P7a): mode OWN_TRIP | WITH_NEXT_BATCH, cause, redeliveryFee (before VAT, required, 0 allowed), only once the goods are received (DELIVERY_FAILURE_GOODS_NOT_RECEIVED before) →
     case REDELIVERY; once no other case waits the DELIVERY_FAILED hold is lifted and the holds it suspended come
     back one by one (resumeAfterDeliveryFailure); nothing charged yet. Before its release Sales may withdraw it
     (POST .../redelivery-withdrawal: back to OPEN, the order held again); terminating withdraws it at any time before
@@ -795,8 +808,9 @@ refunds recorded → REFUNDED / PARTIALLY_REFUNDED (DeliveryFailureService.follo
 - Orders held for `DELIVERY_FAILED` before RTM-RETURNED take the same exit as a waiting return: a receipt of a
   shipment whose units they still owe opens an OPEN case (BE-16), and Sales decide it like any other.
 - **Redelivery (PR 2; D58 (3)-(4)).** A redelivery is a new shipment of the same order and batch; the returned one stays
-  owed again. The fee: above 0 only for a decided cause of the customer's (G10) and a contract printing the clause
-  (A6, `DELIVERY_FAILURE_FEE_NOT_IN_CONTRACT`); VAT = `CarriageTax` at the STANDARD rate of the decision day, fixed on
+  owed again. The fee rules of this bullet are the `legacy` rows' only: on a GT case the Accountant enters the fee after
+  Sales' decision, VAT at the STANDARD rate of the entry day, due from that entry (P7a). The D58 fee: above 0 only for a
+  decided cause of the customer's (G10) and a contract printing the clause (A6, `DELIVERY_FAILURE_FEE_NOT_IN_CONTRACT`); VAT = `CarriageTax` at the STANDARD rate of the decision day, fixed on
   the case (`DeliveryFailureCase.Redelivery`, columns written once). `FAILED_TRIP_FEE` is revived as the redelivery fee
   item, in one explicit lifecycle per case (round 3): `redelivery_fee_state` PENDING / CHARGED / DROPPED from the
   handover on, set only by `OrderServiceImpl.reevaluateTripFees` from `TripFee.decide` - the trip's status and reason,
@@ -842,8 +856,8 @@ refunds recorded → REFUNDED / PARTIALLY_REFUNDED (DeliveryFailureService.follo
   termination weighs A1 per case, a REDELIVERY case by the cause recorded at its decision. An OPEN case holds only its
   own cartons out of quarantine and put away (`CartonReturns.putAwayOf`, review S3). Rows decided before PR 2 keep the
   old `ck_delivery_failure_case_fee` branch, are never invoiced, and do not block a release (review m1).
-- **No fee suggestion** (decision 2026-12-02, Q14): delivering again is booking another vehicle; Sales type the
-  redelivery fee, as the contract allows (`V20270206000130` dropped the rental-price suggestion).
+- **No fee suggestion** (decision 2026-12-02, Q14): delivering again is booking another vehicle; the Accountant
+  enters the redelivery fee (owner 18/12/2026, P7a), as the contract allows (`V20270206000130` dropped the rental-price suggestion).
 
 Lock order: order row → (installments) → SKU advisory locks. A case is written only under its order's lock.
 
@@ -954,6 +968,8 @@ more than the list: in this stack, the dangerous failures are silent.
 - The idempotency filter stores only settled outcomes. `isStorable` excludes 408, 409, 423, 425,
   429 and every 5xx, which release the claim instead — caching a "try again" response makes the
   retry it asks for impossible for the full 24-hour window.
+- Nor does it store a body that is neither empty nor JSON (`isReplayableBody`): a PDF holds NUL bytes the `text`
+  column refuses, which turned a delivered file into a logged 500. Its claim is released; a retry prints again.
 - An `IN_PROGRESS` claim has a 5-minute lease (`CLAIM_TIMEOUT`), because the cleanup runs in a
   `finally` that a killed JVM never reaches.
 - `GlobalExceptionHandler` lists framework exception types explicitly. Anything missing is swallowed
