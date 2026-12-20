@@ -1,10 +1,5 @@
 package com.stockflow.order.internal.service;
 
-import com.stockflow.order.internal.domain.Order;
-import com.stockflow.order.internal.domain.OrderId;
-import com.stockflow.order.internal.domain.OrderRepository;
-import com.stockflow.order.internal.domain.PricingRequestRepository;
-import com.stockflow.order.internal.domain.PricingRoute;
 import com.stockflow.order.internal.domain.WarehouseDirectory;
 import com.stockflow.order.internal.repository.QuoteSearch;
 import org.slf4j.Logger;
@@ -25,11 +20,6 @@ import java.util.UUID;
  *
  * <p>The quote is the standard quote converted into the order ({@code converted_order_id}); a supplementary quote never
  * decides the warehouse - it amends lines of an order already placed.</p>
- *
- * <p>Quote rework 18/12 (THIET-KE-BE D7): an order drawn from a pricing request ships from its locked route's
- * warehouse instead, chosen in the name of whoever locked that route version, and nobody chooses it by hand
- * ({@code ORDER_SHIPPING_WAREHOUSE_FROM_ROUTE}). The quote's origin stays the rule for an order converted from a quote
- * without a pricing request (seeded history, fixtures).</p>
  */
 @Service
 public class QuotedShippingWarehouse {
@@ -39,23 +29,12 @@ public class QuotedShippingWarehouse {
     private final QuoteSearch quotes;
     private final WarehouseDirectory warehouses;
     private final ShippingWarehouseService shippingWarehouses;
-    private final OrderRepository orders;
-    private final PricingRequestRepository requests;
 
     QuotedShippingWarehouse(QuoteSearch quotes, WarehouseDirectory warehouses,
-                            ShippingWarehouseService shippingWarehouses, OrderRepository orders,
-                            PricingRequestRepository requests) {
+                            ShippingWarehouseService shippingWarehouses) {
         this.quotes = quotes;
         this.warehouses = warehouses;
         this.shippingWarehouses = shippingWarehouses;
-        this.orders = orders;
-        this.requests = requests;
-    }
-
-    /** The current route of the pricing request the order was drawn from; empty for an order without one. */
-    private Optional<PricingRoute> routeOf(UUID orderId) {
-        return orders.findById(new OrderId(orderId)).map(Order::pricingRequestId)
-                .flatMap(requests::findById).flatMap(r -> r.currentRoute());
     }
 
     /**
@@ -64,10 +43,6 @@ public class QuotedShippingWarehouse {
      */
     @Transactional(readOnly = true)
     public Optional<WarehouseDirectory.Warehouse> quotedWarehouseOf(UUID orderId) {
-        Optional<PricingRoute> route = routeOf(orderId);
-        if (route.isPresent()) {
-            return warehouses.find(route.get().warehouseId());
-        }
         return quotes.quoteOfOrder(orderId).map(QuoteSearch.QuoteOfOrder::originWarehouseId)
                 .flatMap(warehouses::find);
     }
@@ -92,10 +67,6 @@ public class QuotedShippingWarehouse {
      */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public boolean chooseForConfirmed(UUID orderId) {
-        Optional<PricingRoute> route = routeOf(orderId);
-        if (route.isPresent()) {
-            return chooseRouted(orderId, route.get());
-        }
         QuoteSearch.QuoteOfOrder quote = quotes.quoteOfOrder(orderId).orElse(null);
         if (quote == null) {
             log.debug("Order {} was not converted from a quote: Sales choose its shipping warehouse", orderId);
@@ -123,22 +94,6 @@ public class QuotedShippingWarehouse {
         if (chosen) {
             log.info("Order {} ships from {}, the warehouse of quote {}", orderId, quote.originWarehouseId(),
                     quote.quoteNumber());
-        }
-        return chosen;
-    }
-
-    /** The route's warehouse, in the name of whoever locked that route version (a user: the chooser is one). */
-    private boolean chooseRouted(UUID orderId, PricingRoute route) {
-        boolean active = warehouses.active().stream().anyMatch(w -> w.id().equals(route.warehouseId()));
-        if (!active) {
-            log.warn("Order {}: its route's warehouse {} is no longer active; a route change or Sales' first choice "
-                    + "gives it one (ShippingWarehouseService.awaitsFirstChoice)", orderId, route.warehouseId());
-            return false;
-        }
-        boolean chosen = shippingWarehouses.chooseFirst(orderId, route.warehouseId(), route.lockedBy()).isPresent();
-        if (chosen) {
-            log.info("Order {} ships from {}, its route's warehouse (route {})", orderId, route.warehouseId(),
-                    route.routeNo());
         }
         return chosen;
     }

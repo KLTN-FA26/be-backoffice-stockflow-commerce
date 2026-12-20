@@ -87,12 +87,7 @@ class ProductionOrderController {
                          @Schema(description = "The delivery batch of the order's schedule, by its number")
                          @NotNull(message = "deliveryBatchSeq is required") @Min(value = 1, message = "deliveryBatchSeq is at least 1")
                          Integer deliveryBatchSeq,
-                         @Schema(description = "Quote rework 18/12: optional on an order whose lines are routed - the "
-                                 + "route's producer when it gives the lacking lines only one (400 "
-                                 + "PRODUCTION_ORDER_PRODUCER_REQUIRED with details.producerIds otherwise; 409 "
-                                 + "PRODUCTION_ORDER_PRODUCER_NOT_ROUTED for a producer the route gives none of them). "
-                                 + "Required on an order without a pricing request")
-                         UUID producerId) {
+                         @NotNull(message = "producerId is required") UUID producerId) {
     }
 
     /** What the coordinator draws up a replacement production order from (17 §4.13 step 52, BR-31). */
@@ -102,8 +97,7 @@ class ProductionOrderController {
                     + "each, none already made up by a live replacement")
             @NotEmpty(message = "adjustmentIds is required") @Size(max = 500, message = "at most 500 write-offs")
             Set<@NotNull UUID> adjustmentIds,
-            @Schema(description = "Null: the producer of the production order replaced - or of the route, for routed "
-                    + "lines (409 PRODUCTION_ORDER_PRODUCER_FROM_ROUTE for another)") UUID producerId) {
+            @Schema(description = "Null: the producer of the production order replaced") UUID producerId) {
     }
 
     /** A posted damaged write-off of a carton of a production order's goods, and what makes it up. */
@@ -133,8 +127,7 @@ class ProductionOrderController {
     /** The coordinator's changes to a draft, read at {@code version} (B33). */
     @Schema(name = "EditProductionOrderRequest")
     record EditRequest(@NotNull(message = "version is required") Long version,
-                       @Schema(description = "Null keeps its producer; another one is refused on routed lines (409 "
-                               + "PRODUCTION_ORDER_PRODUCER_FROM_ROUTE)") UUID producerId,
+                       @NotNull(message = "producerId is required") UUID producerId,
                        @NotNull(message = "needByDate is required") LocalDate needByDate,
                        @Size(max = 500, message = "note is at most 500 characters") String note,
                        @Schema(description = "BR-24: turned off while on by default, it needs sampleWaiverReason")
@@ -368,10 +361,7 @@ class ProductionOrderController {
                                    List<ReplacementResponse> replacements,
                                    @Schema(description = "#526: when the producer's acceptance was recorded; null "
                                            + "before ACCEPTED")
-                                   Instant acceptedAt,
-                                   @Schema(description = "Quote rework 18/12: its lines are routed by their pricing "
-                                           + "request - the producer is the route's, not editable here")
-                                   boolean fromRoute) {
+                                   Instant acceptedAt) {
 
         /**
          * @param shown what of the producer and of the board goes to this caller; left out entirely otherwise (G-2)
@@ -412,7 +402,7 @@ class ProductionOrderController {
                     producer == null ? null : producer.contactPhone(),
                     p.replacement().map(r -> labels.productionOrderCode(r.replacesId())).orElse(null),
                     labels.replacements(p.id()).stream().map(r -> new ReplacementResponse(r.id(), r.code(),
-                            r.status())).toList(), labels.acceptedAt(p.id()), labels.fromRoute(p.id()));
+                            r.status())).toList(), labels.acceptedAt(p.id()));
         }
     }
 

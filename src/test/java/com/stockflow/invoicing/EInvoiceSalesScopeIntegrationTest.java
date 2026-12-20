@@ -416,7 +416,7 @@ class EInvoiceSalesScopeIntegrationTest {
     private boolean signedKeysMention(UUID invoiceId) {
         return org.mockito.Mockito.mockingDetails(presigner).getInvocations().stream()
                 .filter(call -> call.getMethod().getName().equals("presignedDownloadUrl"))
-                .anyMatch(call -> String.valueOf(call.getArgument(0)).contains(invoiceId.toString()));
+                .anyMatch(call -> String.valueOf((Object) call.getArgument(0)).contains(invoiceId.toString()));
     }
 
     /** Runs {@code call} with {@code user} in the security context, holding exactly {@code permissions}. */
