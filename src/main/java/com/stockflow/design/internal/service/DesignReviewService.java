@@ -26,6 +26,7 @@ import com.stockflow.design.internal.domain.DesignSnapshotSourceFile;
 import com.stockflow.design.internal.domain.DesignStatus;
 import com.stockflow.design.internal.domain.DesignWorkflow;
 import com.stockflow.design.internal.domain.LayoutPreflight;
+import com.stockflow.design.internal.domain.PrintArtwork;
 import com.stockflow.design.internal.entity.DesignArtifactJpaEntity;
 import com.stockflow.design.internal.entity.DesignDecisionJpaEntity;
 import com.stockflow.design.internal.entity.DesignDocumentJpaEntity;
@@ -123,6 +124,8 @@ public class DesignReviewService {
     private final DesignReturns returns;
 
     @SuppressWarnings("java:S107")
+    private final com.stockflow.identity.api.IdentityService identities;
+
     public DesignReviewService(DesignDraftJpaRepository drafts, DesignDocumentJpaRepository documents,
                                DesignAssetJpaRepository assets, DesignArtifactJpaRepository artifacts,
                                DesignSnapshotJpaRepository snapshots, DesignDecisionJpaRepository decisions,
@@ -133,7 +136,8 @@ public class DesignReviewService {
                                DesignProjectQuoteRequestService projectQuoteRequests, DesignReviewRounds reviewRounds,
                                DesignSourceFileService sourceFiles, EntityManager entityManager,
                                TransactionOperations tx, Clock clock, PrintRules printRules,
-                               DesignReturns returns) {
+                               DesignReturns returns, com.stockflow.identity.api.IdentityService identities) {
+        this.identities = identities;
         this.printRules = printRules;
         this.returns = returns;
         this.drafts = drafts;
@@ -345,8 +349,9 @@ public class DesignReviewService {
                 approval.confirmation());
         byte[] sheet = instructions.render(new ProductionInstructionSheet.Facts(customerSku, approval.productName(),
                 draft.getSku(), approval.template(), approval.carton(), approval.layoutChecksum(),
-                stampedFile.getChecksum(), actor, now, printPages, approvedPrint, rule.option().methodName(),
-                layout.getDocument()));
+                stampedFile.getChecksum(), actor, identities.displayNames(List.of(actor)).get(actor), now,
+                printPages, approvedPrint, rule.option().methodName(),
+                layout.getDocument(), PrintArtwork.pages(approval.template(), rule.option())));
         DesignArtifactJpaEntity sheetFile = drawnArtifact(id, DesignArtifactRole.PRODUCTION_INSTRUCTION, sheet,
                 "production-instruction.pdf", approval.layoutChecksum(), approval.template().printVersion(),
                 ruleFingerprint);

@@ -2,6 +2,7 @@ package com.stockflow.design.internal.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stockflow.design.internal.domain.DesignSnapshotPrint;
+import com.stockflow.design.internal.domain.PrintArtwork;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.document.DocumentFonts;
@@ -64,6 +65,24 @@ class ApprovalFilesTest {
     private static PrintConfig cup() {
         return template(new CupModel(90, 60, 110, 3, 6, 8, "paper-white"), List.of(
                 new PrintArea("BODY", "Thân ly", 0, 0, 280, 104, new PrintAreaShape.Rect(), "body")));
+    }
+
+    /** The print file's pages of {@code template} in {@code form}, as {@link PrintArtwork#pages} gives them. */
+    private static List<PrintArtwork.Page> pages(PrintConfig template, String form) {
+        return pages(template, form, 0);
+    }
+
+    private static List<PrintArtwork.Page> pages(PrintConfig template, String form, double bleedMm) {
+        return template.printAreas().stream().map(area -> {
+            boolean rect = PrintArtwork.RECT_MEDIAN.equals(form) && PrintSurface.of(template.model(), area).sector();
+            PrintSurface surface = PrintSurface.of(template.model(), area, form);
+            return new PrintArtwork.Page(area.code(), true, rect ? PrintArtwork.RECT_MEDIAN : PrintArtwork.FLAT_DEVELOPED,
+                    surface.flatWidth(), surface.flatHeight(), bleedMm);
+        }).toList();
+    }
+
+    private static String mm(double value) {
+        return String.format(java.util.Locale.ROOT, "%.1f", value).replace('.', ',');
     }
 
     private static byte[] pdf(double[]... pagesMm) throws Exception {
@@ -246,8 +265,8 @@ class ApprovalFilesTest {
         byte[] sheet = new ProductionInstructionSheet(new DocumentFonts(), DocumentSamples.seller(), INTERIM,
                 new ObjectMapper()).render(new ProductionInstructionSheet.Facts(
                 "CUP12-0312345678-01", "Ly giấy 12oz", "CUP-12", cup(), carton, "a".repeat(64), "b".repeat(64),
-                UUID.randomUUID(), Instant.parse("2026-11-08T03:00:00Z"), 1,
-                new DesignSnapshotPrint("SCREEN", "FULL_WRAP", 2, 3, null, "{}"), "In lụa", layout));
+                UUID.randomUUID(), "Trần Điều Phối", Instant.parse("2026-11-08T03:00:00Z"), 1,
+                new DesignSnapshotPrint("SCREEN", "FULL_WRAP", 2, 3, null, "{}"), "In lụa", layout, pages(cup(), PrintArtwork.RECT_MEDIAN)));
 
         try (PDDocument document = Loader.loadPDF(sheet)) {
             String text = new PDFTextStripper().getText(document);
@@ -257,7 +276,38 @@ class ApprovalFilesTest {
             // Task 3.3: the method, layout and confirmed colours, and the inks of the layout; the template's colour mode went with print_color.
             assertThat(text.replaceAll("\\s+", " ")).contains("In lụa - quấn toàn thân - 2 màu đã xác nhận, 3 bản/khung",
                     "Đỏ #D82C35 PMS 186 C; Trắng #FFFFFF", "Độ phân giải tối thiểu").doesNotContain("Duyệt vượt");
+            // The approver by name, never an account id (FE rule 17b).
+            assertThat(text).contains("Người duyệt", "Trần Điều Phối").doesNotContain("Tài khoản duyệt");
+            // Owner decision N1: the shop is told the wall comes as a rectangle it bends, and by how much it stretches.
+            assertThat(text.replaceAll("\\s+", " ")).contains("Dạng file in thân ly",
+                    "Chữ nhật 235,6 x 97,0 mm theo đường giữa thân ly: nhà in tự bẻ cong theo thân ly côn khi chế bản",
+                    "gần miệng to hơn khoảng 18%, gần đáy nhỏ hơn khoảng 17%");
+            // The areas table gives the print file's page, the same rectangle - not the area as configured (280 x 104).
+            assertThat(text.replaceAll("\\s+", " ")).contains("Khổ file in (mm)", "BODY Thân ly 235,6 x 97,0")
+                    .doesNotContain("280,0 x 104,0");
             DocumentSamples.keep("production-instruction-sample", sheet);
+        }
+    }
+
+    /** Under FLAT_DEVELOPED the tapered wall comes as its sector, printed flat and formed: nothing to bend. */
+    @Test
+    void theProductionInstructionOfAFlatDevelopedCupSaysTheSectorIsFormedAsPrinted() throws Exception {
+        byte[] sheet = new ProductionInstructionSheet(new DocumentFonts(), DocumentSamples.seller(), INTERIM,
+                new ObjectMapper()).render(new ProductionInstructionSheet.Facts(
+                "CUP12-0312345678-02", "Ly giấy 12oz", "CUP-12", cup(), null, "a".repeat(64), "b".repeat(64),
+                UUID.randomUUID(), "Trần Điều Phối", Instant.parse("2026-11-08T03:00:00Z"), 1,
+                new DesignSnapshotPrint("OFFSET", "FULL_WRAP", 4, 4, null, "{}"), "In offset",
+                "{\"schemaVersion\":1}", pages(cup(), PrintArtwork.FLAT_DEVELOPED, 3)));
+
+        try (PDDocument document = Loader.loadPDF(sheet)) {
+            String text = new PDFTextStripper().getText(document).replaceAll("\\s+", " ");
+            assertThat(text).contains("Dạng file in thân ly", "Hình quạt trải phẳng của thân ly")
+                    .doesNotContain("Chữ nhật", "bẻ cong theo");
+            // The areas table gives the sector's bounding box, the page the developed print file is.
+            PrintSurface sector = PrintSurface.of(cup().model(), cup().printAreas().get(0));
+            // The method's bleed stands beside the trim: the file's page is that much larger on every side.
+            assertThat(text).contains("BODY Thân ly " + mm(sector.flatWidth()) + " x " + mm(sector.flatHeight())
+                    + " + tràn 3,0 mm mỗi cạnh");
         }
     }
 
@@ -267,14 +317,14 @@ class ApprovalFilesTest {
         byte[] sheet = new ProductionInstructionSheet(new DocumentFonts(), DocumentSamples.seller(), INTERIM,
                 new ObjectMapper()).render(new ProductionInstructionSheet.Facts(
                 "BAG-0312345678-01", "Túi giấy M", "BAG-M", bag(), null, "a".repeat(64), "b".repeat(64),
-                UUID.randomUUID(), Instant.parse("2026-11-18T03:00:00Z"), 4,
+                UUID.randomUUID(), "Trần Điều Phối", Instant.parse("2026-11-18T03:00:00Z"), 4,
                 new DesignSnapshotPrint("DRY_OFFSET", "TWO_SIDES", 7, 7, "Logo needs seven spot colours", "{}"),
-                "In offset khô", "{\"schemaVersion\":1}"));
+                "In offset khô", "{\"schemaVersion\":1}", pages(bag(), PrintArtwork.RECT_MEDIAN)));
 
         try (PDDocument document = Loader.loadPDF(sheet)) {
             String text = new PDFTextStripper().getText(document).replaceAll("\\s+", " ");
             assertThat(text).contains("Mặt trước", "Mặt sau", "Hông trái", "Hông phải");
-            assertThat(text).doesNotContain("Tấm trải phẳng", "Lề tràn", "Lề an toàn");
+            assertThat(text).doesNotContain("Tấm trải phẳng", "Lề tràn", "Lề an toàn", "Dạng file in");
             // A layout declaring no inks lists none; the reason a design over the limit was approved is printed.
             assertThat(text).contains("In offset khô - hai mặt - 7 màu đã xác nhận, 7 bản/khung",
                     "Duyệt vượt giới hạn màu", "Logo needs seven spot colours").doesNotContain("Mực in");
