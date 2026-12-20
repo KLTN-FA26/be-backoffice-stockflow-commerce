@@ -15,19 +15,19 @@ import java.util.function.Predicate;
  * here.
  *
  * <p>Since the quote rework a request is answered through a pricing request: Sales confirm it ("chốt yêu cầu", which
- * closes the design request), the coordinator locks the route, the Accountant enters the costs, Sales draw the quote
+ * closes the design request), the coordinator confirms it can be delivered on schedule, the Accountant enters the costs, Sales draw the quote
  * from the costed request. A later step becomes CURRENT only once the earlier one is DONE, except the design steps,
  * which advance per design ("2/3"). A pricing request sent back to Sales puts the confirmation back to CURRENT. Once the
  * quote was sent, every step before it is DONE whatever happened since.</p>
  *
  * <p>{@code since} is when the step's holder began to hold it: set on a CURRENT step only. {@code overdue} is past the
- * step's deadline: the pricing request's route and cost due times, the price review's due time, the quote's validity
+ * step's deadline: the pricing request's confirmation and cost due times, the price review's due time, the quote's validity
  * (sent). A quote of before the rework, drawn from the design request with no pricing request, has its confirmation,
  * routing and costing DONE once it exists.</p>
  *
  * <p>The customer's version ({@link #forCustomer()}) folds confirming, routing, costing, drafting and the price review
  * into one step, "preparing the quote", whose phase is CONFIRMING ("Đang chốt yêu cầu") while Sales confirm the request,
- * PRICING ("Đang tính giá") while the route, the costs or a price approval are awaited, and DRAFTING ("Đang soạn báo
+ * PRICING ("Đang tính giá") while the coordinator's confirmation, the costs or a price approval are awaited, and DRAFTING ("Đang soạn báo
  * giá") while Sales write it - and names no internal role but Sales, the coordinator and the customer. It carries no
  * word or figure of cost, floor or margin, and is never marked overdue: who is late inside the company is not the
  * customer's to read (LUONG 5).</p>
@@ -83,10 +83,10 @@ public final class QuoteRequestProgress {
      * The pricing request that answers the design request: its newest revision still alive, else its newest.
      *
      * @param status      AWAITING_ROUTE, AWAITING_COST, COSTED, QUOTED, RETURNED, CANCELLED or SUPERSEDED
-     * @param confirmedAt when Sales confirmed it (the routing starts)
-     * @param routeDueAt  when the route is due
-     * @param routedAt    when its current route was locked (the costing starts); null before
-     * @param costDueAt   when the costs are due; null before routing
+     * @param confirmedAt when Sales confirmed it (the coordinator's step starts)
+     * @param routeDueAt  when the coordinator's feasibility confirmation is due
+     * @param routedAt    when the coordinator confirmed it feasible (the costing starts); null before
+     * @param costDueAt   when the costs are due; null before the confirmation
      * @param costedAt    when it was costed (or its costs reused); null before
      * @param returnedAt  when it was sent back to Sales; null unless RETURNED
      */
@@ -215,7 +215,7 @@ public final class QuoteRequestProgress {
             steps.add(single(StepKey.SALES_CONFIRM, State.TODO, HolderRole.SALES, null, false, null));
         }
 
-        // 4. The coordinator locks the route; 5. the Accountant enters the costs (or they are reused, D13).
+        // 4. The coordinator confirms it feasible; 5. the Accountant enters the costs (or they are reused, D13).
         boolean routed = sent || live != null || confirmed && pricing.is("AWAITING_COST", "COSTED", "QUOTED");
         if (routed) {
             steps.add(single(StepKey.ROUTING, State.DONE, HolderRole.PRODUCTION_COORDINATOR, null, false, null));
@@ -313,7 +313,7 @@ public final class QuoteRequestProgress {
                 .filter(s -> s.state() == State.CURRENT).findFirst().orElse(null);
         if (current != null) {
             Phase phase = current == confirm ? Phase.CONFIRMING : current == drafting ? Phase.DRAFTING : Phase.PRICING;
-            // Never overdue for the customer: a late route, cost or price review is the company's to chase - the
+            // Never overdue for the customer: a late confirmation, cost or price review is the company's to chase - the
             // customer reads "Đang tính giá" only (LUONG 5, "Kế toán trễ hạn").
             out.add(new CustomerStep(CustomerStepKey.PREPARING_QUOTE, State.CURRENT, HolderRole.SALES, phase,
                     current.since(), false, null, null, null));

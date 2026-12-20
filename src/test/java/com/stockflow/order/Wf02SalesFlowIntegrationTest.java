@@ -422,9 +422,11 @@ class Wf02SalesFlowIntegrationTest {
                 .isEqualByComparingTo(BigDecimal.valueOf(half));
         assertThat(payments.dueBeforeHandover(orderId, batch2)).as("batch 2 is not held by batch 1's money")
                 .isEqualByComparingTo("0");
-        // Owner decision 2026-12-06: confirmed, it ships from its quote's warehouse, chosen by the system - and held
-        // there batch by batch, as Sales' choice would (QuoteWarehouseChoiceIntegrationTest has the rest).
-        Await.until("the quote's warehouse chosen", ASYNC, () -> warehouseOf(orderId) != null);
+        // Owner 20/12: a quote drawn from a pricing request names no warehouse, so none is chosen by itself; the
+        // coordinator chooses where it ships from, and it is held there batch by batch.
+        assertThat(warehouseOf(orderId)).as("no warehouse until the coordinator chooses one").isNull();
+        shippingWarehouses.choose(orderId, com.stockflow.support.DemoData.WAREHOUSE_HCM,
+                tx.execute(s -> ReferenceRows.user(entityManager)));
         assertThat(warehouseOf(orderId)).isEqualTo(com.stockflow.support.DemoData.WAREHOUSE_HCM);
         Await.until("both batches held", ASYNC, () -> shippingWarehouses.coverage(orderId).batches().stream()
                 .allMatch(com.stockflow.order.internal.service.ShippingWarehouseService.BatchCoverage::fullyHeld));
@@ -597,14 +599,10 @@ class Wf02SalesFlowIntegrationTest {
         assertThat(asSent.suggestedUnitPrice()).isEqualByComparingTo((BigDecimal) frozen.get("suggested_unit_price"));
         assertThat(asSent.costValidUntil()).isNotNull();
 
-        // The request's cost is entered again, far lower: today's band falls, the sent one stays.
-        UUID request = jdbc.queryForObject("SELECT pricing_request_id FROM ordering.quote WHERE id = ?", UUID.class,
-                sent.id());
-        com.stockflow.support.CostSheetRows.recost(jdbc, tx, request, sku, 100, sales.userId());
+        // A request's cost is never entered again (owner 20/12): the band read today is the sent one.
         com.stockflow.order.api.QuotePriceBands.Asked asked = new com.stockflow.order.api.QuotePriceBands.Asked(sku, 4);
         assertThat(priceBands.bandsOf(sent.id(), List.of(asked)).get(asked).floorUnitPrice())
-                .isLessThan(asSent.floorUnitPrice());
-        assertThat(priceBands.sentBandsOf(sent.id()).get(line)).isEqualTo(asSent);
+                .isEqualByComparingTo(asSent.floorUnitPrice());
     }
 
     @Test
@@ -672,7 +670,9 @@ class Wf02SalesFlowIntegrationTest {
                 + "'ON_SIGNING'", UUID.class, orderId);
         pay(onSigning, deposit);
         Await.until("confirmed by its deposit", ASYNC, () -> status(orderId) == OrderStatus.CONFIRMED);
-        Await.until("its quote's warehouse chosen once confirmed", ASYNC, () -> warehouseOf(orderId) != null);
+        assertThat(warehouseOf(orderId)).as("owner 20/12: confirmed, it waits for the coordinator's choice").isNull();
+        shippingWarehouses.choose(orderId, com.stockflow.support.DemoData.WAREHOUSE_HCM,
+                tx.execute(s -> ReferenceRows.user(entityManager)));
         assertThat(warehouseOf(orderId)).isEqualTo(com.stockflow.support.DemoData.WAREHOUSE_HCM);
         assertThat(jdbc.queryForList("SELECT to_status FROM ordering.order_status_history WHERE order_id = ? "
                 + "ORDER BY occurred_at, created_at", String.class, orderId))

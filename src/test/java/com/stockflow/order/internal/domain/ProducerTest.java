@@ -167,7 +167,6 @@ class ProducerTest {
         assertThat(producer.address()).isEqualTo("Lo C5, KCN Amata");
         assertThat(producer.latitude()).isEqualTo(new BigDecimal("10.957000"));
         assertThat(producer.longitude()).isEqualTo(new BigDecimal("106.874000"));
-        assertThat(producer.routable()).isTrue();
 
         for (Runnable refused : List.<Runnable>of(
                 () -> producer.changeAddress("X", new BigDecimal("10"), null),

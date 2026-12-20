@@ -17,7 +17,6 @@ import com.stockflow.order.internal.domain.PricingDeliveryAddress;
 import com.stockflow.order.internal.domain.PricingRequest;
 import com.stockflow.order.internal.domain.PricingRequestLine;
 import com.stockflow.order.internal.domain.PricingRequestStatus;
-import com.stockflow.order.internal.domain.PricingRoute;
 import com.stockflow.order.internal.domain.Producer;
 import com.stockflow.order.internal.domain.ProducerRepository;
 import com.stockflow.order.internal.repository.PricingRequestQueries;
@@ -52,9 +51,8 @@ import java.util.stream.Stream;
 /**
  * Builds what the pricing request screens read (HOP-DONG-API §2.1, §2.2) from the requests and one read per kind of
  * fact - customers, projects, people, warehouses, producers, SKUs, cartons, quotes - whatever the number of requests on
- * the page. Also answers the two questions every read and step asks of the caller: whom they may see (a Sales Staff, the
- * customers they act for; anyone holding {@code production-pricing-routes:READ} or acting for every customer, all) and
- * whether they may see a producer (D10).
+ * the page. Also answers the question every read and step asks of the caller: whom they may see (a Sales Staff, the
+ * customers they act for; anyone holding {@code production-pricing-routes:READ} or acting for every customer, all).
  */
 @Component
 public class PricingRequestReads {
@@ -111,12 +109,6 @@ public class PricingRequestReads {
         return visible == null || visible.contains(customerId);
     }
 
-    /** D10: producers only for the coordinator's and dispatch's readers - never a Sales Staff. */
-    public static boolean seesProducers(CurrentUser user) {
-        return user.can(OrderPermissions.PRICING_ROUTES, Action.READ)
-                || user.can(OrderPermissions.PRODUCTION_DISPATCH, Action.READ);
-    }
-
     // ---- the rows ---------------------------------------------------------------------------------------------------
 
     public List<PricingRequestViews.Row> rows(List<PricingRequest> requests) {
@@ -128,22 +120,17 @@ public class PricingRequestReads {
         Map<UUID, CustomerLabel> labels = customers.labels(requests.stream().map(PricingRequest::customerId).toList());
         Map<UUID, CustomerDesign> projectsById = projectsOf(requests);
         Map<UUID, String> names = names(requests.stream().map(PricingRequest::confirmedBy).toList());
-        Map<UUID, WarehouseView> warehouseViews = warehouses.findWarehouses(requests.stream()
-                .map(r -> r.currentRoute().map(PricingRoute::warehouseId).orElse(null)).filter(Objects::nonNull)
-                .toList());
         Map<UUID, PricingRequestQueries.LiveQuote> quotes = queries.liveQuotes(ids);
         Map<UUID, java.time.LocalDate> validUntil = queries.costValidUntil(ids);
         return requests.stream().map(r -> {
             CustomerLabel label = labels.get(r.customerId());
             CustomerDesign project = r.projectId() == null ? null : projectsById.get(r.projectId());
             PricingRequestQueries.LiveQuote quote = quotes.get(r.id());
-            WarehouseView warehouse = r.currentRoute().map(route -> warehouseViews.get(route.warehouseId()))
-                    .orElse(null);
             return new PricingRequestViews.Row(r.id(), r.requestNumber(), r.revisionNo(), r.status().name(),
                     r.source().name(), r.customerId(), label == null ? null : label.name(),
                     label == null ? null : label.code(), r.projectId(), project == null ? null : project.name(),
                     r.lines().size(), totalCartons(r), r.batchCount(), r.address().toQuoteAddress().addressLine(),
-                    warehouse == null ? null : warehouseRef(warehouse), user(r.confirmedBy(), names),
+                    user(r.confirmedBy(), names),
                     r.confirmedAt(), r.dueAt().orElse(null), r.overdue(now), validUntil.get(r.id()),
                     r.costsReusedFromId() != null, quote == null ? null : quote.quoteId(),
                     quote == null ? null : quote.quoteNumber(), quote == null ? null : quote.status(), r.version());
@@ -152,26 +139,20 @@ public class PricingRequestReads {
 
     // ---- the detail -------------------------------------------------------------------------------------------------
 
-    /** The detail of one request as the caller may read it: producers hidden per D10, the actions they may take. */
+    /** The detail of one request as the caller may read it, with the actions they may take. */
     public PricingRequestViews.Detail detail(CurrentUser user, PricingRequest r) {
         Instant now = clock.instant();
         java.time.LocalDate costValidUntil = queries.costValidUntil(List.of(r.id())).get(r.id());
-        boolean producersShown = seesProducers(user);
         Set<UUID> people = new HashSet<>();
         people.add(r.confirmedBy());
-        Stream.of(r.costedBy(), r.returnedBy(), r.cancelledBy()).filter(Objects::nonNull).forEach(people::add);
-        r.routes().forEach(route -> people.add(route.lockedBy()));
+        Stream.of(r.costedBy(), r.returnedBy(), r.cancelledBy(), r.feasibilityConfirmedBy()).filter(Objects::nonNull)
+                .forEach(people::add);
         Map<UUID, String> names = names(people);
         CustomerLabel label = customers.labels(List.of(r.customerId())).get(r.customerId());
         CustomerDesign project = r.projectId() == null ? null : projects.project(r.projectId()).orElse(null);
         Measures measures = measures(r.lines());
-        Map<UUID, WarehouseView> warehouseViews = warehouses.findWarehouses(r.routes().stream()
-                .map(PricingRoute::warehouseId).distinct().toList());
-        Map<UUID, ProducerRef> producerRefs = producersShown ? producerRefs(r.routes().stream()
-                .flatMap(route -> route.lines().stream()).map(PricingRoute.RouteLine::producerId).toList()) : Map.of();
         Map<UUID, PricingRequestQueries.LiveQuote> quotes = queries.liveQuotes(List.of(r.id()));
         PricingRequestQueries.LiveQuote quote = quotes.get(r.id());
-        Map<String, Object> openChange = queries.openRouteChanges(List.of(r.id())).get(r.id());
         Map<UUID, String> quoteNumbers = r.requotedFromQuoteId() == null ? Map.of()
                 : queries.quoteNumbers(List.of(r.requotedFromQuoteId()));
         Map<UUID, String> orderNumbers = queries.orderNumbers(Stream.of(r.requotedFromOrderId(), r.amendsOrderId())
@@ -188,9 +169,9 @@ public class PricingRequestReads {
                 r.customerId(), label == null ? null : label.name(), label == null ? null : label.code(),
                 r.projectId(), project == null ? null : project.name(), r.batchCount(), r.requestedDeliveryDate(),
                 r.deliveryDates(), address(r.address()), r.salesNote(), r.belowMoqNote(), lines(r.lines(), measures), batches(r, measures),
-                r.currentRoute().map(route -> route(r, route, warehouseViews, producerRefs, producersShown, names))
-                        .orElse(null),
-                routeHistory(r, warehouseViews, names), user(r.confirmedBy(), names), r.confirmedAt(), r.routeDueAt(),
+                r.feasibilityConfirmedAt() == null ? null : new PricingRequestViews.Feasibility(
+                        r.feasibilityConfirmedAt(), user(r.feasibilityConfirmedBy(), names), r.feasibilityNote()),
+                user(r.confirmedBy(), names), r.confirmedAt(), r.routeDueAt(),
                 r.costDueAt(), r.overdue(now),
                 r.costedAt() == null ? null : new PricingRequestViews.Costed(r.costedAt(),
                         r.costedBy() == null ? null : user(r.costedBy(), names), costValidUntil,
@@ -201,28 +182,22 @@ public class PricingRequestReads {
                         user(r.cancelledBy(), names), r.cancelReason()),
                 quote == null ? null : new PricingRequestViews.QuoteRef(quote.quoteId(), quote.quoteNumber(),
                         quote.status(), quote.version()),
-                openChange == null ? null : new PricingRequestViews.OpenRouteChange((UUID) openChange.get("id"),
-                        (String) openChange.get("status"), (Instant) openChange.get("requestedAt")),
-                actions(user, r, quote, openChange != null), r.version());
+                actions(user, r, quote), r.version());
     }
 
     /**
      * What the caller may do now (HOP-DONG-API §2.2 {@code actions}): a permission they hold, a state that allows it,
      * and - for Sales' steps - a customer they act for. The steps refuse on their own; this only spares a button.
      */
-    List<String> actions(CurrentUser user, PricingRequest r, PricingRequestQueries.LiveQuote quote,
-                         boolean openRouteChange) {
+    List<String> actions(CurrentUser user, PricingRequest r, PricingRequestQueries.LiveQuote quote) {
         List<String> actions = new ArrayList<>();
         PricingRequestStatus s = r.status();
         boolean routes = user.can(OrderPermissions.PRICING_ROUTES, Action.UPDATE);
         boolean costs = user.can(OrderPermissions.COST_SHEETS, Action.CREATE);
         boolean actsFor = reach.reachOf(user.userId(), null).mayActFor(r.customerId());
         if (s == PricingRequestStatus.AWAITING_ROUTE && routes) {
-            actions.add("LOCK_ROUTE");
+            actions.add("CONFIRM_FEASIBILITY");
             actions.add("RETURN_ROUTING");
-        }
-        if (s == PricingRequestStatus.AWAITING_COST && routes) {
-            actions.add("CORRECT_ROUTE");
         }
         if (s == PricingRequestStatus.AWAITING_COST && costs) {
             actions.add("ENTER_COSTS");
@@ -239,10 +214,6 @@ public class PricingRequestReads {
         }
         if (actsFor && user.can(OrderPermissions.PRICING_REQUESTS, Action.UPDATE) && s.cancellable()) {
             actions.add("CANCEL");
-        }
-        if ((s == PricingRequestStatus.COSTED || s == PricingRequestStatus.QUOTED) && !openRouteChange
-                && user.can(OrderPermissions.ROUTE_CHANGES, Action.CREATE)) {
-            actions.add("ASK_ROUTE_CHANGE");
         }
         return actions;
     }
@@ -325,29 +296,6 @@ public class PricingRequestReads {
 
     static int totalCartons(PricingRequest r) {
         return r.lines().stream().mapToInt(PricingRequestLine::cartons).sum();
-    }
-
-    PricingRequestViews.Route route(PricingRequest r, PricingRoute route, Map<UUID, WarehouseView> warehouseViews,
-                                    Map<UUID, ProducerRef> producerRefs, boolean producersShown,
-                                    Map<UUID, String> names) {
-        WarehouseView warehouse = warehouseViews.get(route.warehouseId());
-        List<PricingRequestViews.RouteLine> lines = r.lines().stream()
-                .map(l -> new PricingRequestViews.RouteLine(l.id(), l.sku(), producersShown
-                        ? route.producerOf(l.id()).map(producerRefs::get).orElse(null) : null))
-                .toList();
-        return new PricingRequestViews.Route(route.routeNo(), route.cause().name(),
-                warehouse == null ? new WarehouseRef(route.warehouseId(), null, null, null) : warehouseRef(warehouse),
-                route.productionNote(), lines, user(route.lockedBy(), names), route.lockedAt());
-    }
-
-    List<PricingRequestViews.RouteVersion> routeHistory(PricingRequest r, Map<UUID, WarehouseView> warehouseViews,
-                                                        Map<UUID, String> names) {
-        return r.routes().stream().map(route -> {
-            WarehouseView warehouse = warehouseViews.get(route.warehouseId());
-            return new PricingRequestViews.RouteVersion(route.routeNo(), route.cause().name(),
-                    warehouse == null ? null : warehouse.name(), route.lockedAt(), user(route.lockedBy(), names),
-                    route.routeChangeRequestId());
-        }).toList();
     }
 
     Map<UUID, ProducerRef> producerRefs(Collection<UUID> producerIds) {

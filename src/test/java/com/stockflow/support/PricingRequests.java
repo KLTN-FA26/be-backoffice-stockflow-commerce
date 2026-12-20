@@ -20,21 +20,20 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 /**
- * Pricing requests a test needs (quote rework 18/12, THIET-KE-BE §4 L0): confirmed, routed and costed <b>through the
- * domain and the repositories</b> - {@link PricingRequest} and {@link PricingRequestRepository}, the sheets as
+ * Pricing requests a test needs (quote rework 18/12, THIET-KE-BE §4 L0): confirmed, confirmed feasible by the
+ * coordinator (owner 20/12) and costed <b>through the domain and the repositories</b> - {@link PricingRequest} and {@link PricingRequestRepository}, the sheets as
  * {@code CostSheet.enterForRequest} makes them - never through the services of lanes L1 ... L3, so every lane can use
  * it from the start and a fixture never builds a world the migrations refuse.
  *
- * <p>Each step runs in its own transaction, as the services' would. The route's producer is one this fixture registers
- * ({@link #producer}): ACTIVE, with an address, declaring no method - so it prints every method - because the demo
- * producers have no address until the demo seed gives them one (L5).</p>
+ * <p>Each step runs in its own transaction, as the services' would. {@link #costedForSkus} registers a producer
+ * ({@link #producer}): ACTIVE, with an address, declaring no method - so it prints every method - so that every line
+ * has one able to print it whatever the demo producers declare ({@code tg_pricing_request_producible}).</p>
  *
  * <pre>
  *   PricingRequests requests = new PricingRequests(pricingRequests, sheets, tx, jdbc, em);
@@ -153,19 +152,15 @@ public final class PricingRequests {
     }
 
     /**
-     * {@code request} routed from {@code warehouseId}, each SKU to {@code producerPerSku}'s producer, locked now by a
-     * staff user: AWAITING_COST. The facts the lock checks are read from the database as a service would.
+     * {@code request} confirmed feasible now by a staff user, with no note: AWAITING_COST. The lines no active producer
+     * prints are read from the database as the service would ({@code PrintingProducers}).
      */
-    public PricingRequest routed(PricingRequest request, UUID warehouseId, Map<String, UUID> producerPerSku) {
+    public PricingRequest feasible(PricingRequest request) {
         return tx.execute(s -> {
             UUID by = ReferenceRows.user(em);
             PricingRequest locked = requests.findForUpdate(request.id()).orElseThrow();
-            Map<UUID, UUID> byLine = new HashMap<>();
-            for (PricingRequestLine line : locked.lines()) {
-                byLine.put(line.id(), producerPerSku.get(line.sku()));
-            }
-            locked.lockRoute(Identifiers.newId(), warehouseId, null, byLine, facts(locked, warehouseId, byLine), by,
-                    BusinessHours.standard(), policyHours("cost_request_due_hours"), Instant.now());
+            locked.confirmFeasibility(null, unprintable(locked), by, BusinessHours.standard(),
+                    policyHours("cost_request_due_hours"), Instant.now());
             return requests.save(locked);
         });
     }
@@ -198,51 +193,37 @@ public final class PricingRequests {
     }
 
     /**
-     * One call: a request of {@code customerId}'s {@code skus} ({@value #CARTONS} cartons each, one batch) routed from
-     * the demo HCM warehouse to a producer of this fixture and costed at {@link CostSheetRows#UNIT_COST} each, valid for
-     * a year: COSTED.
+     * One call: a request of {@code customerId}'s {@code skus} ({@value #CARTONS} cartons each, one batch) confirmed
+     * feasible (a producer of this fixture prints every method) and costed at {@link CostSheetRows#UNIT_COST} each,
+     * valid for a year: COSTED.
      */
     public PricingRequest costedForSkus(UUID customerId, String... skus) {
         PricingRequest confirmed = confirmed(customerId, skus);
-        UUID producer = producer();
-        Map<String, UUID> producers = new LinkedHashMap<>();
+        producer();
         Map<String, Long> costs = new LinkedHashMap<>();
         for (String sku : skus) {
-            producers.put(sku, producer);
             costs.put(sku, CostSheetRows.UNIT_COST);
         }
-        PricingRequest routed = routed(confirmed, DemoData.WAREHOUSE_HCM, producers);
-        return costed(routed, costs, LocalDate.now(BusinessCalendar.ZONE).plusYears(1));
+        return costed(feasible(confirmed), costs, LocalDate.now(BusinessCalendar.ZONE).plusYears(1));
     }
 
-    private PricingRequest.RouteFacts facts(PricingRequest request, UUID warehouseId, Map<UUID, UUID> byLine) {
-        boolean warehouseActive = Boolean.TRUE.equals(jdbc.queryForObject(
-                "SELECT status = 'ACTIVE' FROM warehouse.warehouse WHERE id = ?", Boolean.class, warehouseId));
-        Map<UUID, PricingRequest.ProducerFacts> producers = new HashMap<>();
-        for (UUID producer : byLine.values()) {
-            if (producer != null) {
-                producers.put(producer, jdbc.queryForObject("SELECT status = 'ACTIVE', address IS NOT NULL "
-                        + "FROM ordering.producer WHERE id = ?", (rs, i) -> new PricingRequest.ProducerFacts(
-                        rs.getBoolean(1), rs.getBoolean(2)), producer));
-            }
-        }
+    /** The lines of {@code request} no ACTIVE producer prints (a producer declaring no method prints every one). */
+    private List<PricingRequest.Unprintable> unprintable(PricingRequest request) {
         List<PricingRequest.Unprintable> unprintable = new ArrayList<>();
         for (PricingRequestLine line : request.lines()) {
-            UUID producer = byLine.get(line.id());
-            if (producer == null) {
-                continue;
-            }
             jdbc.query("""
                     SELECT s.print_method_code FROM design.design_snapshot s
-                     WHERE s.id = ? AND EXISTS (SELECT 1 FROM ordering.producer_print_method m WHERE m.producer_id = ?)
-                       AND NOT EXISTS (SELECT 1 FROM ordering.producer_print_method m
-                                         JOIN product.print_methods pm ON pm.id = m.print_method_id
-                                        WHERE m.producer_id = ? AND pm.code = s.print_method_code)""",
+                     WHERE s.id = ? AND s.print_method_code IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM ordering.producer p WHERE p.status = 'ACTIVE'
+                           AND (NOT EXISTS (SELECT 1 FROM ordering.producer_print_method m WHERE m.producer_id = p.id)
+                                OR EXISTS (SELECT 1 FROM ordering.producer_print_method m
+                                             JOIN product.print_methods pm ON pm.id = m.print_method_id
+                                            WHERE m.producer_id = p.id AND pm.code = s.print_method_code)))""",
                     rs -> {
-                        unprintable.add(new PricingRequest.Unprintable(line.id(), producer, rs.getString(1)));
-                    }, line.designSnapshotId(), producer, producer);
+                        unprintable.add(new PricingRequest.Unprintable(line.id(), rs.getString(1)));
+                    }, line.designSnapshotId());
         }
-        return new PricingRequest.RouteFacts(warehouseActive, null, producers, unprintable);
+        return unprintable;
     }
 
     private int policyHours(String column) {

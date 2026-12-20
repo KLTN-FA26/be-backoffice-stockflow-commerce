@@ -218,7 +218,7 @@ public final class Producer {
      * Where it prints from now on: 1 to 500 characters ({@code ck_producer_address}), with the point Goong gave it -
      * both coordinates or neither ({@code ck_producer_coordinates_pair}), latitude -90..90 and longitude -180..180
      * ({@code ck_producer_coordinates_range}), kept at 6 decimal places as stored. A producer's address is never taken
-     * away once given - a route may name it - so a blank one is refused, not stored as none. A new address replaces
+     * away once given - the costing facts of pricing requests show it - so a blank one is refused, not stored as none. A new address replaces
      * the point too: a point kept from the old text would place the new one wrongly.
      *
      * @throws BusinessException {@code VALIDATION_FAILED}
@@ -243,11 +243,6 @@ public final class Producer {
         this.address = given;
         this.latitude = newLatitude.setScale(6, RoundingMode.HALF_UP);
         this.longitude = newLongitude.setScale(6, RoundingMode.HALF_UP);
-    }
-
-    /** Whether a pricing request's route may name it: ACTIVE, with an address to price the freight from. */
-    public boolean routable() {
-        return status == Status.ACTIVE && address != null;
     }
 
     /** Takes no new production order while INACTIVE; those it has are kept. */

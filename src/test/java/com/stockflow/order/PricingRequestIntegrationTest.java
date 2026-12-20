@@ -49,15 +49,15 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
  * A pricing request over HTTP with security on (quote rework 18/12, HOP-DONG-API §2 - §4): Sales confirm it from a
- * customer's design request, the coordinator locks the route, the Accountant reads the facts and costs it - COSTED;
- * a return from each step, a revision, a cancellation; the costs of an identical earlier request reused at the lock;
- * and what each role may not do or read - Sales read no cost and no producer.
+ * customer's design request, the coordinator confirms the delivery schedule can be met (owner 20/12), the Accountant
+ * reads the facts - every active producer printing each line and every active warehouse - and costs it: COSTED; a
+ * return from each step, a revision, a cancellation; the costs of an identical earlier request reused at the
+ * confirmation; and what each role may not do or read - Sales read no cost and no producer.
  */
 @IntegrationTest
 @Import({PostgresContainer.class, RedisContainer.class})
@@ -104,9 +104,9 @@ class PricingRequestIntegrationTest {
     }
 
     @Test
-    @DisplayName("from a design request: confirmed (the same key twice, one request), routed, costed - COSTED; the "
-            + "design request is closed and answered; Sales read no cost and no producer")
-    void confirmRouteCost() throws Exception {
+    @DisplayName("from a design request: confirmed (the same key twice, one request), confirmed feasible, costed - "
+            + "COSTED; the design request is closed and answered; Sales read no cost and no producer")
+    void confirmFeasibilityCost() throws Exception {
         CustomerSkuRows.Issued issued = CustomerSkuRows.issueApproved(jdbc, tx, entityManager, customer, 50);
         UUID project = ReferenceRows.designProject(jdbc, customer);
         UUID design = CustomerSkuRows.designOf(jdbc, issued);
@@ -132,19 +132,33 @@ class PricingRequestIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT status FROM design.design_project_quote_request WHERE id = ?",
                 String.class, designRequest)).isEqualTo("CLOSED");
 
-        JsonNode routing = data(http.asRole(Role.PRODUCTION_COORDINATOR, coordinator, get(REQUESTS + "/" + id
-                + "/routing")).andExpect(status().isOk()));
-        assertThat(routing.path("lines")).hasSize(1);
-        JsonNode routed = data(lock(id, created.path("version").asLong(),
-                created.path("lines").get(0).path("id").asText()).andExpect(status().isOk()));
+        JsonNode waiting = data(http.asRole(Role.PRODUCTION_COORDINATOR, coordinator, get(REQUESTS + "/" + id))
+                .andExpect(status().isOk()));
+        assertThat(waiting.path("actions").toString()).contains("CONFIRM_FEASIBILITY", "RETURN_ROUTING");
+        send(Role.PRODUCTION_COORDINATOR, coordinator, post(REQUESTS + "/" + id + "/feasibility-confirmation"),
+                Map.of("version", created.path("version").asLong(), "note", "x".repeat(1001)))
+                .andExpect(status().isBadRequest());
+        JsonNode routed = data(send(Role.PRODUCTION_COORDINATOR, coordinator, post(REQUESTS + "/" + id
+                + "/feasibility-confirmation"), Map.of("version", created.path("version").asLong(), "note",
+                "Xuong kip lich giao")).andExpect(status().isOk()));
         assertThat(routed.path("status").asText()).isEqualTo("AWAITING_COST");
-        assertThat(routed.path("route").path("warehouse").path("id").asText())
-                .isEqualTo(DemoData.WAREHOUSE_HCM.toString());
+        assertThat(routed.path("feasibility").path("note").asText()).isEqualTo("Xuong kip lich giao");
+        assertThat(routed.path("feasibility").path("confirmedBy").path("id").asText()).isEqualTo(coordinator.toString());
+        assertThat(routed.has("route")).as("no route any more").isFalse();
+        send(Role.PRODUCTION_COORDINATOR, coordinator, post(REQUESTS + "/" + id + "/feasibility-confirmation"),
+                Map.of("version", routed.path("version").asLong())).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("PRICING_REQUEST_STATE_INVALID"));
 
         JsonNode facts = data(http.asRole(Role.ACCOUNTANT, accountant, get(REQUESTS + "/" + id + "/costing-facts"))
                 .andExpect(status().isOk()));
-        assertThat(facts.path("copyText").asText()).contains(issued.sku());
-        assertThat(facts.path("lines").get(0).path("producer").path("id").asText()).isEqualTo(producer.toString());
+        assertThat(facts.path("copyText").asText()).contains(issued.sku(), "Xuong kip lich giao");
+        assertThat(facts.path("feasibilityNote").asText()).isEqualTo("Xuong kip lich giao");
+        assertThat(facts.path("lines").get(0).path("producers").findValuesAsText("id")).as("every active producer "
+                + "printing the line, this fixture's among them").contains(producer.toString());
+        assertThat(facts.path("warehouses").findValuesAsText("id")).as("every active warehouse")
+                .contains(DemoData.WAREHOUSE_HCM.toString());
+        assertThat(facts.path("warehouses").findValuesAsText("id")).hasSize(jdbc.queryForObject(
+                "SELECT count(*) FROM warehouse.warehouse WHERE status = 'ACTIVE'", Integer.class));
 
         JsonNode costed = cost(id, routed.path("version").asLong(), routed.path("lines").get(0).path("id").asText());
         assertThat(costed.path("status").asText()).isEqualTo("COSTED");
@@ -154,20 +168,20 @@ class PricingRequestIntegrationTest {
         JsonNode seenBySales = data(http.asRole(Role.SALES_STAFF, sales, get(REQUESTS + "/" + id))
                 .andExpect(status().isOk()));
         assertThat(seenBySales.path("status").asText()).isEqualTo("COSTED");
-        JsonNode hidden = seenBySales.path("route").path("lines").get(0).path("producer");
-        assertThat(hidden.isNull() || hidden.isMissingNode()).as("no producer for Sales").isTrue();
-        assertThat(seenBySales.path("route").path("lines").get(0).path("sku").asText()).isEqualTo(issued.sku());
+        assertThat(seenBySales.toString()).as("no producer for Sales").doesNotContain(producer.toString());
+        assertThat(seenBySales.path("lines").get(0).path("sku").asText()).isEqualTo(issued.sku());
         assertThat(seenBySales.path("actions").toString()).contains("DRAW_QUOTE");
         assertThat(seenBySales.toString()).doesNotContain("1500");
         http.asRole(Role.SALES_STAFF, sales, get(REQUESTS + "/" + id + "/costs")).andExpect(status().isForbidden());
         http.asRole(Role.SALES_STAFF, sales, get(REQUESTS + "/" + id + "/costing-facts"))
                 .andExpect(status().isForbidden());
-        http.asRole(Role.SALES_STAFF, sales, get(REQUESTS + "/" + id + "/routing")).andExpect(status().isForbidden());
+        http.asRole(Role.SALES_MANAGER, new StaffFixtures(jdbc, tx, entityManager).staff("SALES_MANAGER"),
+                get(REQUESTS + "/" + id + "/costing-facts")).andExpect(status().isForbidden());
     }
 
     @Test
     @DisplayName("owner 18/12: a line below its SKU's MOQ is let through with a note saying why (400 without one); the "
-            + "prefill names the MOQ, the detail and the coordinator's routing view show the note")
+            + "prefill names the MOQ, the detail shows the note")
     void belowTheMoqWithANote() throws Exception {
         String sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 50).sku();
         tx.executeWithoutResult(s -> jdbc.update("""
@@ -189,13 +203,13 @@ class PricingRequestIntegrationTest {
         JsonNode created = data(send(Role.SALES_STAFF, sales, post(REQUESTS), body).andExpect(status().isCreated()));
         assertThat(created.path("belowMoqNote").asText()).isEqualTo("Khach chot gia don nho");
         assertThat(data(http.asRole(Role.PRODUCTION_COORDINATOR, coordinator, get(REQUESTS + "/"
-                + created.path("id").asText() + "/routing")).andExpect(status().isOk())).path("belowMoqNote").asText())
+                + created.path("id").asText())).andExpect(status().isOk())).path("belowMoqNote").asText())
                 .isEqualTo("Khach chot gia don nho");
         assertThat(confirm(Map.of(sku, 20)).path("belowMoqNote").isTextual()).as("at the MOQ: no note").isFalse();
     }
 
     @Test
-    @DisplayName("returned from routing, revised (the old one SUPERSEDED), returned from costing, cancelled")
+    @DisplayName("returned by the coordinator, revised (the old one SUPERSEDED), returned from costing, cancelled")
     void returnReviseCancel() throws Exception {
         String sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 50).sku();
         JsonNode first = confirm(Map.of(sku, 10));
@@ -222,8 +236,7 @@ class PricingRequestIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT revision_reason FROM ordering.pricing_request WHERE id = ?",
                 String.class, secondId)).isEqualTo("Khach tang so thung");
 
-        JsonNode routed = data(lock(secondId, second.path("version").asLong(),
-                second.path("lines").get(0).path("id").asText()).andExpect(status().isOk()));
+        JsonNode routed = data(feasible(secondId, second.path("version").asLong()).andExpect(status().isOk()));
         JsonNode costReturned = data(send(Role.ACCOUNTANT, accountant, post(REQUESTS + "/" + secondId
                 + "/cost-return"), Map.of("version", routed.path("version").asLong(), "reason", "Sai quy cach"))
                 .andExpect(status().isOk()));
@@ -284,19 +297,17 @@ class PricingRequestIntegrationTest {
     }
 
     @Test
-    @DisplayName("an identical request routed the same way takes the earlier costs at the lock: COSTED, REUSED")
+    @DisplayName("an identical request takes the earlier costs at the feasibility confirmation: COSTED, REUSED")
     void identicalRequestReusesCosts() throws Exception {
         String sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 50).sku();
         JsonNode first = confirm(Map.of(sku, 10));
         UUID firstId = UUID.fromString(first.path("id").asText());
-        JsonNode routed = data(lock(firstId, first.path("version").asLong(),
-                first.path("lines").get(0).path("id").asText()).andExpect(status().isOk()));
+        JsonNode routed = data(feasible(firstId, first.path("version").asLong()).andExpect(status().isOk()));
         cost(firstId, routed.path("version").asLong(), routed.path("lines").get(0).path("id").asText());
 
         JsonNode second = confirm(Map.of(sku, 10));
         UUID secondId = UUID.fromString(second.path("id").asText());
-        JsonNode reused = data(lock(secondId, second.path("version").asLong(),
-                second.path("lines").get(0).path("id").asText()).andExpect(status().isOk()));
+        JsonNode reused = data(feasible(secondId, second.path("version").asLong()).andExpect(status().isOk()));
         assertThat(reused.path("status").asText()).isEqualTo("COSTED");
         assertThat(reused.path("costed").path("reusedFromId").asText()).isEqualTo(firstId.toString());
         JsonNode costs = data(http.asRole(Role.ACCOUNTANT, accountant, get(REQUESTS + "/" + secondId + "/costs"))
@@ -306,16 +317,19 @@ class PricingRequestIntegrationTest {
     }
 
     @Test
-    @DisplayName("each role kept to its step: Sales lock no route and enter no cost; the coordinator enters no cost; "
+    @DisplayName("each role kept to its step: Sales confirm no feasibility and enter no cost; the coordinator enters no "
+            + "cost; "
             + "another salesperson's customer reads as missing")
     void eachRoleItsOwnStep() throws Exception {
         String sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 50).sku();
         JsonNode request = confirm(Map.of(sku, 10));
         UUID id = UUID.fromString(request.path("id").asText());
         String lineId = request.path("lines").get(0).path("id").asText();
-        Map<String, Object> route = Map.of("version", request.path("version").asLong(), "warehouseId",
-                DemoData.WAREHOUSE_HCM, "lines", List.of(Map.of("lineId", lineId, "producerId", producer)));
-        send(Role.SALES_STAFF, sales, put(REQUESTS + "/" + id + "/route"), route).andExpect(status().isForbidden());
+        Map<String, Object> confirmation = Map.of("version", request.path("version").asLong());
+        send(Role.SALES_STAFF, sales, post(REQUESTS + "/" + id + "/feasibility-confirmation"), confirmation)
+                .andExpect(status().isForbidden());
+        send(Role.ACCOUNTANT, accountant, post(REQUESTS + "/" + id + "/feasibility-confirmation"), confirmation)
+                .andExpect(status().isForbidden());
         Map<String, Object> costs = Map.of("version", request.path("version").asLong(),
                 "lines", List.of(Map.of("lineId", lineId, "unitCost", 1500)));
         send(Role.SALES_STAFF, sales, post(REQUESTS + "/" + id + "/costs"), costs).andExpect(status().isForbidden());
@@ -354,8 +368,7 @@ class PricingRequestIntegrationTest {
         String sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 50).sku();
         JsonNode request = confirm(Map.of(sku, 10));
         UUID id = UUID.fromString(request.path("id").asText());
-        lock(id, request.path("version").asLong(), request.path("lines").get(0).path("id").asText())
-                .andExpect(status().isOk());
+        feasible(id, request.path("version").asLong()).andExpect(status().isOk());
         org.mockito.Mockito.doThrow(new BusinessException(ErrorCode.CONFLICT, "Legacy snapshot"))
                 .when(designs).verifySnapshot(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
 
@@ -367,27 +380,8 @@ class PricingRequestIntegrationTest {
     }
 
     @Test
-    @DisplayName("HOP-DONG-API 8.1: an order without a pricing request reads fromRoute false with the warehouse chosen "
-            + "for it by hand and its lines, no producer")
-    void routeOfAnOrderWithoutARequest() throws Exception {
-        Map<String, Object> legacy = jdbc.queryForMap("""
-                SELECT o.id, o.shipping_warehouse_id, (SELECT count(*) FROM ordering.order_line l
-                                                        WHERE l.order_id = o.id) AS line_count
-                  FROM ordering.customer_order o
-                 WHERE o.pricing_request_id IS NULL AND o.shipping_warehouse_id IS NOT NULL
-                 ORDER BY o.id LIMIT 1""");
-        UUID manager = new StaffFixtures(jdbc, tx, entityManager).staff("SALES_MANAGER");
-        JsonNode route = data(http.asRole(Role.SALES_MANAGER, manager, get("/api/v1/orders/" + legacy.get("id")
-                + "/route")).andExpect(status().isOk()));
-        assertThat(route.path("fromRoute").asBoolean()).isFalse();
-        assertThat(route.path("shippingWarehouseChosen").asBoolean()).isTrue();
-        assertThat(route.path("warehouse").path("id").asText()).isEqualTo(legacy.get("shipping_warehouse_id")
-                .toString());
-        assertThat(route.path("lines")).hasSize(((Number) legacy.get("line_count")).intValue());
-    }
-
-    @Test
-    @DisplayName("a REORDER takes the design project of its lines' SKUs: routed, costed, quote drawn (201); lines "
+    @DisplayName("a REORDER takes the design project of its lines' SKUs: confirmed feasible, costed, quote drawn (201); "
+            + "lines "
             + "of two projects are refused 409 PRICING_REQUEST_PROJECT_UNRESOLVED at confirmation")
     void reorderQuoteTakesTheProjectOfItsSkus() throws Exception {
         String first = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 50).sku();
@@ -401,11 +395,7 @@ class PricingRequestIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT project_id FROM ordering.pricing_request WHERE id = ?", UUID.class, id))
                 .isEqualTo(project);
         JsonNode lines = created.path("lines");
-        JsonNode routed = data(send(Role.PRODUCTION_COORDINATOR, coordinator, put(REQUESTS + "/" + id + "/route"),
-                Map.of("version", created.path("version").asLong(), "warehouseId", DemoData.WAREHOUSE_HCM, "lines",
-                        List.of(Map.of("lineId", lines.get(0).path("id").asText(), "producerId", producer),
-                                Map.of("lineId", lines.get(1).path("id").asText(), "producerId", producer))))
-                .andExpect(status().isOk()));
+        JsonNode routed = data(feasible(id, created.path("version").asLong()).andExpect(status().isOk()));
         JsonNode costed = data(send(Role.ACCOUNTANT, accountant, post(REQUESTS + "/" + id + "/costs"),
                 Map.of("version", routed.path("version").asLong(), "lines", List.of(
                         Map.of("lineId", lines.get(0).path("id").asText(), "unitCost", 1500),
@@ -453,10 +443,10 @@ class PricingRequestIntegrationTest {
         return body;
     }
 
-    private ResultActions lock(UUID id, long version, String lineId) throws Exception {
-        return send(Role.PRODUCTION_COORDINATOR, coordinator, put(REQUESTS + "/" + id + "/route"),
-                Map.of("version", version, "warehouseId", DemoData.WAREHOUSE_HCM,
-                        "lines", List.of(Map.of("lineId", lineId, "producerId", producer))));
+    /** The coordinator confirms request {@code id} feasible, with no note. */
+    private ResultActions feasible(UUID id, long version) throws Exception {
+        return send(Role.PRODUCTION_COORDINATOR, coordinator, post(REQUESTS + "/" + id + "/feasibility-confirmation"),
+                Map.of("version", version));
     }
 
     private JsonNode cost(UUID id, long version, String lineId) throws Exception {

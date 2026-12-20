@@ -7,7 +7,6 @@ import com.stockflow.common.security.Role;
 import com.stockflow.order.internal.domain.PricingRequest;
 import com.stockflow.order.internal.service.Quotes;
 import com.stockflow.support.CustomerSkuRows;
-import com.stockflow.support.DemoData;
 import com.stockflow.support.DrawnQuotes;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.SalesOwners;
@@ -172,7 +171,7 @@ class QuoteFromPricingRequestIntegrationTest {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("QUOTE_PRICING_REQUEST_SUPERSEDED"));
 
-        drawnQuotes.cost(revisionId, DemoData.WAREHOUSE_HCM, Map.of(sku, UNIT_COST));
+        drawnQuotes.cost(revisionId, Map.of(sku, UNIT_COST));
         JsonNode rebased = data(http.asRole(Role.SALES_STAFF, salesId, post("/api/v1/quotes/" + quoteId
                         + "/pricing-request").contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(
                         Map.of("version", quoteVersion(quoteId), "pricingRequestId", revisionId))))
@@ -197,11 +196,8 @@ class QuoteFromPricingRequestIntegrationTest {
     void salesReadNoCostNorProducer() throws Exception {
         PricingRequest costed = costed(10);
         JsonNode drawn = data(draw(costed.id()).andExpect(status().isCreated()));
-        String producerName = jdbc.queryForObject("""
-                SELECT p.name FROM ordering.pricing_request_route_line l
-                  JOIN ordering.producer p ON p.id = l.producer_id
-                  JOIN ordering.pricing_request r ON r.current_route_id = l.route_id
-                 WHERE r.id = ? LIMIT 1""", String.class, costed.id());
+        // Every active producer printing the line is in the Accountant's facts; the fixture registers one by this name.
+        String producerName = "Xuong in thu";
 
         String request = body(http.asRole(Role.SALES_STAFF, salesId, get("/api/v1/pricing-requests/" + costed.id()))
                 .andExpect(status().isOk()));
@@ -211,6 +207,8 @@ class QuoteFromPricingRequestIntegrationTest {
             assertThat(read).doesNotContain(producerName, "unitCost", "markup", "marginAmount");
         }
         http.asRole(Role.SALES_STAFF, salesId, get("/api/v1/pricing-requests/" + costed.id() + "/costs"))
+                .andExpect(status().isForbidden());
+        http.asRole(Role.SALES_STAFF, salesId, get("/api/v1/pricing-requests/" + costed.id() + "/costing-facts"))
                 .andExpect(status().isForbidden());
     }
 

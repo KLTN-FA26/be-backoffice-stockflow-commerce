@@ -44,7 +44,7 @@ import java.util.UUID;
  * {@code sales-cost-sheets}); producers are hidden from Sales (D10). Staff only.
  */
 @RestController
-@Tag(name = "Pricing requests", description = "Sales' confirmed requests for a price, routed and costed")
+@Tag(name = "Pricing requests", description = "Sales' confirmed requests for a price, confirmed feasible and costed")
 @PermissionResource(
         code = OrderResources.PRICING_REQUESTS,
         group = "Sales",
@@ -145,8 +145,7 @@ class PricingRequestController {
     }
 
     @GetMapping("/api/v1/pricing-requests/{id}")
-    @Operation(summary = "One pricing request: no cost in it; producers null for a caller without "
-            + "production-pricing-routes:READ or production-dispatch:READ. 404 PRICING_REQUEST_NOT_FOUND")
+    @Operation(summary = "One pricing request: no cost and no producer in it. 404 PRICING_REQUEST_NOT_FOUND")
     @RequiresPermission(resource = OrderResources.PRICING_REQUESTS, action = Action.READ)
     public ApiResponse<PricingRequestViews.Detail> get(@PathVariable UUID id, @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
@@ -198,7 +197,8 @@ class PricingRequestController {
     }
 
     @PostMapping("/api/v1/pricing-requests/{id}/route-return")
-    @Operation(summary = "The coordinator returns an AWAITING_ROUTE request to Sales with a reason. 409 "
+    @Operation(summary = "The coordinator returns an AWAITING_ROUTE request to Sales with a reason instead of "
+            + "confirming it feasible. 409 "
             + "PRICING_REQUEST_STATE_INVALID, OPTIMISTIC_LOCK")
     @RequiresPermission(resource = OrderResources.PRICING_ROUTES, action = Action.UPDATE)
     public ApiResponse<PricingRequestViews.Detail> routeReturn(@PathVariable UUID id,

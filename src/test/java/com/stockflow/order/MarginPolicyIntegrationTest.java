@@ -267,8 +267,9 @@ class MarginPolicyIntegrationTest {
                 .andExpect(status().isOk()));
         assertThat(detail.at("/history").findValuesAsText("kind")).contains("BAND", "COST");
 
-        // Within a request a sheet is superseded only by a route change's cost (or its extension).
-        UUID newer = CostSheetRows.recost(jdbc, tx, CostSheetRows.requestOf(jdbc, sheet), sku, 1100, accountant);
+        // Within a request a sheet is superseded only by its extension (owner 20/12: no re-costing).
+        UUID newer = CostSheetRows.extend(jdbc, tx, CostSheetRows.requestOf(jdbc, sheet), sku, accountant, today,
+                today.plusDays(400));
         as(Role.SALES_MANAGER, manager, put(path), override(changed.at("/override/version").asLong(), "1", "2",
                 List.of(), "late", null)).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("COST_SHEET_SUPERSEDED"));
@@ -279,7 +280,7 @@ class MarginPolicyIntegrationTest {
         JsonNode kept = data(as(Role.SALES_MANAGER, manager, put(newerPath), override(null, null, null, null,
                 "Giữ khung bảng trước", band)).andExpect(status().isOk()));
         assertThat(kept.at("/override/keptFromOverrideId").asText()).isEqualTo(band.toString());
-        assertThat(kept.at("/breaks/0/band/floorUnitPrice").decimalValue()).isEqualByComparingTo("1320");
+        assertThat(kept.at("/breaks/0/band/floorUnitPrice").decimalValue()).isEqualByComparingTo("1200");
 
         as(Role.SALES_MANAGER, manager, delete(newerPath).param("version",
                 kept.at("/override/version").asText()), null).andExpect(status().isBadRequest())

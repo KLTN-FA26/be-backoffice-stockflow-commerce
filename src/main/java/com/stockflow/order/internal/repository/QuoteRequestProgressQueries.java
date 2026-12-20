@@ -40,7 +40,7 @@ public class QuoteRequestProgressQueries {
     /**
      * The pricing request that answers a design request, with the times the progress reads.
      *
-     * @param routedAt when its current route was locked; null before
+     * @param routedAt when the coordinator confirmed it feasible (owner 20/12; the name kept); null before
      */
     public record PricingHead(UUID id, String requestNumber, UUID rootId, String status, Instant confirmedAt,
                               Instant routeDueAt, Instant routedAt, Instant costDueAt, Instant costedAt,
@@ -96,7 +96,7 @@ public class QuoteRequestProgressQueries {
     public Optional<PricingHead> pricingOf(UUID quoteRequestId) {
         return jdbc.query("""
                 SELECT r.id, r.request_number, r.root_id, r.status, r.confirmed_at, r.route_due_at,
-                       (SELECT rt.locked_at FROM ordering.pricing_request_route rt WHERE rt.id = r.current_route_id),
+                       r.feasibility_confirmed_at,
                        r.cost_due_at, r.costed_at, r.returned_at
                   FROM ordering.pricing_request r
                  WHERE r.source_quote_request_id = :id

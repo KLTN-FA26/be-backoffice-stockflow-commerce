@@ -6,13 +6,11 @@ import java.security.NoSuchAlgorithmException;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
-import java.util.Map;
-import java.util.UUID;
 
 /**
  * What prices a pricing request, as one sha-256 (D13; {@code pricing_request.fingerprint}): its lines (SKU, cartons,
- * cartons per batch) sorted by SKU, its batch count, its delivery address as the freight reads it, its warehouse and
- * the producer of each SKU. Two requests of one customer with the same fingerprint cost the same, so the later reuses
+ * cartons per batch) sorted by SKU, its batch count, its delivery address as the freight reads it - nothing about who
+ * makes or ships it (owner 20/12: the base price does not depend on which plant is free). Two requests of one customer with the same fingerprint cost the same, so the later reuses
  * the earlier's sheets instead of asking the Accountant again. Pure; deterministic across runs and JVMs (UTF-8, no
  * hash map order, no locale).
  */
@@ -22,24 +20,15 @@ public final class PricingFingerprint {
     }
 
     /**
-     * The fingerprint of {@code lines} routed from {@code warehouseId} with {@code producerByLine} (line id to producer),
-     * delivered to {@code address} in {@code batchCount} batches, as 64 lower-case hex digits.
-     *
-     * @throws IllegalArgumentException a line without a producer
+     * The fingerprint of {@code lines} delivered to {@code address} in {@code batchCount} batches, as 64 lower-case
+     * hex digits.
      */
-    public static String of(List<PricingRequestLine> lines, int batchCount, PricingDeliveryAddress address,
-                            UUID warehouseId, Map<UUID, UUID> producerByLine) {
-        StringBuilder text = new StringBuilder("v1\n");
+    public static String of(List<PricingRequestLine> lines, int batchCount, PricingDeliveryAddress address) {
+        StringBuilder text = new StringBuilder("v2\n");
         text.append("batches=").append(batchCount).append('\n');
         text.append("address=").append(address.fingerprintPart()).append('\n');
-        text.append("warehouse=").append(warehouseId).append('\n');
-        lines.stream().sorted(Comparator.comparing(PricingRequestLine::sku)).forEach(line -> {
-            UUID producer = producerByLine.get(line.id());
-            if (producer == null) {
-                throw new IllegalArgumentException("line " + line.lineNo() + " has no producer");
-            }
-            text.append("line=").append(line.fingerprintPart()).append('|').append(producer).append('\n');
-        });
+        lines.stream().sorted(Comparator.comparing(PricingRequestLine::sku))
+                .forEach(line -> text.append("line=").append(line.fingerprintPart()).append('\n'));
         return sha256(text.toString());
     }
 

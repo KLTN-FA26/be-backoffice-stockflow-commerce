@@ -126,7 +126,7 @@ class QuoteMergeIntegrationTest {
         absorb(quote.id(), request, version).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.id").value(quote.id().toString()));
 
-        // 6.6 (ADR-0022): the ask goes into a revision of the quote's pricing request, routed and costed again; the
+        // 6.6 (ADR-0022): the ask goes into a revision of the quote's pricing request, confirmed feasible and costed again; the
         // quote keeps its lines until Sales rebase it on that revision.
         Quotes.QuoteView merged = quotes.get(sales, quote.id());
         assertThat(cartons(merged)).containsExactlyInAnyOrderEntriesOf(Map.of(cupSku, 10));
@@ -250,7 +250,7 @@ class QuoteMergeIntegrationTest {
         UUID request = UUID.fromString(data(askMerge(quote, quote.version(), mug, 4, null)
                 .andExpect(status().isCreated())).path("id").asText());
 
-        // D16 (ADR-0022): the ask becomes a SUPPLEMENT pricing request of the order, routed and costed like any; the
+        // D16 (ADR-0022): the ask becomes a SUPPLEMENT pricing request of the order, confirmed feasible and costed like any; the
         // supplementary quote is opened from it once costed.
         absorb(quote.id(), request, quotes.get(sales, quote.id()).version()).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.id").value(quote.id().toString()));
@@ -258,12 +258,7 @@ class QuoteMergeIntegrationTest {
         assertThat(column(request, "merged_into_quote_id")).isEqualTo(quote.id().toString());
         UUID supplementRequest = jdbc.queryForObject("SELECT id FROM ordering.pricing_request "
                 + "WHERE amends_order_id = ? AND source = 'SUPPLEMENT'", UUID.class, orderId);
-        UUID warehouse = jdbc.queryForObject("""
-                SELECT r.warehouse_id FROM ordering.customer_order o
-                  JOIN ordering.pricing_request p ON p.id = o.pricing_request_id
-                  JOIN ordering.pricing_request_route r ON r.id = p.current_route_id
-                 WHERE o.id = ?""", UUID.class, orderId);
-        drawnQuotes.cost(supplementRequest, warehouse, Map.of());
+        drawnQuotes.cost(supplementRequest, Map.of());
         Quotes.QuoteView drawn = context.getBean(com.stockflow.order.internal.service.QuoteSupplementService.class)
                 .open(sales, quote.id(), UUID.randomUUID(), null, supplementRequest);
         assertThat(drawn.quoteNumber()).isEqualTo(quote.quoteNumber() + "-BS1");

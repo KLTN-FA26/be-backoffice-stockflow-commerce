@@ -24,7 +24,7 @@ import org.springframework.stereotype.Component;
 /**
  * A draft quote as the tests of before wrote it ({@link Quotes.Draft}: SKUs, cartons, a price per line, plate fees),
  * drawn the only way a quote is born since the quote rework of 18/12 (ADR-0022): a pricing request of those lines
- * confirmed, routed from the demo HCM warehouse and costed ({@link PricingRequests}), the quote drawn from it
+ * confirmed, confirmed feasible and costed ({@link PricingRequests}), the quote drawn from it
  * ({@link QuoteFromPricingRequestService}) and priced by Sales' edit. Each SKU is costed at two thirds of the lowest
  * piece price the draft asks for it, rounded down - as the demo costs are - so the prices stand above the suggested
  * price; a line the draft leaves unpriced keeps the price suggested from that cost.
@@ -67,14 +67,12 @@ public class DrawnQuotes {
     public PricingRequest costedRequest(UUID customerId, Quotes.Draft draft, Map<String, Long> unitCosts) {
         int batches = draft.plannedDeliveryBatches() == null ? 1 : draft.plannedDeliveryBatches();
         List<PricingRequests.Line> lines = new ArrayList<>();
-        Map<String, UUID> producers = new LinkedHashMap<>();
         Map<String, Long> costs = new LinkedHashMap<>();
-        UUID producer = requests.producer();
+        requests.producer();
         for (Quotes.Line line : draft.lines()) {
             List<Integer> split = line.batchCartons() != null && line.batchCartons().size() == batches
                     ? line.batchCartons() : DeliveryBatchSplit.even(line.cartons(), batches);
             lines.add(new PricingRequests.Line(line.sku(), line.cartons(), split));
-            producers.put(line.sku(), producer);
             BigDecimal piece = piecePrice(line, unitsPerCarton(line.sku()));
             long cost = piece == null ? CostSheetRows.UNIT_COST : Math.max(1, piece.multiply(BigDecimal.valueOf(2))
                     .divide(BigDecimal.valueOf(3), 0, RoundingMode.FLOOR).longValue());
@@ -83,8 +81,7 @@ public class DrawnQuotes {
         costs.putAll(unitCosts);
         UUID project = QuoteProjects.ofSku(jdbc, customerId, draft.lines().getFirst().sku());
         PricingRequest confirmed = requests.confirmed(customerId, project, lines, batches, addressOf(customerId));
-        PricingRequest routed = requests.routed(confirmed, DemoData.WAREHOUSE_HCM, producers);
-        return requests.costed(routed, costs, LocalDate.now(BusinessCalendar.ZONE).plusYears(1));
+        return requests.costed(requests.feasible(confirmed), costs, LocalDate.now(BusinessCalendar.ZONE).plusYears(1));
     }
 
     /** The quote of {@code draft}, drawn and priced: a DRAFT, its version the one returned. */
@@ -104,8 +101,8 @@ public class DrawnQuotes {
 
     /**
      * The COSTED SUPPLEMENT request (D16) of the order quote {@code baseQuoteId} became: {@code lines} add SKUs or change
-     * the order lines they name, split over the order's batches (evenly where a line gives no split), routed from the
-     * warehouse the order ships from and costed at {@code unitCostPerSku} (else {@link CostSheetRows#UNIT_COST}).
+     * the order lines they name, split over the order's batches (evenly where a line gives no split), confirmed
+     * feasible and costed at {@code unitCostPerSku} (else {@link CostSheetRows#UNIT_COST}).
      */
     public PricingRequest costedSupplement(CurrentUser sales, UUID baseQuoteId, List<PricingRequests.Line> lines,
                                            Map<String, Long> unitCostPerSku) {
@@ -115,29 +112,17 @@ public class DrawnQuotes {
         List<Integer> sizes = jdbc.queryForList("SELECT DISTINCT cardinality(batch_cartons) FROM ordering.order_line "
                 + "WHERE order_id = ? AND batch_cartons IS NOT NULL", Integer.class, orderId);
         int batches = sizes.size() == 1 ? sizes.getFirst() : 1;
-        UUID warehouse = jdbc.queryForObject("""
-                SELECT coalesce(base_route.warehouse_id, o.shipping_warehouse_id)
-                  FROM ordering.customer_order o
-                  LEFT JOIN ordering.pricing_request base ON base.id = o.pricing_request_id
-                  LEFT JOIN ordering.pricing_request_route base_route ON base_route.id = base.current_route_id
-                 WHERE o.id = ?""", UUID.class, orderId);
-        if (warehouse == null) {
-            warehouse = DemoData.WAREHOUSE_HCM;   // an order that has chosen none yet (the demo's): the demo warehouse
-        }
         List<PricingRequests.Line> split = lines.stream().map(line -> line.batchCartons() != null
                 && line.batchCartons().size() == batches ? line : new PricingRequests.Line(line.sku(), line.cartons(),
                 DeliveryBatchSplit.even(line.cartons(), batches), line.amendsOrderLineId())).toList();
-        UUID producer = requests.producer();
-        Map<String, UUID> producers = new LinkedHashMap<>();
+        requests.producer();
         Map<String, Long> costs = new LinkedHashMap<>();
         for (PricingRequests.Line line : split) {
-            producers.put(line.sku(), producer);
             costs.put(line.sku(), unitCostPerSku.getOrDefault(line.sku(), CostSheetRows.UNIT_COST));
         }
         PricingRequest confirmed = requests.supplementConfirmed(base.customerId(), orderId, split, batches,
                 PricingRequests.address());
-        PricingRequest routed = requests.routed(confirmed, warehouse, producers);
-        return requests.costed(routed, costs, LocalDate.now(BusinessCalendar.ZONE).plusYears(1));
+        return requests.costed(requests.feasible(confirmed), costs, LocalDate.now(BusinessCalendar.ZONE).plusYears(1));
     }
 
     /**
@@ -223,33 +208,29 @@ public class DrawnQuotes {
 
     /**
      * The quote {@code quoteId} rebased (6.3) on the newer revision of its pricing request it waits for - a merge ask
-     * absorbed, changes asked - once that revision is routed from the demo HCM warehouse and costed at
+     * absorbed, changes asked - once that revision is confirmed feasible and costed at
      * {@link CostSheetRows#UNIT_COST} a piece (or {@code unitCosts}' figure for the SKUs it names).
      */
     public Quotes.QuoteView rebased(CurrentUser sales, UUID quoteId, Map<String, Long> unitCosts) {
         Quotes.QuoteView waiting = quotes.get(sales, quoteId);
         UUID revisionId = Objects.requireNonNull(waiting.pricingRequest().pendingRevision(),
                 "no revision waits for quote " + waiting.quoteNumber()).id();
-        PricingRequest costed = cost(revisionId, DemoData.WAREHOUSE_HCM, unitCosts);
+        PricingRequest costed = cost(revisionId, unitCosts);
         return quotes.rebase(sales, quoteId, quotes.get(sales, quoteId).version(), costed.id());
     }
 
     /**
-     * The request {@code requestId}, waiting for its route (a revision, a supplement request a merge ask made), routed
-     * from {@code warehouseId} to this fixture's producer and costed at {@link CostSheetRows#UNIT_COST} a piece (or
+     * The request {@code requestId}, waiting for the coordinator (a revision, a supplement request a merge ask made),
+     * confirmed feasible and costed at {@link CostSheetRows#UNIT_COST} a piece (or
      * {@code unitCosts}' figure for the SKUs it names): COSTED.
      */
-    public PricingRequest cost(UUID requestId, UUID warehouseId, Map<String, Long> unitCosts) {
+    public PricingRequest cost(UUID requestId, Map<String, Long> unitCosts) {
         PricingRequest waiting = requestRows.findById(requestId).orElseThrow();
-        UUID producer = requests.producer();
-        Map<String, UUID> producers = new LinkedHashMap<>();
+        requests.producer();
         Map<String, Long> costs = new LinkedHashMap<>();
-        waiting.lines().forEach(line -> {
-            producers.put(line.sku(), producer);
-            costs.put(line.sku(), unitCosts.getOrDefault(line.sku(), CostSheetRows.UNIT_COST));
-        });
-        PricingRequest routed = requests.routed(waiting, warehouseId, producers);
-        return requests.costed(routed, costs, LocalDate.now(BusinessCalendar.ZONE).plusYears(1));
+        waiting.lines().forEach(line -> costs.put(line.sku(), unitCosts.getOrDefault(line.sku(),
+                CostSheetRows.UNIT_COST)));
+        return requests.costed(requests.feasible(waiting), costs, LocalDate.now(BusinessCalendar.ZONE).plusYears(1));
     }
 
     /** {@code drawn} priced as {@code draft} asks, line by line by SKU; its plate fees as the draft gives them. */

@@ -6,14 +6,14 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 
 /**
  * What the pricing request screens answer (HOP-DONG-API §1-§4, the contract both front ends were coded against): field
- * names are the contract's. No view a Sales Staff reads carries a cost or a producer: costs are only in
- * {@link Costs}, behind {@code sales-cost-sheets:READ}, and a producer is null for a caller without
- * {@code production-pricing-routes:READ} or {@code production-dispatch:READ} (D10).
+ * names are the contract's. No view Sales read carries a cost or a producer: costs are only in {@link Costs}, behind
+ * {@code sales-cost-sheets:READ}, and producers only in {@link CostingFacts}, behind
+ * {@code production-pricing-routes:READ} (D10). No view names a producer or a warehouse chosen for a request: none is
+ * (owner 20/12).
  */
 public final class PricingRequestViews {
 
@@ -45,8 +45,8 @@ public final class PricingRequestViews {
     @Schema(name = "PricingRequestRow")
     public record Row(UUID id, String requestNumber, int revisionNo, String status, String source, UUID customerId,
                       String customerName, String customerCode, UUID projectId, String projectName, int lineCount,
-                      int totalCartons, int batchCount, String deliveryLabel, WarehouseRef warehouse,
-                      UserRef confirmedBy, Instant confirmedAt, Instant dueAt, boolean overdue,
+                      int totalCartons, int batchCount, String deliveryLabel, UserRef confirmedBy,
+                      Instant confirmedAt, Instant dueAt, boolean overdue,
                       LocalDate costValidUntil, boolean costsReused, UUID quoteId, String quoteNumber,
                       String quoteStatus, long version) {
     }
@@ -59,10 +59,10 @@ public final class PricingRequestViews {
                          String amendsOrderNumber, UUID customerId, String customerName, String customerCode,
                          UUID projectId, String projectName, int batchCount, LocalDate requestedDeliveryDate,
                          List<LocalDate> deliveryDates, DeliveryAddress deliveryAddress, String salesNote,
-                         String belowMoqNote, List<Line> lines, List<Batch> batches, Route route, List<RouteVersion> routeHistory,
+                         String belowMoqNote, List<Line> lines, List<Batch> batches, Feasibility feasibility,
                          UserRef confirmedBy, Instant confirmedAt, Instant routeDueAt, Instant costDueAt,
                          boolean overdue, Costed costed, Returned returned, Cancelled cancelled, QuoteRef quote,
-                         OpenRouteChange openRouteChange, List<String> actions, long version) {
+                         List<String> actions, long version) {
     }
 
     public record Revision(UUID id, int revisionNo, String status, Instant confirmedAt) {
@@ -78,17 +78,9 @@ public final class PricingRequestViews {
     public record Batch(int batchNo, int cartons, BigDecimal volumeM3, BigDecimal weightKg) {
     }
 
-    @Schema(name = "PricingRoute")
-    public record Route(int routeNo, String cause, WarehouseRef warehouse, String productionNote,
-                        List<RouteLine> lines, UserRef lockedBy, Instant lockedAt) {
-    }
-
-    public record RouteLine(UUID lineId, String sku, ProducerRef producer) {
-    }
-
-    @Schema(name = "PricingRouteVersionSummary")
-    public record RouteVersion(int routeNo, String cause, String warehouseName, Instant lockedAt, UserRef lockedBy,
-                               UUID routeChangeId) {
+    /** The coordinator confirmed the delivery schedule can be met (owner 20/12): when, who, their note. */
+    @Schema(name = "PricingFeasibility")
+    public record Feasibility(Instant confirmedAt, UserRef confirmedBy, String note) {
     }
 
     public record Costed(Instant at, UserRef by, LocalDate validUntil, UUID reusedFromId, String reusedFromNumber) {
@@ -103,9 +95,6 @@ public final class PricingRequestViews {
     public record QuoteRef(UUID id, String quoteNumber, String status, long version) {
     }
 
-    public record OpenRouteChange(UUID id, String status, Instant requestedAt) {
-    }
-
     @Schema(name = "PricingRequestDraft")
     public record Draft(String source, UUID customerId, String customerName, UUID projectId, String projectName,
                         UUID sourceQuoteRequestId, UUID requotedFromQuoteId, UUID requotedFromOrderId,
@@ -118,50 +107,18 @@ public final class PricingRequestViews {
                             int cartons, List<Integer> batchCartons, Integer moq, UUID amendsOrderLineId) {
     }
 
-    // ---- routing (§3) -----------------------------------------------------------------------------------------------
-
-    @Schema(name = "PricingRoutingView")
-    public record Routing(UUID pricingRequestId, String requestNumber, String status, long version, int totalCartons,
-                          BigDecimal totalVolumeM3, BigDecimal totalWeightKg, DeliveryAddress deliveryAddress,
-                          List<RoutingBatch> batches, List<RoutingWarehouse> warehouses, List<RoutingLine> lines,
-                          Prefill prefill, Route currentRoute, List<RouteVersion> routeHistory,
-                          String belowMoqNote) {
-    }
-
-    public record RoutingBatch(int batchNo, int cartons, BigDecimal volumeM3) {
-    }
-
-    public record RoutingWarehouse(UUID id, String code, String name, String address, boolean active,
-                                   BigDecimal capacityM3, BigDecimal occupiedM3, BigDecimal incomingM3,
-                                   BigDecimal projectedFreeM3, BigDecimal freeIfAllApprovedM3, Boolean fitsRequest) {
-    }
-
-    public record RoutingLine(UUID lineId, String sku, String productName, String designName, String printMethodCode,
-                              String printMethodName, String layout, Integer colourCount, Integer plateCount,
-                              int cartons, BigDecimal volumeM3, PlateSetRef plateSet,
-                              List<RoutingProducer> producers) {
-    }
-
-    public record PlateSetRef(UUID id, String status, boolean expired, ProducerRef holder) {
-    }
-
-    public record RoutingProducer(ProducerRef producer, int standardLeadDays, Integer methodLeadDays,
-                                  Integer methodMinOrderQuantity, boolean holdsPlates, boolean plateHeldByOther,
-                                  boolean missingAddress) {
-    }
-
-    public record Prefill(UUID fromRequestId, String fromRequestNumber, UUID warehouseId,
-                          Map<String, UUID> producerBySku) {
-    }
-
     // ---- costing (§4) -----------------------------------------------------------------------------------------------
 
+    /**
+     * {@code warehouses}: every ACTIVE warehouse; {@link FactLine#producers}: every ACTIVE producer that prints the line's
+     * method. Fixed facts, the same for every customer asking the same (owner 20/12): the Accountant estimates freight
+     * from them and decides the base cost; the system chooses none.
+     */
     @Schema(name = "PricingCostingFacts")
     public record CostingFacts(UUID pricingRequestId, String requestNumber, String status, long version,
                                CustomerRef customer, DeliveryAddress deliveryAddress, int batchCount,
                                LocalDate requestedDeliveryDate, List<LocalDate> deliveryDates, List<Batch> batches,
-                               WarehouseRef warehouse, String productionNote, String belowMoqNote,
-                               List<ProducerRef> producers,
+                               String feasibilityNote, String belowMoqNote, List<WarehouseRef> warehouses,
                                List<FactLine> lines, Totals totals, String copyText) {
     }
 
@@ -171,7 +128,7 @@ public final class PricingRequestViews {
     public record FactLine(UUID lineId, int lineNo, String sku, String productName, String variantName,
                            String material, String printMethodCode, String printMethodName, String layout,
                            Integer colourCount, List<Ink> inks, Integer plateCount, FactPlateSet plateSet,
-                           ProducerRef producer, int unitsPerCarton, int cartons, long totalUnits, Carton carton,
+                           List<ProducerRef> producers, int unitsPerCarton, int cartons, long totalUnits, Carton carton,
                            BigDecimal totalVolumeM3, BigDecimal totalWeightKg, List<Integer> batchCartons,
                            Files files) {
     }

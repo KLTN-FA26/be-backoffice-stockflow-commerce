@@ -35,7 +35,7 @@ public class CostSheetNoticeQueries {
     /**
      * A sheet a digest is to list.
      *
-     * @param previousOverride a cost typed again (ENTERED, ROUTE_CHANGE) whose SKU's previous sheet carried a band of its
+     * @param previousOverride a cost typed again (ENTERED) whose SKU's previous sheet carried a band of its
      *                         own (D15: the band is not carried onto a new cost; an extension or a reuse carries it)
      */
     public record Saved(UUID sheetId, String sku, UUID customerId, String origin, Instant enteredAt,
@@ -64,7 +64,7 @@ public class CostSheetNoticeQueries {
     }
 
     /**
-     * Of {@code skus}, those in use (KE-HOACH 3.2c T1): a line of a pricing request waiting for its route or cost, a
+     * Of {@code skus}, those in use (KE-HOACH 3.2c T1): a line of a pricing request waiting for the coordinator or its cost, a
      * line of a quote still alive (DRAFT, SENT, CHANGES_REQUESTED, ACCEPTED), or a line of an order placed since
      * {@code ordersSince} and not cancelled. A COSTED or QUOTED request is not counted by itself: every sheet in force
      * is one's (D4), so counting it would put every SKU in use; it counts through the quote drawn from it.
@@ -95,7 +95,7 @@ public class CostSheetNoticeQueries {
     public List<Saved> notDigested(Instant floor, Instant until) {
         return jdbc.query("""
                 SELECT s.id, s.sku, s.customer_id, s.origin, s.entered_at,
-                       s.origin IN ('ENTERED', 'ROUTE_CHANGE') AND EXISTS (
+                       s.origin = 'ENTERED' AND EXISTS (
                            SELECT 1 FROM ordering.sku_margin_override o WHERE o.cost_sheet_id = (""" + PREVIOUS + """
                            )) AS previous_override
                   FROM ordering.sku_cost_sheet s

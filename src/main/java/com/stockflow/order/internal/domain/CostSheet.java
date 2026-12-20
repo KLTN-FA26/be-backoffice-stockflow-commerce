@@ -31,12 +31,12 @@ import java.util.UUID;
  * ({@link MissingCost#BELOW_LOWEST_BREAK}), never an extrapolation.</p>
  *
  * <p><b>A pricing request's sheet</b> (quote rework 18/12, D3; V20270421000300): since the rework the Accountant costs
- * one line of a {@link PricingRequest} on the route the coordinator locked, freight included - one unit cost, so the
- * sheet has exactly one break, at 1 carton ({@link #enterForRequest}), and names the request and the route version.
+ * one line of a {@link PricingRequest}, freight included and tied to no producer or warehouse (owner 20/12) - one unit
+ * cost, so the sheet has exactly one break, at 1 carton ({@link #enterForRequest}), and names the request.
  * At most one sheet is ACTIVE per SKU <i>and request</i> ({@code uk_sku_cost_sheet_active_per_request}); the SKU-level
  * sheets of before (no request) count as one more "request" until they are CLOSED. A request with the same fingerprint
- * as an earlier one of the customer takes that one's sheet ({@link #reusedFor}, D13); an applied route change re-costs
- * a line ({@link #routeChanged}). {@code tg_sku_cost_sheet_request_line} states the rest at commit.</p>
+ * as an earlier one of the customer takes that one's sheet ({@link #reusedFor}, D13).
+ * {@code tg_sku_cost_sheet_request_line} states the rest at commit.</p>
  */
 public final class CostSheet extends AggregateRoot {
 
@@ -58,9 +58,7 @@ public final class CostSheet extends AggregateRoot {
         /** A revision reusing the older SKU's plates (T2): the older SKU's sheet, copied; nobody typed it. */
         COPIED_FROM_PARENT,
         /** A pricing request with the fingerprint of an earlier one of the customer: that one's sheet, copied (D13). */
-        REUSED,
-        /** An applied route change re-costed the line: a new cost, superseding the request's sheet of the SKU. */
-        ROUTE_CHANGE
+        REUSED
     }
 
     /** The one break of a pricing request's sheet: a single unit cost prices every carton count. */
@@ -99,7 +97,6 @@ public final class CostSheet extends AggregateRoot {
     private final String note;
     private final List<CostBreak> breaks;
     private final UUID pricingRequestId;
-    private final UUID pricingRouteId;
     private final Instant closedAt;
     private final long version;
 
@@ -109,7 +106,7 @@ public final class CostSheet extends AggregateRoot {
                      UUID enteredBy, Instant enteredAt, Instant supersededAt, UUID supersededById, String note,
                      List<CostBreak> breaks, long version) {
         this(id, customerSkuId, sku, customerId, status, validFrom, validUntil, origin, sourceSheetId,
-                copiedForPlateSetId, enteredBy, enteredAt, supersededAt, supersededById, note, breaks, null, null, null,
+                copiedForPlateSetId, enteredBy, enteredAt, supersededAt, supersededById, note, breaks, null, null,
                 version);
     }
 
@@ -117,7 +114,7 @@ public final class CostSheet extends AggregateRoot {
     public CostSheet(UUID id, UUID customerSkuId, String sku, UUID customerId, Status status, LocalDate validFrom,
                      LocalDate validUntil, Origin origin, UUID sourceSheetId, UUID copiedForPlateSetId,
                      UUID enteredBy, Instant enteredAt, Instant supersededAt, UUID supersededById, String note,
-                     List<CostBreak> breaks, UUID pricingRequestId, UUID pricingRouteId, Instant closedAt,
+                     List<CostBreak> breaks, UUID pricingRequestId, Instant closedAt,
                      long version) {
         this.id = Objects.requireNonNull(id, "id");
         this.customerSkuId = Objects.requireNonNull(customerSkuId, "customerSkuId");
@@ -136,12 +133,8 @@ public final class CostSheet extends AggregateRoot {
         this.note = note;
         this.breaks = sorted(breaks);
         this.pricingRequestId = pricingRequestId;
-        this.pricingRouteId = pricingRouteId;
         this.closedAt = closedAt;
         this.version = version;
-        if ((pricingRequestId == null) != (pricingRouteId == null)) {
-            throw new IllegalArgumentException("a request's sheet names its route, and only a request's");
-        }
     }
 
     /**
@@ -165,20 +158,19 @@ public final class CostSheet extends AggregateRoot {
     }
 
     /**
-     * The cost of one line of pricing request {@code requestId}, costed on its route {@code routeId} (D3): what the
+     * The cost of one line of pricing request {@code requestId} (D3): what the
      * Accountant typed - one unit cost, freight included, so exactly one break, at {@value #REQUEST_BREAK} carton - as an
      * ENTERED sheet ({@link #enter}'s rules otherwise).
      *
      * @throws BusinessException {@code COST_SHEET_BREAKS_INVALID} for anything but one break at 1 carton, and as
      *         {@link #enter}
      */
-    public static CostSheet enterForRequest(UUID id, Entry entry, UUID requestId, UUID routeId) {
+    public static CostSheet enterForRequest(UUID id, Entry entry, UUID requestId) {
         Objects.requireNonNull(requestId, "requestId");
-        Objects.requireNonNull(routeId, "routeId");
         CostSheet typed = enter(id, entry);
         typed.requireSingleBreak();
         return typed.ofRequest(id, Origin.ENTERED, typed.sourceSheetId, typed.enteredBy, typed.validFrom,
-                typed.validUntil, typed.note, typed.breaks, requestId, routeId, typed.enteredAt);
+                typed.validUntil, typed.note, typed.breaks, requestId, typed.enteredAt);
     }
 
     /**
@@ -189,42 +181,21 @@ public final class CostSheet extends AggregateRoot {
      * @throws BusinessException {@code COST_SHEET_SUPERSEDED} for a sheet replaced; {@code COST_SHEET_VALIDITY_INVALID}
      *         for a sheet past its last day on the day of the reuse
      */
-    public CostSheet reusedFor(UUID newId, UUID requestId, UUID routeId, Instant at) {
+    public CostSheet reusedFor(UUID newId, UUID requestId, Instant at) {
         Objects.requireNonNull(requestId, "requestId");
-        Objects.requireNonNull(routeId, "routeId");
         requireInForce();
         if (pricingRequestId == null || pricingRequestId.equals(requestId)) {
             throw new IllegalArgumentException("a sheet is reused from another pricing request's");
         }
         LocalDate day = BusinessCalendar.date(Objects.requireNonNull(at, "at"));
         requireValidity(day, validUntil, at);
-        return ofRequest(newId, Origin.REUSED, id, null, day, validUntil, null, breaks, requestId, routeId, at);
-    }
-
-    /**
-     * The cost an applied route change gives this request sheet's line (THIET-KE-BE §1.3): {@code unitCost} at 1 carton,
-     * in force from the day the change was costed ({@code validFrom}) to {@code validUntil}, on the request's new route
-     * version, origin ROUTE_CHANGE, its source this sheet - which the caller {@link #supersede}s with it.
-     *
-     * @throws BusinessException {@code COST_SHEET_SUPERSEDED} for a sheet replaced; as {@link #enter} for the validity
-     */
-    public CostSheet routeChanged(UUID newId, java.math.BigDecimal unitCost, LocalDate validFrom, LocalDate validUntil,
-                                  UUID newRouteId, UUID by, Instant at) {
-        Objects.requireNonNull(by, "by");
-        Objects.requireNonNull(newRouteId, "newRouteId");
-        if (pricingRequestId == null) {
-            throw new IllegalArgumentException("only a pricing request's sheet is re-costed by a route change");
-        }
-        requireInForce();
-        requireValidity(validFrom, validUntil, at);
-        return ofRequest(newId, Origin.ROUTE_CHANGE, id, by, validFrom, validUntil, null,
-                List.of(new CostBreak(REQUEST_BREAK, unitCost)), pricingRequestId, newRouteId, at);
+        return ofRequest(newId, Origin.REUSED, id, null, day, validUntil, null, breaks, requestId, at);
     }
 
     private CostSheet ofRequest(UUID newId, Origin newOrigin, UUID source, UUID by, LocalDate from, LocalDate until,
-                                String newNote, List<CostBreak> newBreaks, UUID requestId, UUID routeId, Instant at) {
+                                String newNote, List<CostBreak> newBreaks, UUID requestId, Instant at) {
         return new CostSheet(newId, customerSkuId, sku, customerId, Status.ACTIVE, from, until, newOrigin, source, null,
-                by, at, null, null, newNote, newBreaks, requestId, routeId, null, 0);
+                by, at, null, null, newNote, newBreaks, requestId, null, 0);
     }
 
     private void requireSingleBreak() {
@@ -256,9 +227,9 @@ public final class CostSheet extends AggregateRoot {
                     + this.validUntil + "; an extension to " + validUntil + " would not lengthen it", List.of(),
                     Map.<String, Object>of("validUntil", this.validUntil.toString()));
         }
-        // An extension keeps the request (and its route) of the sheet it extends: tg_sku_cost_sheet_origin.
+        // An extension keeps the request of the sheet it extends: tg_sku_cost_sheet_origin.
         return new CostSheet(newId, customerSkuId, sku, customerId, Status.ACTIVE, validFrom, validUntil,
-                Origin.EXTENDED, id, null, by, at, null, null, null, breaks, pricingRequestId, pricingRouteId, null, 0);
+                Origin.EXTENDED, id, null, by, at, null, null, null, breaks, pricingRequestId, null, 0);
     }
 
     /**
@@ -424,8 +395,6 @@ public final class CostSheet extends AggregateRoot {
     public String note() { return note; }
     /** The pricing request whose line it costs; null for a SKU-level sheet. */
     public UUID pricingRequestId() { return pricingRequestId; }
-    /** The route version of the request it was costed on; null for a SKU-level sheet. */
-    public UUID pricingRouteId() { return pricingRouteId; }
     /** When it was CLOSED; null otherwise. */
     public Instant closedAt() { return closedAt; }
     /** By carton count, lowest first. */

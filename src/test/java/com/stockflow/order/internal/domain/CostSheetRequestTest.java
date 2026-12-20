@@ -20,7 +20,6 @@ class CostSheetRequestTest {
     static final Instant NOW = PricingRequestTest.NOW;
     static final LocalDate TODAY = LocalDate.of(2026, 12, 21);
     static final UUID REQUEST = Identifiers.newId();
-    static final UUID ROUTE = Identifiers.newId();
     static final UUID ACCOUNTANT = Identifiers.newId();
 
     static CostSheet.Entry entry(List<CostBreak> breaks) {
@@ -30,7 +29,7 @@ class CostSheetRequestTest {
 
     static CostSheet requestSheet() {
         return CostSheet.enterForRequest(Identifiers.newId(),
-                entry(List.of(new CostBreak(1, BigDecimal.valueOf(1_200)))), REQUEST, ROUTE);
+                entry(List.of(new CostBreak(1, BigDecimal.valueOf(1_200)))), REQUEST);
     }
 
     @Test
@@ -39,16 +38,15 @@ class CostSheetRequestTest {
 
         assertThat(sheet.origin()).isEqualTo(CostSheet.Origin.ENTERED);
         assertThat(sheet.pricingRequestId()).isEqualTo(REQUEST);
-        assertThat(sheet.pricingRouteId()).isEqualTo(ROUTE);
         assertThat(sheet.status()).isEqualTo(CostSheet.Status.ACTIVE);
 
         assertThatThrownBy(() -> CostSheet.enterForRequest(Identifiers.newId(), entry(List.of(
                 new CostBreak(1, BigDecimal.valueOf(1_200)), new CostBreak(50, BigDecimal.valueOf(1_100)))),
-                REQUEST, ROUTE))
+                REQUEST))
                 .isInstanceOfSatisfying(BusinessException.class,
                         e -> assertThat(e.errorCode()).isEqualTo(ErrorCode.COST_SHEET_BREAKS_INVALID));
         assertThatThrownBy(() -> CostSheet.enterForRequest(Identifiers.newId(),
-                entry(List.of(new CostBreak(10, BigDecimal.valueOf(1_200)))), REQUEST, ROUTE))
+                entry(List.of(new CostBreak(10, BigDecimal.valueOf(1_200)))), REQUEST))
                 .isInstanceOfSatisfying(BusinessException.class,
                         e -> assertThat(e.errorCode()).isEqualTo(ErrorCode.COST_SHEET_BREAKS_INVALID));
     }
@@ -57,9 +55,8 @@ class CostSheetRequestTest {
     void aReusedSheetKeepsTheCostAndLastDayUnderTheNewRequest() {
         CostSheet earlier = requestSheet();
         UUID later = Identifiers.newId();
-        UUID laterRoute = Identifiers.newId();
 
-        CostSheet reused = earlier.reusedFor(Identifiers.newId(), later, laterRoute, NOW.plusSeconds(86_400));
+        CostSheet reused = earlier.reusedFor(Identifiers.newId(), later, NOW.plusSeconds(86_400));
 
         assertThat(reused.origin()).isEqualTo(CostSheet.Origin.REUSED);
         assertThat(reused.enteredBy()).isNull();
@@ -68,24 +65,8 @@ class CostSheetRequestTest {
         assertThat(reused.validUntil()).isEqualTo(earlier.validUntil());
         assertThat(reused.validFrom()).isEqualTo(TODAY.plusDays(1));
         assertThat(reused.breaks()).isEqualTo(earlier.breaks());
-        assertThatThrownBy(() -> earlier.reusedFor(Identifiers.newId(), REQUEST, ROUTE, NOW))
+        assertThatThrownBy(() -> earlier.reusedFor(Identifiers.newId(), REQUEST, NOW))
                 .isInstanceOf(IllegalArgumentException.class);
-    }
-
-    @Test
-    void aRouteChangeReplacesTheSheetWithinItsRequest() {
-        CostSheet current = requestSheet();
-        UUID newRoute = Identifiers.newId();
-
-        CostSheet changed = current.routeChanged(Identifiers.newId(), BigDecimal.valueOf(1_500), TODAY,
-                TODAY.plusMonths(2), newRoute, ACCOUNTANT, NOW);
-        current.supersede(changed, NOW);
-
-        assertThat(changed.origin()).isEqualTo(CostSheet.Origin.ROUTE_CHANGE);
-        assertThat(changed.pricingRouteId()).isEqualTo(newRoute);
-        assertThat(changed.pricingRequestId()).isEqualTo(REQUEST);
-        assertThat(current.status()).isEqualTo(CostSheet.Status.SUPERSEDED);
-        assertThat(current.supersededById()).isEqualTo(changed.id());
     }
 
     @Test

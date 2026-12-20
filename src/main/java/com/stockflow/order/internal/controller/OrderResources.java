@@ -284,19 +284,11 @@ public final class OrderResources {
     public static final String PRICING_REQUESTS = "sales-pricing-requests";
 
     /**
-     * The routes of pricing requests: the shipping warehouse and the producer of each line. VIEW_PAGE and READ for the
-     * Production Coordinator, the Accountant (costing reads the route), the Sales Manager and the administrator; UPDATE
-     * (lock, correct, return to Sales) for the Production Coordinator and the administrator. Never Sales Staff, who do not
-     * learn which producer prints a customer's goods ({@link #PRODUCTION_DISPATCH}). Seeded by V20270421000700; declared
-     * by {@code PricingRouteController}.
+     * The coordinator's step of pricing requests (owner 20/12; the code kept from the routing step it replaced): VIEW_PAGE
+     * and READ - the queue and the costing facts, which list every active producer and warehouse - for the Production
+     * Coordinator, the Accountant and the administrator; UPDATE (confirm feasible, return to Sales) for the Production
+     * Coordinator and the administrator. No Sales role holds it: Sales do not learn which producers print a customer's
+     * goods ({@link #PRODUCTION_DISPATCH}). Seeded by V20270421000700; declared by {@code PricingFeasibilityController}.
      */
     public static final String PRICING_ROUTES = "production-pricing-routes";
-
-    /**
-     * Route change requests of costed pricing requests: VIEW_PAGE and READ for the Production Coordinator, the Accountant,
-     * the Sales Manager and the administrator; CREATE (ask, withdraw) for the Production Coordinator, UPDATE (cost the
-     * change) for the Accountant, APPROVE (approve or reject a change whose cost rose) for the Sales Manager - and every
-     * action for the administrator. Seeded by V20270421000700; declared by {@link RouteChangeController}.
-     */
-    public static final String ROUTE_CHANGES = "production-route-changes";
 }

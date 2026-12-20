@@ -81,10 +81,9 @@ public class ProducerService {
     }
 
     /**
-     * Quote rework 18/12 (HOP-DONG-API §9): with the address goods are collected from, which a route needs - a
-     * producer without one is not routable ({@link Producer#routable()}) - and, since 19/12, the point Goong gave it.
-     * Required on the HTTP body; the service overloads without them stay for fixtures registering producers no route
-     * names.
+     * Quote rework 18/12 (HOP-DONG-API §9): with the address goods are collected from, which the Accountant reads in a
+     * pricing request's costing facts to estimate freight, and, since 19/12, the point Goong gave it. Required on the
+     * HTTP body; the service overloads without them stay for fixtures.
      *
      * @param address   where goods are collected; null leaves it unset (and the point with it)
      * @param latitude  the address's point, with {@code longitude} or neither ({@link Producer#changeAddress})

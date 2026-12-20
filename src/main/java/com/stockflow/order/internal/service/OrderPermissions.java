@@ -29,16 +29,11 @@ public final class OrderPermissions {
     public static final String PRICING_REQUESTS = "sales-pricing-requests";
 
     /**
-     * The routes of pricing requests: READ opens the routing view and the costing facts and shows a request's producers
-     * (D10); UPDATE locks, corrects and returns a route.
+     * The coordinator's step of pricing requests (its name kept from the routing step it replaced, owner 20/12): READ
+     * opens the costing facts, which list the producers (D10), and sees every customer's requests; UPDATE confirms a
+     * request feasible or returns it to Sales.
      */
     public static final String PRICING_ROUTES = "production-pricing-routes";
-
-    /** Route changes ({@code RouteChangeController}): CREATE asks or withdraws one. */
-    public static final String ROUTE_CHANGES = "production-route-changes";
-
-    /** Production dispatch: its READ holders see which producer prints a customer's goods (D10). */
-    public static final String PRODUCTION_DISPATCH = "production-dispatch";
 
     private OrderPermissions() {
     }

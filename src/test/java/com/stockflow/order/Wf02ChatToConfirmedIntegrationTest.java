@@ -62,7 +62,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  *       the owner's decision of 2026-12-01: the system posts the request's QUOTE_REQUEST card into the customer's
  *       open conversation (16 §4.2 step 5, BR-11).</li>
  *   <li>Sales confirm a pricing request from it (CONFIRM_REQUEST on the card leads there; the card ACTED), the
- *       coordinator locks the route, the accountant costs it and Sales draw the quote from it (quote rework 18/12,
+ *       coordinator confirms it can be delivered on schedule (owner 20/12), the accountant costs it and Sales draw the quote from it (quote rework 18/12,
  *       ADR-0022): a DRAFT of the request's cartons and batches, its plate fee prefilled.</li>
  *   <li>Sales price it - 1,050 a cup, the plate fee - and send: the QUOTE card appears.</li>
  *   <li>The customer accepts on the card - below the MOQ refused, 100 cartons taken at the 100-carton tier.</li>
@@ -98,7 +98,7 @@ class Wf02ChatToConfirmedIntegrationTest {
     @Autowired ChatCardActions cardActions;
     @Autowired Quotes quotes;
     @Autowired com.stockflow.order.internal.service.PricingRequestService pricing;
-    @Autowired com.stockflow.order.internal.service.PricingRouteService routes;
+    @Autowired com.stockflow.order.internal.service.PricingFeasibilityService feasibility;
     @Autowired com.stockflow.order.internal.service.PricingCostService costing;
     @Autowired com.stockflow.order.internal.service.QuoteFromPricingRequestService drawing;
     @Autowired com.stockflow.order.internal.domain.PricingRequestRepository pricingRows;
@@ -121,7 +121,7 @@ class Wf02ChatToConfirmedIntegrationTest {
 
     @Test
     @DisplayName("DS-02a in demo order on the seed: request on the approved design -> QUOTE_REQUEST card -> pricing "
-            + "request confirmed, routed, costed -> quote drawn -> price, plate fee, VAT -> QUOTE card -> accepted >= MOQ -> order + contract of 2 batches -> "
+            + "request confirmed, confirmed feasible, costed -> quote drawn -> price, plate fee, VAT -> QUOTE card -> accepted >= MOQ -> order + contract of 2 batches -> "
             + "sent, signed -> receipt on signing -> CONFIRMED by itself")
     void ds02aFromTheChatToAConfirmedOrder() throws Exception {
         LocalDate today = LocalDate.now(VIETNAM);
@@ -160,7 +160,7 @@ class Wf02ChatToConfirmedIntegrationTest {
 
         // 2. Sales confirm a pricing request of the request (CONFIRM_REQUEST on the card is navigation to it): 100
         // cartons in the contract's two batches, to the customer's shipping address. The request card is ACTED and the
-        // project's request closed. The coordinator locks the route, the accountant costs the line, Sales draw the quote.
+        // project's request closed. The coordinator confirms it feasible, the accountant costs the line, Sales draw the quote.
         UUID address = jdbc.queryForObject("SELECT id FROM customer.address WHERE customer_id = ? AND type = 'SHIPPING' "
                 + "ORDER BY is_default DESC, id LIMIT 1", UUID.class, CUSTOMER);
         com.stockflow.order.internal.service.PricingRequestViews.Detail confirmed = asStaff(() -> pricing.create(sales,
@@ -172,20 +172,19 @@ class Wf02ChatToConfirmedIntegrationTest {
         Await.until("the request card answered by the pricing request", ASYNC,
                 () -> "ACTED".equals(card(requestCard).path("state").asText()));
         UUID coordinator = tx.execute(s -> com.stockflow.support.ReferenceRows.user(entityManager));
-        // The coordinator reads every customer's request by holding the routes' permission (PricingRequestReads).
+        // The coordinator reads every customer's request by holding production-pricing-routes (PricingRequestReads).
         CurrentUser routing = new CurrentUser(coordinator, "coordinator", Set.of(Role.PRODUCTION_COORDINATOR),
                 Set.of(PermissionCode.of(com.stockflow.order.internal.service.OrderPermissions.PRICING_ROUTES,
                         com.stockflow.common.security.Action.READ), PermissionCode.of(
                         com.stockflow.order.internal.service.OrderPermissions.PRICING_ROUTES,
                         com.stockflow.common.security.Action.UPDATE)),
                 DataScope.ALL, Set.of(), Set.of());
-        UUID producer = new com.stockflow.support.PricingRequests(pricingRows, sheets, tx, jdbc, entityManager)
-                .producer();
+        new com.stockflow.support.PricingRequests(pricingRows, sheets, tx, jdbc, entityManager).producer();
         UUID requestLine = confirmed.lines().getFirst().id();
         com.stockflow.order.internal.service.PricingRequestViews.Detail routed = WithCurrentUser.call(routing,
-                DataScope.ALL, () -> routes.lock(routing, confirmed.id(),
-                        new com.stockflow.order.internal.service.PricingRouteService.Lock(confirmed.version(),
-                                DemoData.WAREHOUSE_HCM, null, Map.of(requestLine, producer))));
+                DataScope.ALL, () -> feasibility.confirm(routing, confirmed.id(),
+                        new com.stockflow.order.internal.service.PricingFeasibilityService.Confirm(confirmed.version(),
+                                null)));
         CurrentUser accounting = new CurrentUser(ACCOUNTANT, "demo.ketoan", Set.of(Role.ACCOUNTANT),
                 Set.of(PermissionCode.of(com.stockflow.order.internal.service.OrderPermissions.PRICING_ROUTES,
                         com.stockflow.common.security.Action.READ)),

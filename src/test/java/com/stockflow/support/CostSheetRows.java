@@ -13,8 +13,8 @@ import java.util.UUID;
  * A cost in force for a SKU a test created. Since the quote rework of 18/12 (ADR-0022, D3, D4) a cost is entered on a
  * pricing request line only: the SKU-level sheets of before are CLOSED and an ACTIVE sheet names its request
  * ({@code ck_sku_cost_sheet_in_force_of_request}). So a sheet here is the cost of a pricing request of its own - a
- * REORDER of that one SKU, {@value #CARTONS} cartons in one batch, routed from the demo HCM warehouse to a producer this
- * fixture registers and costed - with exactly one break, at 1 carton ({@code tg_sku_cost_break_request_single}).
+ * REORDER of that one SKU, {@value #CARTONS} cartons in one batch, confirmed feasible (a producer this fixture registers
+ * prints every method, {@code tg_pricing_request_producible}) and costed - with exactly one break, at 1 carton ({@code tg_sku_cost_break_request_single}).
  *
  * <p>Written as rows, the way the services leave them, in one transaction per call: a test about the sheet readers
  * (expiry, digest, comparison, the margin bands) needs a sheet in force, not the pricing request flow, which
@@ -63,10 +63,9 @@ public final class CostSheetRows {
             UUID request = costedRequest(jdbc, sku, enteredBy);
             jdbc.update("""
                     INSERT INTO ordering.sku_cost_sheet (id, customer_sku_id, sku, customer_id, status, valid_from,
-                        valid_until, origin, entered_by, entered_at, version, created_at, pricing_request_id,
-                        pricing_request_route_id)
+                        valid_until, origin, entered_by, entered_at, version, created_at, pricing_request_id)
                     SELECT ?, c.id, c.sku, c.customer_id, 'ACTIVE', ?, ?, 'ENTERED', ?, at.entered, 0, at.entered,
-                           r.id, r.current_route_id
+                           r.id
                       FROM product.customer_skus c
                      CROSS JOIN ordering.pricing_request r
                      CROSS JOIN (SELECT CASE WHEN ?::date >= (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date THEN NOW()
@@ -89,13 +88,12 @@ public final class CostSheetRows {
     }
 
     /**
-     * A REORDER request of {@code sku} alone, confirmed, routed and moved to COSTED by {@code by} in the caller's
+     * A REORDER request of {@code sku} alone, confirmed, confirmed feasible and moved to COSTED by {@code by} in the caller's
      * transaction, its cost still to be written in the same transaction (checked at commit). Its id.
      */
     private static UUID costedRequest(JdbcTemplate jdbc, String sku, UUID by) {
         UUID request = Identifiers.newId();
         UUID line = Identifiers.newId();
-        UUID route = Identifiers.newId();
         UUID producer = Identifiers.newId();
         long seq = jdbc.queryForObject("SELECT nextval('ordering.pricing_request_number_seq')", Long.class);
         String number = "YCG-" + LocalDate.now(BusinessCalendar.ZONE).toString().replace("-", "") + "-"
@@ -123,15 +121,11 @@ public final class CostSheetRows {
         if (lines != 1) {
             throw new IllegalArgumentException("SKU " + sku + " has no design snapshot or no active carton");
         }
-        jdbc.update("INSERT INTO ordering.pricing_request_route (id, pricing_request_id, route_no, warehouse_id, cause, "
-                + "locked_by, locked_at) VALUES (?, ?, 1, ?, 'INITIAL', ?, NOW())", route, request,
-                DemoData.WAREHOUSE_HCM, by);
-        jdbc.update("INSERT INTO ordering.pricing_request_route_line (route_id, pricing_request_line_id, producer_id) "
-                + "VALUES (?, ?, ?)", route, line, producer);
         jdbc.update("""
-                UPDATE ordering.pricing_request SET status = 'AWAITING_COST', current_route_id = ?,
-                       fingerprint = encode(sha256(convert_to(?, 'UTF8')), 'hex'), cost_due_at = NOW() + interval '8 hours'
-                 WHERE id = ?""", route, request.toString(), request);
+                UPDATE ordering.pricing_request SET status = 'AWAITING_COST', feasibility_confirmed_at = NOW(),
+                       feasibility_confirmed_by = ?, fingerprint = encode(sha256(convert_to(?, 'UTF8')), 'hex'),
+                       cost_due_at = NOW() + interval '8 hours'
+                 WHERE id = ?""", by, request.toString(), request);
         jdbc.update("UPDATE ordering.pricing_request SET status = 'COSTED', costed_at = NOW(), costed_by = ? "
                 + "WHERE id = ?", by, request);
         return request;
@@ -139,7 +133,7 @@ public final class CostSheetRows {
 
     /**
      * The cost of {@code sku} in pricing request {@code requestId} (V20270421000300): one break at 1 carton of
-     * {@code unitCost}, on the request's current route, entered now by {@code enteredBy} and valid for a year, written as
+     * {@code unitCost}, entered now by {@code enteredBy} and valid for a year, written as
      * rows in its own transaction. The request must be COSTED or QUOTED when that transaction commits
      * ({@code tg_sku_cost_sheet_request_line}) and have no cost of {@code sku} yet; costing a request through the domain
      * is {@link PricingRequests#costed}. Its id.
@@ -150,11 +144,9 @@ public final class CostSheetRows {
         tx.executeWithoutResult(s -> {
             int written = jdbc.update("""
                     INSERT INTO ordering.sku_cost_sheet (id, customer_sku_id, sku, customer_id, status, valid_from,
-                        valid_until, origin, entered_by, entered_at, version, created_at, pricing_request_id,
-                        pricing_request_route_id)
+                        valid_until, origin, entered_by, entered_at, version, created_at, pricing_request_id)
                     SELECT ?, c.id, c.sku, c.customer_id, 'ACTIVE', (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date,
-                           (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + 365, 'ENTERED', ?, NOW(), 0, NOW(), r.id,
-                           r.current_route_id
+                           (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + 365, 'ENTERED', ?, NOW(), 0, NOW(), r.id
                       FROM product.customer_skus c, ordering.pricing_request r
                      WHERE c.sku = ? AND r.id = ?""", id, enteredBy, sku, requestId);
             if (written != 1) {
@@ -170,24 +162,13 @@ public final class CostSheetRows {
     }
 
     /**
-     * The cost of {@code sku} in pricing request {@code requestId} entered again at {@code unitCost}, as an applied route
-     * change leaves it (D15, V20270421000300): a ROUTE_CHANGE sheet on the request's current route, valid for a year,
-     * superseding the sheet in force. Today's band of a quote drawn from the request moves; a band frozen at sending
-     * does not. Its id.
+     * The cost in force of {@code sku} in pricing request {@code requestId} extended to {@code validFrom} ..
+     * {@code validUntil} (V20270421000300): an EXTENDED sheet with the same break, superseding it - the one way a
+     * request's sheet is superseded since the route change went (owner 20/12). An extension ends after its source
+     * ({@code tg_sku_cost_sheet_extension_later}). Its id.
      */
-    public static UUID recost(JdbcTemplate jdbc, TransactionTemplate tx, UUID requestId, String sku, long unitCost,
-                              UUID enteredBy) {
-        LocalDate today = LocalDate.now(BusinessCalendar.ZONE);
-        return recost(jdbc, tx, requestId, sku, unitCost, enteredBy, today, today.plusDays(365));
-    }
-
-    /**
-     * {@link #recost(JdbcTemplate, TransactionTemplate, UUID, String, long, UUID)} valid {@code validFrom} ..
-     * {@code validUntil}; a sheet whose last day is already past is entered at the start of its first day, as
-     * {@link #sheet} does - the way a test lets a request's cost lapse.
-     */
-    public static UUID recost(JdbcTemplate jdbc, TransactionTemplate tx, UUID requestId, String sku, long unitCost,
-                              UUID enteredBy, LocalDate validFrom, LocalDate validUntil) {
+    public static UUID extend(JdbcTemplate jdbc, TransactionTemplate tx, UUID requestId, String sku, UUID enteredBy,
+                              LocalDate validFrom, LocalDate validUntil) {
         UUID id = Identifiers.newId();
         tx.executeWithoutResult(s -> {
             UUID previous = jdbc.queryForObject("SELECT id FROM ordering.sku_cost_sheet WHERE pricing_request_id = ? "
@@ -195,22 +176,43 @@ public final class CostSheetRows {
             jdbc.update("""
                     INSERT INTO ordering.sku_cost_sheet (id, customer_sku_id, sku, customer_id, status, valid_from,
                         valid_until, origin, source_sheet_id, entered_by, entered_at, version, created_at,
-                        pricing_request_id, pricing_request_route_id)
-                    SELECT ?, s.customer_sku_id, s.sku, s.customer_id, 'ACTIVE', ?, ?, 'ROUTE_CHANGE', s.id, ?,
-                           at.entered, 0, at.entered, r.id, r.current_route_id
+                        pricing_request_id)
+                    SELECT ?, s.customer_sku_id, s.sku, s.customer_id, 'ACTIVE', ?, ?, 'EXTENDED', s.id, ?,
+                           at.entered, 0, at.entered, s.pricing_request_id
                       FROM ordering.sku_cost_sheet s
-                      JOIN ordering.pricing_request r ON r.id = s.pricing_request_id
                      CROSS JOIN (SELECT CASE WHEN ?::date >= (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date THEN NOW()
                                              ELSE ?::date::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh' END AS entered) at
                      WHERE s.id = ?""", id, validFrom, validUntil, enteredBy, validUntil, validFrom, previous);
-            jdbc.update("INSERT INTO ordering.sku_cost_break (cost_sheet_id, min_cartons, unit_cost) VALUES (?, 1, ?)",
-                    id, unitCost);
+            jdbc.update("INSERT INTO ordering.sku_cost_break (cost_sheet_id, min_cartons, unit_cost) "
+                    + "SELECT ?, min_cartons, unit_cost FROM ordering.sku_cost_break WHERE cost_sheet_id = ?", id, previous);
             jdbc.update("UPDATE ordering.sku_cost_sheet SET status = 'SUPERSEDED', superseded_at = NOW(), "
                     + "superseded_by_id = ?, version = version + 1 WHERE id = ?", id, previous);
             jdbc.update("INSERT INTO ordering.sku_cost_sheet_change (id, cost_sheet_id, sku, action, changed_by, "
-                    + "changed_at, created_at) VALUES (?, ?, ?, 'ROUTE_CHANGE', ?, NOW(), NOW())", Identifiers.newId(),
+                    + "changed_at, created_at) VALUES (?, ?, ?, 'EXTENDED', ?, NOW(), NOW())", Identifiers.newId(),
                     id, sku, enteredBy);
         });
         return id;
+    }
+
+    /**
+     * The cost in force of {@code sku} in pricing request {@code requestId} lapsed, as the clock would leave it: its
+     * window and entry moved {@code days} back, so it ended yesterday. Nothing of the application shortens a sheet, so
+     * the triggers are off for this one statement ({@code session_replication_role = replica}, as the upgrade tests do);
+     * the CHECK constraints still hold.
+     */
+    public static void lapse(JdbcTemplate jdbc, TransactionTemplate tx, UUID requestId, String sku) {
+        tx.executeWithoutResult(s -> {
+            jdbc.execute("SET LOCAL session_replication_role = replica");
+            int moved = jdbc.update("""
+                    UPDATE ordering.sku_cost_sheet
+                       SET valid_from = (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 30,
+                           valid_until = (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 1,
+                           entered_at = ((NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 30)::timestamp
+                                        AT TIME ZONE 'Asia/Ho_Chi_Minh'
+                     WHERE pricing_request_id = ? AND sku = ? AND status = 'ACTIVE'""", requestId, sku);
+            if (moved != 1) {
+                throw new IllegalArgumentException("no cost in force of " + sku + " in request " + requestId);
+            }
+        });
     }
 }

@@ -5,10 +5,10 @@
 --   sales-order-shipping-warehouses:UPDATE   revoked from SALES_STAFF and SALES_MANAGER, granted to
 --                                            PRODUCTION_COORDINATOR; SYSTEM_ADMIN keeps it. READ unchanged.
 --
--- An order drawn from a pricing request ships from its route's warehouse, chosen by the system when it is confirmed;
--- the manual choice (PUT /orders/{id}/shipping-warehouse) is left for the orders without a pricing request (fixtures,
--- seeded history) and refuses the others (ORDER_SHIPPING_WAREHOUSE_FROM_ROUTE). Every role whose grants changed
--- advances app_role.version in this file (ADR-0008), so holders do not keep the old grant from the cache.
+-- Once an order is confirmed the coordinator chooses the warehouse it ships from (PUT /orders/{id}/shipping-warehouse)
+-- and each production order's producer (owner 20/12: no route is locked on the pricing request). Every role whose
+-- grants changed advances app_role.version in this file (ADR-0008), so holders do not keep the old grant from the
+-- cache.
 -- =============================================================================
 
 WITH revoked AS (
@@ -33,6 +33,6 @@ UPDATE identity.app_role
  WHERE id IN (SELECT role_id FROM revoked UNION SELECT role_id FROM granted);
 
 UPDATE identity.permission
-   SET description = 'Choose by hand the warehouse an order without a pricing request ships from (Production Coordinator)',
+   SET description = 'Choose the warehouse a confirmed order ships from (Production Coordinator)',
        last_modified_at = NOW(), last_modified_by = 'flyway'
  WHERE code = 'sales-order-shipping-warehouses:UPDATE';

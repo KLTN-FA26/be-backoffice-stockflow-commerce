@@ -118,7 +118,7 @@ SELECT pg_temp.expect_fail('M14 a pair for a type that does not exist', 'fk_marg
 -- ADR-0022 D4) and so with one break, at 1 carton (D3): DO's and XANH's. A request sheet has no break of 5 or 10
 -- cartons any more, so the pairs per break below are at 1 carton.
 -- A COSTED pricing request of `sku_code` (quote rework 18/12, ADR-0022: a quote is sent only from one), as the
--- application writes it: confirmed, routed from the demo HCM warehouse to a producer of our own, costed at
+-- application writes it: confirmed, confirmed feasible (a producer of our own prints every method), costed at
 -- `unit_cost` a piece on one sheet with one break at 1 carton (no sheet when `unit_cost` is null). Ids: md5(k) the request, md5(k || ':line') its line,
 -- md5(k || ':sheet') its sheet. pg_temp.quoted(k) marks it QUOTED, as drawing a quote does.
 CREATE FUNCTION pg_temp.costed_request(k TEXT, sku_code TEXT, cartons INT, split INT[], unit_cost NUMERIC)
@@ -126,7 +126,6 @@ CREATE FUNCTION pg_temp.costed_request(k TEXT, sku_code TEXT, cartons INT, split
 DECLARE
     req UUID := md5(k)::uuid;
     req_line UUID := md5(k || ':line')::uuid;
-    route UUID := md5(k || ':route')::uuid;
     maker UUID := md5('qa:costed-request:producer')::uuid;
     staff UUID := (SELECT id FROM identity.app_user ORDER BY id LIMIT 1);
     own product.customer_skus%ROWTYPE;
@@ -148,19 +147,15 @@ BEGIN
     INSERT INTO ordering.pricing_request_line (id, pricing_request_id, line_no, customer_sku_id, sku,
         design_snapshot_id, uom_conversion_id, units_per_carton, cartons, batch_cartons)
     VALUES (req_line, req, 1, own.id, own.sku, own.design_snapshot_id, unit_id, unit_factor, cartons, split);
-    INSERT INTO ordering.pricing_request_route (id, pricing_request_id, route_no, warehouse_id, cause, locked_by,
-        locked_at)
-    VALUES (route, req, 1, md5('demo:wh:HCM')::uuid, 'INITIAL', staff, NOW());
-    INSERT INTO ordering.pricing_request_route_line (route_id, pricing_request_line_id, producer_id)
-    VALUES (route, req_line, maker);
-    UPDATE ordering.pricing_request SET status = 'AWAITING_COST', current_route_id = route,
+    UPDATE ordering.pricing_request SET status = 'AWAITING_COST', feasibility_confirmed_at = NOW(),
+           feasibility_confirmed_by = staff,
            fingerprint = md5(k) || md5(k), cost_due_at = NOW() + interval '8 hours' WHERE id = req;
     UPDATE ordering.pricing_request SET status = 'COSTED', costed_at = NOW(), costed_by = staff WHERE id = req;
     IF unit_cost IS NOT NULL THEN
         INSERT INTO ordering.sku_cost_sheet (id, customer_sku_id, sku, customer_id, status, valid_from, valid_until,
-            origin, entered_by, entered_at, version, created_at, pricing_request_id, pricing_request_route_id)
+            origin, entered_by, entered_at, version, created_at, pricing_request_id)
         VALUES (md5(k || ':sheet')::uuid, own.id, own.sku, own.customer_id, 'ACTIVE', today, today + 90, 'ENTERED',
-            staff, NOW(), 0, NOW(), req, route);
+            staff, NOW(), 0, NOW(), req);
         INSERT INTO ordering.sku_cost_break (cost_sheet_id, min_cartons, unit_cost)
         VALUES (md5(k || ':sheet')::uuid, 1, unit_cost);
     END IF;
@@ -212,18 +207,17 @@ SELECT pg_temp.expect_fail('M24 a band moved to another sheet', 'tg_sku_margin_o
     UPDATE ordering.sku_margin_override SET cost_sheet_id = md5('qa-mp:sheet-LY-GIAY-DEMO-12OZ-XANH:sheet')::uuid
      WHERE id = md5('qa-mp:do')::uuid $q$);
 
--- XANH's sheet is superseded by its extension (within a request a sheet is replaced by its extension or a route change,
+-- XANH's sheet is superseded by its extension (within a request a sheet is replaced by its extension only,
 -- tg_sku_cost_sheet_request_line); its band (set first) stays as it was.
 SELECT pg_temp.expect_ok('M25 a band of XANH''s sheet, then the sheet superseded by a new one',
     pg_temp.band('qa-mp:xanh', 'LY-GIAY-DEMO-12OZ-XANH', 'trial run') || format($q$;
     UPDATE ordering.sku_cost_sheet SET status = 'SUPERSEDED', superseded_at = NOW(),
            superseded_by_id = md5('qa-mp:sheet-xanh-2')::uuid WHERE id = md5('qa-mp:sheet-LY-GIAY-DEMO-12OZ-XANH:sheet')::uuid;
     INSERT INTO ordering.sku_cost_sheet (id, customer_sku_id, sku, customer_id, status, valid_from, valid_until,
-                                        origin, source_sheet_id, entered_by, entered_at, pricing_request_id,
-                                        pricing_request_route_id)
+                                        origin, source_sheet_id, entered_by, entered_at, pricing_request_id)
     SELECT md5('qa-mp:sheet-xanh-2')::uuid, s.id, s.sku, s.customer_id, 'ACTIVE', %L::date, %L::date + 120,
            'EXTENDED', md5('qa-mp:sheet-LY-GIAY-DEMO-12OZ-XANH:sheet')::uuid, %L::uuid, NOW(),
-           md5('qa-mp:sheet-LY-GIAY-DEMO-12OZ-XANH')::uuid, md5('qa-mp:sheet-LY-GIAY-DEMO-12OZ-XANH:route')::uuid
+           md5('qa-mp:sheet-LY-GIAY-DEMO-12OZ-XANH')::uuid
       FROM product.customer_skus s WHERE s.sku = 'LY-GIAY-DEMO-12OZ-XANH';
     INSERT INTO ordering.sku_cost_break (cost_sheet_id, min_cartons, unit_cost)
     VALUES (md5('qa-mp:sheet-xanh-2')::uuid, 1, 1000) $q$, today, today, user_id)) FROM qa_ref;

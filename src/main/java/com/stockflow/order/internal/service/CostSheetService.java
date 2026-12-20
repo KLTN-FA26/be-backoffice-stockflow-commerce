@@ -174,7 +174,7 @@ public class CostSheetService {
      * whoever clicked. A SKU-level sheet of before is CLOSED and is not extended.
      *
      * <p>Locks: the request's row {@code FOR UPDATE}, then the old sheet {@code FOR UPDATE} - the order every write of a
-     * request's costs takes, so an extension and a route change's re-costing queue.</p>
+     * request's costs takes, so an extension and the request's other writes queue.</p>
      *
      * @throws BusinessException {@code COST_SHEET_NOT_FOUND}; {@code COST_SHEET_SUPERSEDED} when a newer sheet
      *         replaced it (its id in {@code details.activeSheetId}) or it was closed; {@code OPTIMISTIC_LOCK} for a
@@ -221,18 +221,6 @@ public class CostSheetService {
         CostSheet extended = old.extend(Identifiers.newId(), today, validUntil, actor, now);
         save(extended, old, row, actor, now);
         return views(List.of(extended), false).get(0);
-    }
-
-    /**
-     * Quote rework 18/12 (THIET-KE-BE §1.3): the sheet an applied route change gives a request line, saved in place of
-     * the one in force ({@code old}) in the caller's transaction - which holds the pricing request's lock and then the
-     * sheet's ({@link RouteChangeService}) - exactly as an extension replaces its sheet: history, band carried.
-     */
-    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
-    public void replaceForRouteChange(CostSheet routeChanged, CostSheet old, UUID actor, Instant now) {
-        SkuCostSheetJpaEntity row = sheets.findByIdForUpdate(old.id()).orElseThrow(() -> new BusinessException(
-                ErrorCode.COST_SHEET_NOT_FOUND, "Cost sheet " + old.id() + " not found"));
-        save(routeChanged, old, row, actor, now);
     }
 
     /**

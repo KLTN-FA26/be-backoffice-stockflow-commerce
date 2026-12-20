@@ -1,20 +1,17 @@
 -- =============================================================================
--- The permissions of pricing requests and their routes (quote rework 2026-12-18; THIET-KE-BE §2 L0):
+-- The permissions of pricing requests (quote rework 2026-12-18; THIET-KE-BE §2 L0; owner 20/12):
 --
 --   sales-pricing-requests     VIEW_PAGE, READ  Sales Staff (their own customers, checked by the service), Sales
 --                                               Manager, Production Coordinator, Accountant, System Admin
 --                              CREATE, UPDATE   Sales Staff, Sales Manager, System Admin (confirm, revise; cancel)
---   production-pricing-routes  VIEW_PAGE, READ  Production Coordinator, Accountant, Sales Manager, System Admin
---                                               (the routing and costing facts, the producers)
---                              UPDATE           Production Coordinator, System Admin (lock, correct, return)
---   production-route-changes   VIEW_PAGE, READ  Production Coordinator, Accountant, Sales Manager, System Admin
---                              CREATE           Production Coordinator, System Admin (ask, withdraw)
---                              UPDATE           Accountant, System Admin (cost the change)
---                              APPROVE          Sales Manager, System Admin (approve or reject a change whose cost rose)
+--   production-pricing-routes  VIEW_PAGE, READ  Production Coordinator, Accountant, System Admin (the coordinator's
+--                                               queue, the costing facts with the producers and warehouses)
+--                              UPDATE           Production Coordinator, System Admin (confirm feasible, return)
 --
--- Costing reuses sales-cost-sheets (READ: the costs; CREATE: enter costs, return from costing, extend). Sales Staff hold
--- neither production-pricing-routes nor production-route-changes: they never learn which producer prints a customer's
--- goods (B6, V20270130000100). Grants only: the revocations ride with the lanes that remove the endpoints.
+-- The resource keeps its name from the routing step the feasibility confirmation replaced (owner 20/12: no producer and
+-- no warehouse is chosen for a request). Costing reuses sales-cost-sheets (READ: the costs; CREATE: enter costs, return
+-- from costing, extend). No Sales role holds production-pricing-routes: Sales never learn which producers print a
+-- customer's goods (B6, V20270130000100).
 --
 -- The resources are declared in the code by declaration classes until their controllers exist (L1, L3); a grant
 -- without an endpoint opens nothing. Every role that gained a grant advances app_role.version (ADR-0008).
@@ -30,21 +27,11 @@ VALUES (gen_random_uuid(), 'sales-pricing-requests:VIEW_PAGE', 'sales-pricing-re
        (gen_random_uuid(), 'sales-pricing-requests:UPDATE', 'sales-pricing-requests', 'UPDATE',
         'Cancel a pricing request, with a reason', 0, NOW(), 'flyway'),
        (gen_random_uuid(), 'production-pricing-routes:VIEW_PAGE', 'production-pricing-routes', 'VIEW_PAGE',
-        'Open the routing queue of pricing requests', 0, NOW(), 'flyway'),
+        'Open the coordinator''s queue of pricing requests to confirm', 0, NOW(), 'flyway'),
        (gen_random_uuid(), 'production-pricing-routes:READ', 'production-pricing-routes', 'READ',
-        'Read the routing and costing facts of pricing requests, their warehouses and producers', 0, NOW(), 'flyway'),
+        'Read the costing facts of pricing requests, with the producers and warehouses', 0, NOW(), 'flyway'),
        (gen_random_uuid(), 'production-pricing-routes:UPDATE', 'production-pricing-routes', 'UPDATE',
-        'Lock or correct a pricing request''s warehouse and producers, or return it to Sales', 0, NOW(), 'flyway'),
-       (gen_random_uuid(), 'production-route-changes:VIEW_PAGE', 'production-route-changes', 'VIEW_PAGE',
-        'Open the route change requests page', 0, NOW(), 'flyway'),
-       (gen_random_uuid(), 'production-route-changes:READ', 'production-route-changes', 'READ',
-        'Read route change requests and their costs', 0, NOW(), 'flyway'),
-       (gen_random_uuid(), 'production-route-changes:CREATE', 'production-route-changes', 'CREATE',
-        'Ask to change a costed pricing request''s route, or withdraw the ask', 0, NOW(), 'flyway'),
-       (gen_random_uuid(), 'production-route-changes:UPDATE', 'production-route-changes', 'UPDATE',
-        'Cost a route change request', 0, NOW(), 'flyway'),
-       (gen_random_uuid(), 'production-route-changes:APPROVE', 'production-route-changes', 'APPROVE',
-        'Approve or reject a route change request whose cost rose', 0, NOW(), 'flyway')
+        'Confirm a pricing request can be delivered on schedule, or return it to Sales', 0, NOW(), 'flyway')
 ON CONFLICT (code) DO NOTHING;
 
 WITH grantee (role_code, permission_code) AS (
@@ -70,26 +57,9 @@ WITH grantee (role_code, permission_code) AS (
            ('PRODUCTION_COORDINATOR', 'production-pricing-routes:UPDATE'),
            ('ACCOUNTANT', 'production-pricing-routes:VIEW_PAGE'),
            ('ACCOUNTANT', 'production-pricing-routes:READ'),
-           ('SALES_MANAGER', 'production-pricing-routes:VIEW_PAGE'),
-           ('SALES_MANAGER', 'production-pricing-routes:READ'),
            ('SYSTEM_ADMIN', 'production-pricing-routes:VIEW_PAGE'),
            ('SYSTEM_ADMIN', 'production-pricing-routes:READ'),
-           ('SYSTEM_ADMIN', 'production-pricing-routes:UPDATE'),
-
-           ('PRODUCTION_COORDINATOR', 'production-route-changes:VIEW_PAGE'),
-           ('PRODUCTION_COORDINATOR', 'production-route-changes:READ'),
-           ('PRODUCTION_COORDINATOR', 'production-route-changes:CREATE'),
-           ('ACCOUNTANT', 'production-route-changes:VIEW_PAGE'),
-           ('ACCOUNTANT', 'production-route-changes:READ'),
-           ('ACCOUNTANT', 'production-route-changes:UPDATE'),
-           ('SALES_MANAGER', 'production-route-changes:VIEW_PAGE'),
-           ('SALES_MANAGER', 'production-route-changes:READ'),
-           ('SALES_MANAGER', 'production-route-changes:APPROVE'),
-           ('SYSTEM_ADMIN', 'production-route-changes:VIEW_PAGE'),
-           ('SYSTEM_ADMIN', 'production-route-changes:READ'),
-           ('SYSTEM_ADMIN', 'production-route-changes:CREATE'),
-           ('SYSTEM_ADMIN', 'production-route-changes:UPDATE'),
-           ('SYSTEM_ADMIN', 'production-route-changes:APPROVE')
+           ('SYSTEM_ADMIN', 'production-pricing-routes:UPDATE')
 ),
 granted AS (
     INSERT INTO identity.role_permission (id, role_id, permission_id, version, created_at, created_by)

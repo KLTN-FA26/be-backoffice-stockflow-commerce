@@ -7,8 +7,7 @@
 --                                    gives its request back (QUOTED -> COSTED). It moves only while the quote is a
 --                                    DRAFT, and only to a newer revision of the same root (a rebase, D12).
 --   quote_line.pricing_request_line_id  the request line a quote line prices.
---   customer_order.pricing_request_id   the request the order's quote came from, written once: the route is read live
---                                    from it, never copied (D6).
+--   customer_order.pricing_request_id   the request the order's quote came from, written once (D6).
 --   order_line.pricing_request_line_id  the request line an order line is, or the supplement request's line that
 --                                    added it.
 --
@@ -83,7 +82,7 @@ ALTER TABLE ordering.customer_order
 CREATE INDEX ix_customer_order_pricing_request ON ordering.customer_order (pricing_request_id)
     WHERE pricing_request_id IS NOT NULL;
 
-COMMENT ON COLUMN ordering.customer_order.pricing_request_id IS 'Quote rework 18/12 (D6): the pricing request the order''s quote came from, written once; its current route is the order''s warehouse and producers, read live. NULL for orders placed before and fixture orders (D7).';
+COMMENT ON COLUMN ordering.customer_order.pricing_request_id IS 'Quote rework 18/12 (D6): the pricing request the order''s quote came from, written once. NULL for orders placed before and fixture orders (D7).';
 
 -- Written once, and the request is the order's customer's.
 CREATE FUNCTION ordering.check_customer_order_pricing_request() RETURNS trigger

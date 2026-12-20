@@ -56,7 +56,8 @@ import java.util.UUID;
  *       warehouses holding every line in full first, then those with room for the part still to be produced, the
  *       larger projected free room first, then the rest by available cartons.</li>
  *   <li><b>Choose</b>: when the order becomes CONFIRMED the system chooses the warehouse its quote's freight was priced
- *       from (owner decision 2026-12-06, {@link #chooseFirst}); Sales choose by hand only when that could not be done,
+ *       from (owner decision 2026-12-06, {@link #chooseFirst}); the Production Coordinator (V20270421003000) chooses by
+ *       hand when that could not be done - every order drawn from a pricing request, whose quote names no warehouse -
  *       and may change it while nothing ties the order to it. The order then holds there, by SKU, as many whole cartons
  *       of each line as are available - all, or some (k &lt; N) - with no deadline. What is missing is not refused:
  *       it is shown per delivery batch, the earliest batch served first, and topped up when stock arrives. The
@@ -424,7 +425,7 @@ public class ShippingWarehouseService {
     }
 
     /**
-     * Sales chooses the warehouse the order ships from (17 §4.2 steps 2-3): the order holds there as many whole
+     * The Production Coordinator chooses the warehouse the order ships from (17 §4.2 steps 2-3): the order holds there as many whole
      * cartons of each line as are available, now. Another warehouse is refused while stock is held, or once a
      * production order of the order was sent (it delivers to the warehouse it names); production orders not yet sent are
      * received at the new one.

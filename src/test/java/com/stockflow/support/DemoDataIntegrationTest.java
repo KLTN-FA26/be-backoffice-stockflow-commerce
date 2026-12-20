@@ -247,7 +247,8 @@ class DemoDataIntegrationTest {
 
     @Test
     @DisplayName("quote rework 18/12: the demo has a pricing request at every step of the flow, each role's queue "
-            + "has one, and every routed request carries the fingerprint the application works out")
+            + "has one, every request the coordinator confirmed carries the fingerprint the application works out, and "
+            + "the chain's CONFIRMED order waits for the coordinator to choose its warehouse (owner 20/12)")
     void demoPricingRequestsAtEveryStep() {
         Map<String, String> status = new TreeMap<>();
         for (String key : List.of("route", "cost-cps", "cost-moq", "returned", "costed", "draft", "sent", "chain")) {
@@ -267,14 +268,12 @@ class DemoDataIntegrationTest {
                  ORDER BY q.quote_number""", String.class))
                 .containsExactly("CONVERTED/NONE", "SENT/NONE", "DRAFT/PENDING");
         assertThat(row("""
-                SELECT o.status, o.shipping_warehouse_id = rt.warehouse_id AS from_route
+                SELECT o.status, o.shipping_warehouse_id IS NULL AS awaits_warehouse
                   FROM ordering.customer_order o
-                  JOIN ordering.pricing_request r ON r.id = o.pricing_request_id
-                  JOIN ordering.pricing_request_route rt ON rt.id = r.current_route_id
                  WHERE o.id = md5('demo:pricing:order:chain')::uuid"""))
-                .containsEntry("status", "CONFIRMED").containsEntry("from_route", true);
-        assertThat(jdbc.queryForObject("SELECT status FROM ordering.route_change_request "
-                + "WHERE id = md5('demo:pricing:route-change:chain')::uuid", String.class)).isEqualTo("REQUESTED");
+                .containsEntry("status", "CONFIRMED").containsEntry("awaits_warehouse", true);
+        assertThat(jdbc.queryForObject("SELECT feasibility_confirmed_at IS NULL FROM ordering.pricing_request "
+                + "WHERE id = md5('demo:pricing:request:route')::uuid", Boolean.class)).isTrue();
         // The demo seed's own producers, by code: the column stays nullable for producers registered without one
         // (ProducerService.register with no address), which other tests in the same database create and keep.
         assertThat(jdbc.queryForList("SELECT code FROM ordering.producer WHERE code IN ('INDN', 'INLX') "
@@ -283,30 +282,27 @@ class DemoDataIntegrationTest {
 
         for (String key : List.of("cost-cps", "cost-moq", "returned", "costed", "draft", "sent", "chain")) {
             Map<String, Object> request = row("""
-                    SELECT r.id, r.batch_count, r.fingerprint, rt.id AS route_id, rt.warehouse_id, r.delivery_line1,
+                    SELECT r.id, r.batch_count, r.fingerprint, r.feasibility_confirmed_by, r.delivery_line1,
                            r.delivery_line2, r.delivery_ward_code, r.delivery_province_code, r.delivery_country_code
-                      FROM ordering.pricing_request r JOIN ordering.pricing_request_route rt ON rt.id = r.current_route_id
+                      FROM ordering.pricing_request r
                      WHERE r.id = md5(?)::uuid""", "demo:pricing:request:" + key);
-            Map<UUID, UUID> producers = new java.util.HashMap<>();
+            assertThat(request.get("feasibility_confirmed_by")).as(key).isNotNull();
             List<com.stockflow.order.internal.domain.PricingRequestLine> lines = jdbc.query("""
-                    SELECT l.*, rl.producer_id FROM ordering.pricing_request_line l
-                      JOIN ordering.pricing_request_route_line rl ON rl.pricing_request_line_id = l.id
-                     WHERE l.pricing_request_id = ? AND rl.route_id = ?""", (rs, n) -> {
+                    SELECT l.* FROM ordering.pricing_request_line l
+                     WHERE l.pricing_request_id = ?""", (rs, n) -> {
                 UUID id = rs.getObject("id", UUID.class);
-                producers.put(id, rs.getObject("producer_id", UUID.class));
                 return new com.stockflow.order.internal.domain.PricingRequestLine(id, rs.getInt("line_no"),
                         rs.getObject("customer_sku_id", UUID.class), rs.getString("sku"),
                         rs.getObject("design_snapshot_id", UUID.class), rs.getObject("design_id", UUID.class),
                         rs.getObject("uom_conversion_id", UUID.class), rs.getInt("units_per_carton"),
                         rs.getInt("cartons"), List.of((Integer[]) rs.getArray("batch_cartons").getArray()), null);
-            }, request.get("id"), request.get("route_id"));
+            }, request.get("id"));
             var address = new com.stockflow.order.internal.domain.PricingDeliveryAddress(null, "x", "x",
                     (String) request.get("delivery_line1"), (String) request.get("delivery_line2"),
                     (String) request.get("delivery_ward_code"), "x", (String) request.get("delivery_province_code"),
                     "x", (String) request.get("delivery_country_code"), null, null);
             assertThat(request.get("fingerprint")).as(key).isEqualTo(com.stockflow.order.internal.domain.PricingFingerprint
-                    .of(lines, ((Number) request.get("batch_count")).intValue(), address,
-                            (UUID) request.get("warehouse_id"), producers));
+                    .of(lines, ((Number) request.get("batch_count")).intValue(), address));
         }
     }
 }

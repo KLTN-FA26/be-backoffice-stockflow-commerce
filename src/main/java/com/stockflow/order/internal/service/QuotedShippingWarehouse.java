@@ -52,7 +52,7 @@ public class QuotedShippingWarehouse {
      * quote's salesperson ({@link ShippingWarehouseService#chooseFirst}) - its stock held there as a choice by hand holds
      * it, even when another warehouse has more, since the fee was priced on that route.
      *
-     * <p>Nothing is chosen - and Sales choose by hand, told as before - for an order no quote became, a quote without a
+     * <p>Nothing is chosen - and the Production Coordinator chooses by hand (V20270421003000) - for an order no quote became, a quote without a
      * warehouse or whose warehouse is no longer active, or a quote nobody can be named as the chooser of
      * ({@code shipping_warehouse_chosen_by} is a user). The chooser is the customer's Sales owner when the quote was drawn
      * up, else whoever drew it up, else whoever sent it.</p>
@@ -69,24 +69,24 @@ public class QuotedShippingWarehouse {
     public boolean chooseForConfirmed(UUID orderId) {
         QuoteSearch.QuoteOfOrder quote = quotes.quoteOfOrder(orderId).orElse(null);
         if (quote == null) {
-            log.debug("Order {} was not converted from a quote: Sales choose its shipping warehouse", orderId);
+            log.debug("Order {} was not converted from a quote: the coordinator chooses its shipping warehouse", orderId);
             return false;
         }
         if (quote.originWarehouseId() == null) {
-            log.info("Quote {} names no warehouse: Sales choose the shipping warehouse of order {}", quote.quoteNumber(),
+            log.info("Quote {} names no warehouse: the coordinator chooses the shipping warehouse of order {}", quote.quoteNumber(),
                     orderId);
             return false;
         }
         boolean active = warehouses.active().stream().anyMatch(w -> w.id().equals(quote.originWarehouseId()));
         if (!active) {
-            log.warn("Quote {}: its warehouse {} is no longer active; Sales choose the shipping warehouse of order {}",
+            log.warn("Quote {}: its warehouse {} is no longer active; the coordinator chooses the shipping warehouse of order {}",
                     quote.quoteNumber(), quote.originWarehouseId(), orderId);
             return false;
         }
         UUID by = quote.salesOwnerId() != null ? quote.salesOwnerId()
                 : quote.draftedBy() != null ? quote.draftedBy() : quote.sentBy();
         if (by == null) {
-            log.warn("Quote {} names nobody who drew it up; Sales choose the shipping warehouse of order {}",
+            log.warn("Quote {} names nobody who drew it up; the coordinator chooses the shipping warehouse of order {}",
                     quote.quoteNumber(), orderId);
             return false;
         }

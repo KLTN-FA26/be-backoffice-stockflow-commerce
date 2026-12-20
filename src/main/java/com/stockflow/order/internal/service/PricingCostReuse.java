@@ -21,14 +21,14 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * D13 (owner 18/12): a request routed exactly as an earlier request of the same customer - the same lines, cartons,
- * batches and split, the same delivery address, the same warehouse and producers ({@link PricingRequest#fingerprint});
- * the delivery dates are not compared - takes that request's costs while they are in force, so the Accountant is not
+ * D13 (owner 18/12): a request asking exactly what an earlier request of the same customer asked - the same lines,
+ * cartons, batches and split, the same delivery address ({@link PricingRequest#fingerprint}); the delivery dates are not
+ * compared, and no producer or warehouse is part of it (owner 20/12) - takes that request's costs while they are in force, so the Accountant is not
  * asked twice for the same figures. Each line's sheet is copied as REUSED, nobody's entry, from today to the earlier
  * sheet's last day; the request is COSTED naming the earlier one.
  *
- * <p>Called at the end of a route lock or correction, in its transaction, after the request with its new route was
- * written (a sheet names the route). The earlier request's sheets are read, not locked: a sheet in force is only ever
+ * <p>Called at the end of the coordinator's feasibility confirmation, in its transaction, after the request with its
+ * fingerprint was written. The earlier request's sheets are read, not locked: a sheet in force is only ever
  * superseded under its own request's lock, and {@code tg_sku_cost_sheet_origin} checks the copy against its source at
  * commit.</p>
  */

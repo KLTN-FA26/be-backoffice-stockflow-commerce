@@ -5,7 +5,7 @@ import com.stockflow.common.logging.LogSafe;
 import com.stockflow.contracts.PricingRequestCosted;
 import com.stockflow.contracts.PricingRequestCreated;
 import com.stockflow.contracts.PricingRequestReturned;
-import com.stockflow.contracts.PricingRequestRouted;
+import com.stockflow.contracts.PricingRequestFeasibilityConfirmed;
 import com.stockflow.contracts.PricingRequestStepDueSoon;
 import com.stockflow.contracts.PricingRequestStepOverdue;
 import com.stockflow.identity.api.StaffContact;
@@ -34,8 +34,9 @@ import java.util.UUID;
  * <ul>
  *   <li>{@code PRICING_REQUEST_FORWARDED}: Sales confirmed one (or a revision) - the coordinators, holders of
  *       {@value #COORDINATOR};</li>
- *   <li>{@code PRICING_REQUEST_ROUTED}: the route was locked or corrected and costs are awaited - the Accountants,
- *       holders of {@value #ACCOUNTANT}; a route whose costs were reused tells nobody here, the costed notice does;</li>
+ *   <li>{@code PRICING_REQUEST_ROUTED} (the category kept from the routing step it replaced): the coordinator confirmed
+ *       the request feasible and costs are awaited - the Accountants, holders of {@value #ACCOUNTANT}; a confirmation
+ *       whose costs were reused tells nobody here, the costed notice does;</li>
  *   <li>{@code PRICING_REQUEST_COSTED} and {@code PRICING_REQUEST_RETURNED}: Sales - whoever looks after the customer
  *       today ({@link SalesNotices}) and the one who confirmed it; a costed request whose new cost leaves behind a SKU
  *       band an earlier sheet of the same SKU had (D15: a cost typed again is looked at again) also tells the Sales
@@ -53,7 +54,7 @@ class PricingRequestNotificationListener {
 
     private static final Logger log = LoggerFactory.getLogger(PricingRequestNotificationListener.class);
 
-    /** Who routes: the Production Coordinator (and the System Admin). */
+    /** Who confirms a request feasible: the Production Coordinator (and the System Admin). */
     static final String COORDINATOR = "production-pricing-routes:UPDATE";
     /** Who costs: the Accountant (and the System Admin). */
     static final String ACCOUNTANT = "sales-cost-sheets:CREATE";
@@ -86,11 +87,11 @@ class PricingRequestNotificationListener {
     }
 
     @ApplicationModuleListener
-    public void on(PricingRequestRouted event) {
+    public void on(PricingRequestFeasibilityConfirmed event) {
         if (event.reused()) {
             return;
         }
-        post(holders(ACCOUNTANT), routed(event), "Pricing request " + event.pricingRequestId() + " routed");
+        post(holders(ACCOUNTANT), routed(event), "Pricing request " + event.pricingRequestId() + " confirmed feasible");
     }
 
     @ApplicationModuleListener
@@ -160,10 +161,10 @@ class PricingRequestNotificationListener {
                         event.revisionNo()), time(event.routeDueAt())), "forwarded:" + event.revisionNo());
     }
 
-    static InboxMessage routed(PricingRequestRouted event) {
+    static InboxMessage routed(PricingRequestFeasibilityConfirmed event) {
         return message("PRICING_REQUEST_ROUTED", InboxSeverity.INFO, event.pricingRequestId(),
                 texts().getString("inbox.pricing.routed.title").formatted(event.requestNumber(),
-                        time(event.costDueAt())), "routed:" + event.routeNo(), COSTING_LINK);
+                        time(event.costDueAt())), "routed", COSTING_LINK);
     }
 
     static InboxMessage costed(PricingRequestCosted event) {

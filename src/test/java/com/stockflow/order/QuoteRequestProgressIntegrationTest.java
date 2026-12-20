@@ -8,7 +8,6 @@ import com.stockflow.common.security.Role;
 import com.stockflow.order.internal.domain.PricingRequestRepository;
 import com.stockflow.order.internal.repository.SkuCostSheetJpaRepository;
 import com.stockflow.support.CustomerSkuRows;
-import com.stockflow.support.DemoData;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.PricingRequests;
@@ -52,13 +51,12 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
  * The progress of a quote request end to end (B4.1; KE-HOACH 8.1; HOP-DONG-API §7, quote rework 18/12), over HTTP
- * with security on: the nine steps as the designs are reviewed and the pricing request is confirmed, routed and costed,
+ * with security on: the nine steps as the designs are reviewed and the pricing request is confirmed, confirmed feasible and costed,
  * with who holds each, since when and whether it is overdue; the customer's five steps with no word of cost; who may
  * read which; and a fixed number of statements whatever the number of designs. The steps after drafting (review, sent,
  * answer) are the domain test's ({@code QuoteRequestProgressTest}).
@@ -166,7 +164,7 @@ class QuoteRequestProgressIntegrationTest {
         assertThat(confirm.path("holder").path("userName").asText()).isEqualTo(ownerName);
         assertThat(step(mine(request), "PREPARING_QUOTE").path("phase").asText()).isEqualTo("CONFIRMING");
 
-        // 4. Confirmed: the design request closed, the routing the coordinator's since the confirmation.
+        // 4. Confirmed: the design request closed, the feasibility check the coordinator's since the confirmation.
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("requestId", Identifiers.newId());
         body.put("source", "QUOTE_REQUEST");
@@ -198,14 +196,10 @@ class QuoteRequestProgressIntegrationTest {
         assertThat(absent(mine.path("pricingRequestId"))).as("the customer reads no pricing request").isTrue();
         assertNoInternals(mine, ownerName);
 
-        // 5. Routed: the costing the Accountant's.
-        List<Map<String, Object>> routeLines = new ArrayList<>();
-        confirmed.path("lines").forEach(l -> routeLines.add(Map.of("lineId", l.path("id").asText(),
-                "producerId", producer)));
+        // 5. Confirmed feasible by the coordinator (owner 20/12): the costing the Accountant's.
         JsonNode routed = data(send(Role.PRODUCTION_COORDINATOR, coordinator,
-                put("/api/v1/pricing-requests/" + pricingId + "/route"), Map.of("version",
-                        confirmed.path("version").asLong(), "warehouseId", DemoData.WAREHOUSE_HCM, "lines",
-                        routeLines)).andExpect(status().isOk()));
+                post("/api/v1/pricing-requests/" + pricingId + "/feasibility-confirmation"), Map.of("version",
+                        confirmed.path("version").asLong())).andExpect(status().isOk()));
         staff = staff(request);
         assertThat(step(staff, "ROUTING").path("state").asText()).isEqualTo("DONE");
         assertThat(step(staff, "COSTING").path("state").asText()).isEqualTo("CURRENT");

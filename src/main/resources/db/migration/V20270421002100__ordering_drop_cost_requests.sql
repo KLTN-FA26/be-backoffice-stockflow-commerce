@@ -2,7 +2,7 @@
 -- The per-SKU cost requests go (quote rework 18/12; THIET-KE-BE D17, §2 L2 item 5). Module: order, identity.
 --
 -- A cost is now entered on a pricing request (V20270421000100 ... 000300): Sales confirm the request, the coordinator
--- locks its route, the Accountant enters one cost per line. The per-SKU cost request - opened for a SKU a quote request
+-- confirms it can be met, the Accountant enters one cost per line. The per-SKU cost request - opened for a SKU a quote request
 -- or a draft quote asked a price for, fulfilled by whichever SKU-level sheet priced its counts - has no reason left: no
 -- quote is drafted before its cost, and a SKU-level sheet no longer prices anything (L2 closes them, D4). Removed as a
 -- feature (QD-1: the VPS data is rebuilt on deploy, no archive):

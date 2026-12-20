@@ -9,7 +9,6 @@ import org.junit.jupiter.api.Test;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -18,8 +17,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * {@link PricingRequest}: the deal's pricing request from Sales' confirmation through routing and costing (quote rework
- * 18/12). The database states the same rules again; {@code tools/db/qa/99_pricing_request*.sql} checks that side.
+ * {@link PricingRequest}: the deal's pricing request from Sales' confirmation through the coordinator's feasibility
+ * confirmation (owner 20/12) and costing (quote rework 18/12). The database states the same rules again; {@code tools/db/qa/99_pricing_request*.sql} checks that side.
  */
 class PricingRequestTest {
 
@@ -29,8 +28,6 @@ class PricingRequestTest {
     static final UUID SALES = Identifiers.newId();
     static final UUID COORDINATOR = Identifiers.newId();
     static final UUID ACCOUNTANT = Identifiers.newId();
-    static final UUID WAREHOUSE = Identifiers.newId();
-    static final UUID PRODUCER = Identifiers.newId();
 
     static PricingDeliveryAddress address() {
         return new PricingDeliveryAddress(null, "Nguyen Van Nhan", "0901234567", "12 Nguyen Hue", null, "26734",
@@ -53,21 +50,10 @@ class PricingRequestTest {
                 NOW);
     }
 
-    static PricingRequest.RouteFacts facts(boolean producerActive, boolean producerHasAddress) {
-        return new PricingRequest.RouteFacts(true, null,
-                Map.of(PRODUCER, new PricingRequest.ProducerFacts(producerActive, producerHasAddress)), List.of());
-    }
-
-    static Map<UUID, UUID> allTo(PricingRequest request, UUID producer) {
-        Map<UUID, UUID> byLine = new HashMap<>();
-        request.lines().forEach(l -> byLine.put(l.id(), producer));
-        return byLine;
-    }
-
-    static PricingRequest routed() {
+    /** {@link #confirmed()} confirmed feasible by the coordinator: AWAITING_COST. */
+    static PricingRequest feasible() {
         PricingRequest request = confirmed();
-        request.lockRoute(Identifiers.newId(), WAREHOUSE, null, allTo(request, PRODUCER), facts(true, true),
-                COORDINATOR, BusinessHours.standard(), 8, NOW);
+        request.confirmFeasibility(null, List.of(), COORDINATOR, BusinessHours.standard(), 8, NOW);
         return request;
     }
 
@@ -77,7 +63,7 @@ class PricingRequestTest {
     }
 
     @Test
-    void aConfirmedRequestWaitsForItsRouteWithinTheWorkingDay() {
+    void aConfirmedRequestWaitsForTheCoordinatorWithinTheWorkingDay() {
         PricingRequest request = confirmed();
 
         assertThat(request.requestNumber()).isEqualTo("YCG-20261221-0007");
@@ -156,63 +142,63 @@ class PricingRequestTest {
     }
 
     @Test
-    void lockingTheRouteFingerprintsItAndStartsTheCostingClock() {
-        PricingRequest request = routed();
+    void confirmingFeasibilityFingerprintsItAndStartsTheCostingClock() {
+        PricingRequest request = confirmed();
+
+        request.confirmFeasibility("  Xuong kip lich giao  ", List.of(), COORDINATOR, BusinessHours.standard(), 8, NOW);
 
         assertThat(request.status()).isEqualTo(PricingRequestStatus.AWAITING_COST);
-        assertThat(request.currentRoute()).hasValueSatisfying(route -> {
-            assertThat(route.routeNo()).isEqualTo(1);
-            assertThat(route.cause()).isEqualTo(PricingRoute.Cause.INITIAL);
-            assertThat(route.warehouseId()).isEqualTo(WAREHOUSE);
-        });
-        assertThat(request.fingerprint()).hasSize(64);
+        assertThat(request.feasibilityConfirmedAt()).isEqualTo(NOW);
+        assertThat(request.feasibilityConfirmedBy()).isEqualTo(COORDINATOR);
+        assertThat(request.feasibilityNote()).isEqualTo("Xuong kip lich giao");
+        assertThat(request.fingerprint()).hasSize(64)
+                .isEqualTo(PricingFingerprint.of(request.lines(), request.batchCount(), request.address()));
         assertThat(request.costDueAt()).isEqualTo(PricingRequest.stepDue(BusinessHours.standard(), NOW, 8));
+        assertThat(request.waitingStep()).contains(PricingRequest.Step.COSTING);
+
+        assertThatThrownBy(() -> request.confirmFeasibility(null, List.of(), COORDINATOR, BusinessHours.standard(), 8,
+                NOW)).isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.errorCode()).isEqualTo(ErrorCode.PRICING_REQUEST_STATE_INVALID));
     }
 
     @Test
-    void aLineWithoutAProducerIsRefusedFieldByField() {
-        PricingRequest request = confirmed();
-        Map<UUID, UUID> byLine = new HashMap<>();
-        byLine.put(request.lines().getFirst().id(), PRODUCER);
+    void aBlankNoteIsNoNoteAndALongOneIsRefused() {
+        PricingRequest blank = confirmed();
+        blank.confirmFeasibility("   ", List.of(), COORDINATOR, BusinessHours.standard(), 8, NOW);
+        assertThat(blank.feasibilityNote()).isNull();
 
-        assertThatThrownBy(() -> request.lockRoute(Identifiers.newId(), WAREHOUSE, null, byLine, facts(true, true),
-                COORDINATOR, BusinessHours.standard(), 8, NOW))
+        PricingRequest request = confirmed();
+        assertThatThrownBy(() -> request.confirmFeasibility("x".repeat(1001), List.of(), COORDINATOR,
+                BusinessHours.standard(), 8, NOW))
+                .extracting(e -> ((BusinessException) e).errorCode()).isEqualTo(ErrorCode.VALIDATION_FAILED);
+        assertThat(request.status()).isEqualTo(PricingRequestStatus.AWAITING_ROUTE);
+    }
+
+    @Test
+    void aLineNoActiveProducerPrintsBlocksTheConfirmationNamingIt() {
+        PricingRequest request = confirmed();
+        PricingRequestLine second = request.lines().get(1);
+
+        assertThatThrownBy(() -> request.confirmFeasibility(null,
+                List.of(new PricingRequest.Unprintable(second.id(), "FLEXO")), COORDINATOR, BusinessHours.standard(), 8,
+                NOW))
                 .isInstanceOfSatisfying(BusinessException.class, e -> {
-                    assertThat(e.errorCode()).isEqualTo(ErrorCode.PRICING_ROUTE_INCOMPLETE);
-                    assertThat(e.fieldErrors()).extracting(f -> f.field()).containsExactly("lines[1].producerId");
+                    assertThat(e.errorCode()).isEqualTo(ErrorCode.PRICING_REQUEST_NO_PRODUCER);
+                    assertThat(e.details().get("lines")).isEqualTo(List.of(Map.of("lineId", second.id().toString(),
+                            "lineNo", 2, "sku", "SKU-B", "methodCode", "FLEXO")));
                 });
+        assertThat(request.status()).isEqualTo(PricingRequestStatus.AWAITING_ROUTE);
+        assertThat(request.fingerprint()).isNull();
+        assertThat(request.feasibilityConfirmedAt()).isNull();
+
+        // The coordinator then returns it to Sales, as any request that cannot be delivered.
+        request.returnToSales(PricingRequest.Step.ROUTING, "Khong xuong nao in flexo", COORDINATOR, NOW);
+        assertThat(request.status()).isEqualTo(PricingRequestStatus.RETURNED);
     }
 
     @Test
-    void aProducerWithoutAnAddressCannotTakeTheRoute() {
-        PricingRequest request = confirmed();
-
-        assertThatThrownBy(() -> request.lockRoute(Identifiers.newId(), WAREHOUSE, null, allTo(request, PRODUCER),
-                facts(true, false), COORDINATOR, BusinessHours.standard(), 8, NOW))
-                .isInstanceOfSatisfying(BusinessException.class, e -> {
-                    assertThat(e.errorCode()).isEqualTo(ErrorCode.PRICING_ROUTE_PRODUCER_INVALID);
-                    assertThat(e.details()).containsEntry("reason", "NO_ADDRESS");
-                });
-    }
-
-    @Test
-    void aProducerThatDoesNotPrintTheMethodIsRefused() {
-        PricingRequest request = confirmed();
-        UUID line = request.lines().getFirst().id();
-        PricingRequest.RouteFacts facts = new PricingRequest.RouteFacts(true, null,
-                Map.of(PRODUCER, new PricingRequest.ProducerFacts(true, true)),
-                List.of(new PricingRequest.Unprintable(line, PRODUCER, "FLEXO")));
-
-        assertThatThrownBy(() -> request.lockRoute(Identifiers.newId(), WAREHOUSE, null, allTo(request, PRODUCER),
-                facts, COORDINATOR, BusinessHours.standard(), 8, NOW))
-                .isInstanceOfSatisfying(BusinessException.class,
-                        e -> assertThat(e.errorCode()).isEqualTo(ErrorCode.PRICING_ROUTE_PRODUCER_CANNOT_PRINT));
-    }
-
-    @Test
-    void costingEveryLineWritesOneSheetPerSkuOnTheCurrentRoute() {
-        PricingRequest request = routed();
-        UUID route = request.currentRoute().orElseThrow().id();
+    void costingEveryLineWritesOneSheetPerSku() {
+        PricingRequest request = feasible();
 
         List<CostSheet> sheets = request.enterCosts(costs(request, 1_200), LocalDate.of(2027, 3, 31), null,
                 Identifiers::newId, ACCOUNTANT, NOW);
@@ -221,7 +207,6 @@ class PricingRequestTest {
         assertThat(request.costedBy()).isEqualTo(ACCOUNTANT);
         assertThat(sheets).hasSize(2).allSatisfy(sheet -> {
             assertThat(sheet.pricingRequestId()).isEqualTo(request.id());
-            assertThat(sheet.pricingRouteId()).isEqualTo(route);
             assertThat(sheet.origin()).isEqualTo(CostSheet.Origin.ENTERED);
             assertThat(sheet.breaks()).singleElement()
                     .satisfies(b -> assertThat(b.minCartons()).isEqualTo(CostSheet.REQUEST_BREAK));
@@ -230,7 +215,7 @@ class PricingRequestTest {
 
     @Test
     void aLineWithoutACostIsRefused() {
-        PricingRequest request = routed();
+        PricingRequest request = feasible();
         List<PricingRequest.LineCost> one = costs(request, 1_200).subList(0, 1);
 
         assertThatThrownBy(() -> request.enterCosts(one, LocalDate.of(2027, 3, 31), null, Identifiers::newId,
@@ -243,32 +228,8 @@ class PricingRequestTest {
     }
 
     @Test
-    void aCostedRouteIsNotCorrectedButChanged() {
-        PricingRequest request = routed();
-        request.enterCosts(costs(request, 1_200), LocalDate.of(2027, 3, 31), null, Identifiers::newId, ACCOUNTANT, NOW);
-
-        assertThatThrownBy(() -> request.correctRoute(Identifiers.newId(), WAREHOUSE, null, allTo(request, PRODUCER),
-                facts(true, true), COORDINATOR, BusinessHours.standard(), 8, NOW))
-                .isInstanceOfSatisfying(BusinessException.class,
-                        e -> assertThat(e.errorCode()).isEqualTo(ErrorCode.PRICING_ROUTE_ALREADY_COSTED));
-    }
-
-    @Test
-    void aCorrectionBeforeCostingRestartsTheCostingClock() {
-        PricingRequest request = routed();
-        Instant later = NOW.plusSeconds(3_600);
-
-        request.correctRoute(Identifiers.newId(), WAREHOUSE, "In ky mau", allTo(request, PRODUCER), facts(true, true),
-                COORDINATOR, BusinessHours.standard(), 8, later);
-
-        assertThat(request.routes()).hasSize(2);
-        assertThat(request.currentRoute().orElseThrow().cause()).isEqualTo(PricingRoute.Cause.CORRECTION);
-        assertThat(request.costDueAt()).isEqualTo(PricingRequest.stepDue(BusinessHours.standard(), later, 8));
-    }
-
-    @Test
     void aQuoteIsDrawnOnlyFromACostedRequest() {
-        PricingRequest request = routed();
+        PricingRequest request = feasible();
 
         assertThatThrownBy(() -> request.quoted(NOW))
                 .isInstanceOfSatisfying(BusinessException.class,
@@ -285,7 +246,7 @@ class PricingRequestTest {
 
     @Test
     void returnedFromCostingThenCancelled() {
-        PricingRequest request = routed();
+        PricingRequest request = feasible();
 
         request.returnToSales(PricingRequest.Step.COSTING, "Thieu so mau", ACCOUNTANT, NOW);
         assertThat(request.status()).isEqualTo(PricingRequestStatus.RETURNED);
@@ -310,7 +271,7 @@ class PricingRequestTest {
 
     @Test
     void costsAreReusedOnlyFromARequestWithTheSameFingerprint() {
-        PricingRequest earlier = routed();
+        PricingRequest earlier = feasible();
         List<CostSheet> earlierSheets = earlier.enterCosts(costs(earlier, 1_200), LocalDate.of(2027, 3, 31), null,
                 Identifiers::newId, ACCOUNTANT, NOW);
 
@@ -320,8 +281,7 @@ class PricingRequestTest {
                                 Identifiers.newId(), l.customerSkuId(), l.sku(), l.designSnapshotId(), null,
                                 l.uomConversionId(), l.unitsPerCarton(), l.cartons(), l.batchCartons(), null))
                         .toList(), SALES), BusinessHours.standard(), 8, NOW);
-        same.lockRoute(Identifiers.newId(), WAREHOUSE, null, allTo(same, PRODUCER), facts(true, true), COORDINATOR,
-                BusinessHours.standard(), 8, NOW);
+        same.confirmFeasibility(null, List.of(), COORDINATOR, BusinessHours.standard(), 8, NOW);
 
         assertThat(same.fingerprint()).isEqualTo(earlier.fingerprint());
         assertThat(same.canReuse(earlier, earlierSheets, LocalDate.of(2026, 12, 21))).isTrue();
@@ -339,7 +299,7 @@ class PricingRequestTest {
 
     @Test
     void aRevisionSupersedesTheRequestAndKeepsItsNumber() {
-        PricingRequest request = routed();
+        PricingRequest request = feasible();
 
         PricingRequest revision = request.revise(Identifiers.newId(),
                 draft(1, line("SKU-A", 12, List.of(12))), "khach doi so thung", false, BusinessHours.standard(), 8,

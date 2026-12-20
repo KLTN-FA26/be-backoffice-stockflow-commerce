@@ -23,9 +23,9 @@ import java.util.UUID;
  * {@code ordering.pricing_request} (V20270421000100; quote rework 18/12): what Sales confirmed a customer asked to be
  * priced. What it asks never changes ({@code tg_pricing_request_frozen}): those columns are not updatable here either.
  * Its status and its moments change through {@link #apply}. Its lines ({@link PricingRequestLineJpaEntity}) are written
- * with it, by cascade, and never again; its route versions are rows of their own ({@link PricingRequestRouteJpaEntity}).
+ * with it, by cascade, and never again.
  *
- * <p>A new request is inserted in its first state (AWAITING_ROUTE, nothing routed) and flushed before anything that
+ * <p>A new request is inserted in its first state (AWAITING_ROUTE, nothing confirmed) and flushed before anything that
  * happened to it in the same transaction is applied: {@code tg_pricing_request_transition} takes no other insert.</p>
  */
 @Entity
@@ -71,7 +71,9 @@ public class PricingRequestJpaEntity extends BaseEntity {
     @Column(name = "confirmed_at", nullable = false, updatable = false) private Instant confirmedAt;
     @Column(name = "route_due_at", nullable = false, updatable = false) private Instant routeDueAt;
 
-    @Column(name = "current_route_id") private UUID currentRouteId;
+    @Column(name = "feasibility_confirmed_at") private Instant feasibilityConfirmedAt;
+    @Column(name = "feasibility_confirmed_by") private UUID feasibilityConfirmedBy;
+    @Column(name = "feasibility_note", length = 1000) private String feasibilityNote;
     @Column(name = "fingerprint", length = 64, columnDefinition = "bpchar(64)") private String fingerprint;
     @Column(name = "route_reminded_at") private Instant routeRemindedAt;
     @Column(name = "route_overdue_notified_at") private Instant routeOverdueNotifiedAt;
@@ -161,15 +163,21 @@ public class PricingRequestJpaEntity extends BaseEntity {
         lines.add(line);
     }
 
-    /** What may change after the request is born: its status, its route pointer, its steps' moments, how it ended. */
-    public void apply(String status, UUID currentRouteId, String fingerprint, Instant routeRemindedAt,
+    /** The coordinator's confirmation, written once ({@code tg_pricing_request_frozen}). */
+    public void confirmFeasibility(Instant at, UUID by, String note) {
+        this.feasibilityConfirmedAt = at;
+        this.feasibilityConfirmedBy = by;
+        this.feasibilityNote = note;
+    }
+
+    /** What may change after the request is born: its status, its steps' moments, how it ended. */
+    public void apply(String status, String fingerprint, Instant routeRemindedAt,
                       Instant routeOverdueNotifiedAt, Instant costDueAt, Instant costRemindedAt,
                       Instant costOverdueNotifiedAt, Instant costedAt, UUID costedBy, UUID costsReusedFromId,
                       Instant quotedAt, Instant returnedAt, UUID returnedBy, String returnedFrom, String returnReason,
                       Instant cancelledAt, UUID cancelledBy, String cancelReason, Instant supersededAt,
                       UUID supersededById) {
         this.status = status;
-        this.currentRouteId = currentRouteId;
         this.fingerprint = fingerprint;
         this.routeRemindedAt = routeRemindedAt;
         this.routeOverdueNotifiedAt = routeOverdueNotifiedAt;
@@ -228,7 +236,9 @@ public class PricingRequestJpaEntity extends BaseEntity {
     public UUID getConfirmedBy() { return confirmedBy; }
     public Instant getConfirmedAt() { return confirmedAt; }
     public Instant getRouteDueAt() { return routeDueAt; }
-    public UUID getCurrentRouteId() { return currentRouteId; }
+    public Instant getFeasibilityConfirmedAt() { return feasibilityConfirmedAt; }
+    public UUID getFeasibilityConfirmedBy() { return feasibilityConfirmedBy; }
+    public String getFeasibilityNote() { return feasibilityNote; }
     public String getFingerprint() { return fingerprint; }
     public Instant getRouteRemindedAt() { return routeRemindedAt; }
     public Instant getRouteOverdueNotifiedAt() { return routeOverdueNotifiedAt; }

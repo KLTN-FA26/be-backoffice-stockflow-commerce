@@ -1,15 +1,19 @@
 -- =============================================================================
--- Pricing requests: a quote drawn from a costed request (quote rework 2026-12-18; THIET-KE-BE §1.1, §1.2, §2 L0;
--- owner decisions QUYET-DINH 18/12). Module: order.
+-- Pricing requests: a quote drawn from a costed request (quote rework 2026-12-18; THIET-KE-BE §1.1, §2 L0; owner
+-- decisions QUYET-DINH 18/12, and 20/12: the coordinator confirms the schedule can be met, no route is locked).
+-- Module: order.
 --
 -- Sales confirm what the customer asked for - lines in cartons, the delivery batches and each line's cartons in each,
 -- the delivery address - and that is the request: creating it is confirming it (D1), and its parameters never change
 -- again (tg_pricing_request_frozen); a change is a new revision (same number, revision_no + 1) that supersedes the one
 -- before, and at most one revision of a root is live (uk_pricing_request_live_revision).
 --
---   AWAITING_ROUTE  the Production Coordinator chooses the shipping warehouse and a producer per line and locks them
---                   (a route version, pricing_request_route, append-only; current_route_id names the newest);
---   AWAITING_COST   the Accountant enters one unit cost per line, freight included (the sheets of the next migrations);
+--   AWAITING_ROUTE  the Production Coordinator confirms the delivery schedule can be met (feasibility_confirmed_*, an
+--                   optional note) or returns it to Sales; nothing is chosen, marked or locked about which producer or
+--                   warehouse will serve it (owner 20/12: who is free is a fact of the moment, and the price must not
+--                   depend on it). The status keeps its name;
+--   AWAITING_COST   the Accountant enters one base unit cost per line, freight included, tied to no producer and no
+--                   warehouse (the sheets of the next migrations);
 --   COSTED          Sales may draw the quote; QUOTED once drawn (back to COSTED if that quote is cancelled unsent);
 --   RETURNED        sent back to Sales from either step, with a reason; CANCELLED / SUPERSEDED are terminal.
 --
@@ -20,9 +24,9 @@
 -- the order carry on; the book entry may go afterwards (delivery_address_id ON DELETE SET NULL, not frozen for that
 -- reason). Unlike a quote's, the ward name and the province are required: the order's address snapshot needs them.
 --
--- The route's producer of a line prints the line's method (the method frozen on the SKU's approved design snapshot),
--- is ACTIVE and has an address (V20270421000200): tg_pricing_request_route_line_producer. The warehouse is ACTIVE and,
--- for a SUPPLEMENT, the base order's (stock never changes warehouse).
+-- Every line can be printed: when the coordinator confirms, each line's method (frozen on the SKU's approved design
+-- snapshot) is printed by at least one ACTIVE producer (tg_pricing_request_producible). Which one prints it is chosen
+-- only once the order is confirmed, on its production orders.
 -- =============================================================================
 
 CREATE SEQUENCE ordering.pricing_request_number_seq;
@@ -65,7 +69,9 @@ CREATE TABLE ordering.pricing_request (
     sales_note                 VARCHAR(1000),
     confirmed_by               UUID          NOT NULL,
     confirmed_at               TIMESTAMPTZ   NOT NULL,
-    current_route_id           UUID,
+    feasibility_confirmed_at   TIMESTAMPTZ,
+    feasibility_confirmed_by   UUID,
+    feasibility_note           VARCHAR(1000),
     fingerprint                CHAR(64),
     route_due_at               TIMESTAMPTZ   NOT NULL,
     route_reminded_at          TIMESTAMPTZ,
@@ -126,11 +132,13 @@ CREATE TABLE ordering.pricing_request (
             AND delivery_geo_source IS NOT NULL AND delivery_geo_source IN ('GOONG', 'PIN')
             AND delivery_latitude BETWEEN 6 AND 24 AND delivery_longitude BETWEEN 102 AND 118)),
     CONSTRAINT ck_pricing_request_note CHECK (sales_note IS NULL OR btrim(sales_note) <> ''),
-    CONSTRAINT ck_pricing_request_route CHECK (
-        (status <> 'AWAITING_ROUTE' OR current_route_id IS NULL)
+    CONSTRAINT ck_pricing_request_feasibility CHECK (
+        (status <> 'AWAITING_ROUTE' OR feasibility_confirmed_at IS NULL)
         AND (status NOT IN ('AWAITING_COST', 'COSTED', 'QUOTED')
-             OR (current_route_id IS NOT NULL AND fingerprint IS NOT NULL AND cost_due_at IS NOT NULL))
-        AND ((current_route_id IS NULL) = (fingerprint IS NULL))
+             OR (feasibility_confirmed_at IS NOT NULL AND cost_due_at IS NOT NULL))
+        AND ((feasibility_confirmed_at IS NULL) = (feasibility_confirmed_by IS NULL))
+        AND ((feasibility_confirmed_at IS NULL) = (fingerprint IS NULL))
+        AND (feasibility_note IS NULL OR (feasibility_confirmed_at IS NOT NULL AND btrim(feasibility_note) <> ''))
         AND (fingerprint IS NULL OR fingerprint ~ '^[0-9a-f]{64}$')),
     CONSTRAINT ck_pricing_request_costed CHECK (
         (status NOT IN ('COSTED', 'QUOTED') OR costed_at IS NOT NULL)
@@ -176,6 +184,8 @@ CREATE TABLE ordering.pricing_request (
     CONSTRAINT fk_pricing_request_delivery_address FOREIGN KEY (delivery_address_id) REFERENCES customer.address (id)
         ON DELETE SET NULL,
     CONSTRAINT fk_pricing_request_confirmed_by FOREIGN KEY (confirmed_by) REFERENCES identity.app_user (id),
+    CONSTRAINT fk_pricing_request_feasibility_by FOREIGN KEY (feasibility_confirmed_by)
+        REFERENCES identity.app_user (id),
     CONSTRAINT fk_pricing_request_costed_by FOREIGN KEY (costed_by) REFERENCES identity.app_user (id),
     CONSTRAINT fk_pricing_request_costs_reused_from FOREIGN KEY (costs_reused_from_id)
         REFERENCES ordering.pricing_request (id),
@@ -197,14 +207,16 @@ CREATE INDEX ix_pricing_request_amends_order ON ordering.pricing_request (amends
     WHERE amends_order_id IS NOT NULL;
 CREATE INDEX ix_pricing_request_status ON ordering.pricing_request (status, confirmed_at DESC);
 
-COMMENT ON TABLE ordering.pricing_request IS 'Quote rework 18/12 (THIET-KE-BE §1.1): what Sales confirmed a customer asked to be priced - lines in cartons, delivery batches, the delivery address - frozen at creation; routed by the Production Coordinator (warehouse, producer per line), costed by the Accountant (one unit cost per line, freight included), then drawn into a quote. A change is a new revision superseding it.';
+COMMENT ON TABLE ordering.pricing_request IS 'Quote rework 18/12 (THIET-KE-BE §1.1): what Sales confirmed a customer asked to be priced - lines in cartons, delivery batches, the delivery address - frozen at creation; confirmed feasible by the Production Coordinator (20/12: no producer, no warehouse), costed by the Accountant (one base unit cost per line, freight included), then drawn into a quote. A change is a new revision superseding it.';
 COMMENT ON COLUMN ordering.pricing_request.request_number IS 'YCG-<yyyymmdd>-<nnnn>, drawn from pricing_request_number_seq; shared by every revision of a root (uk_pricing_request_number is the number with revision_no).';
 COMMENT ON COLUMN ordering.pricing_request.root_id IS 'The first revision; equal to id for it. Every revision of a root has its number and customer (tg_pricing_request_revision_same_root).';
 COMMENT ON COLUMN ordering.pricing_request.source IS 'QUOTE_REQUEST (a customer''s design request, closed "answered" in the same transaction), REORDER, REQUOTE (a quote or an order drawn up again), MERGE (a revision absorbing another design request), SUPPLEMENT (an amendable order''s added lines).';
 COMMENT ON COLUMN ordering.pricing_request.delivery_address_id IS 'The customer''s SHIPPING address the snapshot was taken from; NULL once the book entry was deleted (the snapshot stays).';
-COMMENT ON COLUMN ordering.pricing_request.fingerprint IS 'sha-256 (hex) of the frozen parameters and the current route (PricingFingerprint): two requests of one customer with the same fingerprint cost the same, so the later reuses the earlier''s sheets (D13).';
-COMMENT ON COLUMN ordering.pricing_request.route_due_at IS 'When the routing step is due: confirmed_at + pricing_policy.route_due_hours working hours.';
-COMMENT ON COLUMN ordering.pricing_request.cost_due_at IS 'When the costing step is due: the route''s lock + pricing_policy.cost_request_due_hours working hours; set on entering AWAITING_COST.';
+COMMENT ON COLUMN ordering.pricing_request.fingerprint IS 'sha-256 (hex) of the frozen parameters - lines, cartons, batches, delivery address (PricingFingerprint) - written when the coordinator confirms: two requests of one customer with the same fingerprint cost the same, so the later reuses the earlier''s sheets (D13).';
+COMMENT ON COLUMN ordering.pricing_request.feasibility_confirmed_at IS 'Owner 20/12: when the Production Coordinator confirmed the delivery schedule can be met (AWAITING_ROUTE -> AWAITING_COST); no producer or warehouse is recorded.';
+COMMENT ON COLUMN ordering.pricing_request.feasibility_note IS 'The coordinator''s note with the confirmation, optional.';
+COMMENT ON COLUMN ordering.pricing_request.route_due_at IS 'When the coordinator''s step (the feasibility confirmation; name kept) is due: confirmed_at + pricing_policy.route_due_hours working hours.';
+COMMENT ON COLUMN ordering.pricing_request.cost_due_at IS 'When the costing step is due: the feasibility confirmation + pricing_policy.cost_request_due_hours working hours; set on entering AWAITING_COST.';
 COMMENT ON COLUMN ordering.pricing_request.costed_by IS 'Who entered the costs; NULL exactly when they were reused from costs_reused_from_id.';
 
 -- 2. Its lines ---------------------------------------------------------------------------------------------------------
@@ -248,7 +260,7 @@ CREATE INDEX ix_pricing_request_line_amends ON ordering.pricing_request_line (am
     WHERE amends_order_line_id IS NOT NULL;
 
 COMMENT ON TABLE ordering.pricing_request_line IS 'One customer SKU of a pricing request: its cartons and their split over the request''s delivery batches, frozen with the request (written in its inserting transaction, never changed).';
-COMMENT ON COLUMN ordering.pricing_request_line.design_snapshot_id IS 'The SKU''s approved design snapshot: the print method its route''s producer must print.';
+COMMENT ON COLUMN ordering.pricing_request_line.design_snapshot_id IS 'The SKU''s approved design snapshot: the print method an ACTIVE producer must print for the request to be confirmed feasible (tg_pricing_request_producible).';
 COMMENT ON COLUMN ordering.pricing_request_line.design_id IS 'The design the customer asked a price for (QUOTE_REQUEST, MERGE); NULL for the other sources.';
 COMMENT ON COLUMN ordering.pricing_request_line.batch_cartons IS 'The line''s cartons in each delivery batch, one figure per batch (as many as the request''s batch_count), none negative, adding up to cartons.';
 COMMENT ON COLUMN ordering.pricing_request_line.amends_order_line_id IS 'SUPPLEMENT: the base order''s line this line changes; NULL for a line it adds.';
@@ -418,7 +430,13 @@ CREATE TRIGGER tg_pricing_request_frozen BEFORE UPDATE ON ordering.pricing_reque
 CREATE TRIGGER tg_pricing_request_written_once BEFORE UPDATE ON ordering.pricing_request
     FOR EACH ROW EXECUTE FUNCTION platform.forbid_update_of('costs_reused_from_id', 'returned_at', 'returned_by',
         'returned_from', 'return_reason', 'cancelled_at', 'cancelled_by', 'cancel_reason', 'superseded_at',
-        'superseded_by_id', 'route_reminded_at', 'route_overdue_notified_at');
+        'superseded_by_id', 'route_reminded_at', 'route_overdue_notified_at', 'feasibility_confirmed_at',
+        'feasibility_confirmed_by', 'feasibility_note', 'fingerprint');
+
+-- The coordinator's note is written with the confirmation or never: once confirmed, a NULL note stays NULL.
+CREATE TRIGGER tg_pricing_request_feasibility_note BEFORE UPDATE OF feasibility_note ON ordering.pricing_request
+    FOR EACH ROW WHEN (OLD.feasibility_confirmed_at IS NOT NULL)
+    EXECUTE FUNCTION ordering.forbid_any_update_of('feasibility_note');
 
 CREATE TABLE ordering.pricing_request_status_transition (
     from_status VARCHAR(16) NOT NULL,
@@ -442,11 +460,12 @@ VALUES ('AWAITING_ROUTE', 'AWAITING_COST'),
        ('QUOTED', 'SUPERSEDED'),
        ('RETURNED', 'CANCELLED'),
        ('RETURNED', 'SUPERSEDED');
--- The reuse of costs (D13) moves a request AWAITING_ROUTE -> AWAITING_COST -> COSTED in one transaction, written as one
--- update: the composed edge is allowed for that path only (costs_reused_from_id set).
+-- The reuse of costs (D13) moves a request AWAITING_ROUTE -> AWAITING_COST -> COSTED in one transaction (the
+-- coordinator's confirmation), written as one update: the composed edge is allowed for that path only
+-- (costs_reused_from_id set).
 INSERT INTO ordering.pricing_request_status_transition (from_status, to_status) VALUES ('AWAITING_ROUTE', 'COSTED');
 
-COMMENT ON TABLE ordering.pricing_request_status_transition IS 'The edges of PricingRequest (THIET-KE-BE §1.1); tg_pricing_request_transition refuses any other change of status. AWAITING_ROUTE -> COSTED only for costs reused at the lock (D13).';
+COMMENT ON TABLE ordering.pricing_request_status_transition IS 'The edges of PricingRequest (THIET-KE-BE §1.1); tg_pricing_request_transition refuses any other change of status. AWAITING_ROUTE -> COSTED only for costs reused at the feasibility confirmation (D13).';
 
 CREATE FUNCTION ordering.enforce_pricing_request_transition() RETURNS trigger
     LANGUAGE plpgsql
@@ -468,7 +487,8 @@ BEGIN
             USING ERRCODE = 'check_violation', CONSTRAINT = 'tg_pricing_request_transition';
     END IF;
     IF OLD.status = 'AWAITING_ROUTE' AND NEW.status = 'COSTED' AND NEW.costs_reused_from_id IS NULL THEN
-        RAISE EXCEPTION 'pricing request %: costed at its routing only with costs reused', OLD.request_number
+        RAISE EXCEPTION 'pricing request %: costed at its feasibility confirmation only with costs reused',
+            OLD.request_number
             USING ERRCODE = 'check_violation', CONSTRAINT = 'tg_pricing_request_transition';
     END IF;
     RETURN NEW;
@@ -538,195 +558,44 @@ CREATE CONSTRAINT TRIGGER tg_pricing_request_superseded_by AFTER UPDATE OF super
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.superseded_by_id IS NOT NULL)
     EXECUTE FUNCTION ordering.check_pricing_request_superseded_by();
 
--- 4. Route versions ----------------------------------------------------------------------------------------------------
+-- 4. Every line can be printed ---------------------------------------------------------------------------------------
 
-CREATE TABLE ordering.pricing_request_route (
-    id                       UUID          NOT NULL,
-    pricing_request_id       UUID          NOT NULL,
-    route_no                 SMALLINT      NOT NULL,
-    warehouse_id             UUID          NOT NULL,
-    production_note          VARCHAR(1000),
-    cause                    VARCHAR(16)   NOT NULL,
-    route_change_request_id  UUID,
-    locked_by                UUID          NOT NULL,
-    locked_at                TIMESTAMPTZ   NOT NULL,
-    CONSTRAINT pk_pricing_request_route PRIMARY KEY (id),
-    CONSTRAINT uk_pricing_request_route_no UNIQUE (pricing_request_id, route_no),
-    CONSTRAINT ck_pricing_request_route_cause CHECK (cause IN ('INITIAL', 'CORRECTION', 'CHANGE')
-        AND route_no >= 1
-        AND ((cause = 'CHANGE') = (route_change_request_id IS NOT NULL))
-        AND ((cause = 'INITIAL') = (route_no = 1))),
-    CONSTRAINT ck_pricing_request_route_note CHECK (production_note IS NULL OR btrim(production_note) <> ''),
-    CONSTRAINT fk_pricing_request_route_request FOREIGN KEY (pricing_request_id)
-        REFERENCES ordering.pricing_request (id) ON DELETE CASCADE,
-    CONSTRAINT fk_pricing_request_route_warehouse FOREIGN KEY (warehouse_id) REFERENCES warehouse.warehouse (id),
-    CONSTRAINT fk_pricing_request_route_locked_by FOREIGN KEY (locked_by) REFERENCES identity.app_user (id)
-);
-CREATE INDEX ix_pricing_request_route_warehouse ON ordering.pricing_request_route (warehouse_id);
-
-COMMENT ON TABLE ordering.pricing_request_route IS 'One version of a pricing request''s route (D5): the shipping warehouse and, per line, the producer, locked by the Production Coordinator. Append-only: INITIAL (the lock), CORRECTION (a re-lock before any cost, D14), CHANGE (an applied route change request).';
-COMMENT ON COLUMN ordering.pricing_request_route.production_note IS 'The coordinator''s note for production, optional.';
-
-CREATE TABLE ordering.pricing_request_route_line (
-    route_id                 UUID NOT NULL,
-    pricing_request_line_id  UUID NOT NULL,
-    producer_id              UUID NOT NULL,
-    CONSTRAINT pk_pricing_request_route_line PRIMARY KEY (route_id, pricing_request_line_id),
-    CONSTRAINT fk_pricing_request_route_line_route FOREIGN KEY (route_id)
-        REFERENCES ordering.pricing_request_route (id) ON DELETE CASCADE,
-    CONSTRAINT fk_pricing_request_route_line_line FOREIGN KEY (pricing_request_line_id)
-        REFERENCES ordering.pricing_request_line (id),
-    CONSTRAINT fk_pricing_request_route_line_producer FOREIGN KEY (producer_id) REFERENCES ordering.producer (id)
-);
-CREATE INDEX ix_pricing_request_route_line_line ON ordering.pricing_request_route_line (pricing_request_line_id);
-CREATE INDEX ix_pricing_request_route_line_producer ON ordering.pricing_request_route_line (producer_id);
-
-COMMENT ON TABLE ordering.pricing_request_route_line IS 'The producer a route version gives one line of its request. Append-only, written with its route.';
-
-ALTER TABLE ordering.pricing_request
-    ADD CONSTRAINT fk_pricing_request_current_route FOREIGN KEY (current_route_id)
-        REFERENCES ordering.pricing_request_route (id) DEFERRABLE INITIALLY DEFERRED;
-CREATE INDEX ix_pricing_request_current_route ON ordering.pricing_request (current_route_id)
-    WHERE current_route_id IS NOT NULL;
-
-CREATE TRIGGER tg_pricing_request_route_append_only BEFORE DELETE OR UPDATE ON ordering.pricing_request_route
-    FOR EACH ROW EXECUTE FUNCTION platform.append_only('ordering.pricing_request', 'pricing_request_id');
-CREATE TRIGGER tg_pricing_request_route_line_append_only BEFORE DELETE OR UPDATE
-    ON ordering.pricing_request_route_line
-    FOR EACH ROW EXECUTE FUNCTION platform.append_only('ordering.pricing_request_route', 'route_id');
-
--- The warehouse is ACTIVE when the route is locked and, for a supplement, the warehouse the base order ships from:
--- its own request's current route warehouse, or its chosen shipping warehouse when it has no request. An order of
--- before with neither (a DRAFT order chooses its warehouse only once CONFIRMED) leaves the coordinator free, as
--- PricingRequest.lockRoute does.
-CREATE FUNCTION ordering.check_pricing_request_route_warehouse() RETURNS trigger
+-- When the coordinator confirms (AWAITING_ROUTE -> AWAITING_COST, or straight to COSTED with costs reused), each line's
+-- print method is printed by at least one ACTIVE producer: one declaring no method prints every method, as
+-- ProducerPrintCapability reads it, and a snapshot with no method is printed by any. PricingRequest.confirmFeasibility
+-- refuses it first (PRICING_REQUEST_NO_PRODUCER). Nothing is recorded about which producer: that is chosen on the
+-- order's production orders.
+CREATE FUNCTION ordering.check_pricing_request_producible() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 DECLARE
-    request ordering.pricing_request%ROWTYPE;
-    base_warehouse UUID;
+    unprintable RECORD;
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM warehouse.warehouse w WHERE w.id = NEW.warehouse_id AND w.status = 'ACTIVE') THEN
-        RAISE EXCEPTION 'pricing request route %: warehouse % is not active', NEW.id, NEW.warehouse_id
-            USING ERRCODE = 'check_violation', CONSTRAINT = 'tg_pricing_request_route_warehouse';
-    END IF;
-    SELECT * INTO request FROM ordering.pricing_request r WHERE r.id = NEW.pricing_request_id;
-    IF FOUND AND request.source = 'SUPPLEMENT' THEN
-        SELECT coalesce(base_route.warehouse_id, o.shipping_warehouse_id) INTO base_warehouse
-          FROM ordering.customer_order o
-          LEFT JOIN ordering.pricing_request base ON base.id = o.pricing_request_id
-          LEFT JOIN ordering.pricing_request_route base_route ON base_route.id = base.current_route_id
-         WHERE o.id = request.amends_order_id;
-        IF base_warehouse IS NOT NULL AND base_warehouse <> NEW.warehouse_id THEN
-            RAISE EXCEPTION 'pricing request %: a supplement ships from warehouse % of the order it amends, not %',
-                request.request_number, base_warehouse, NEW.warehouse_id
-                USING ERRCODE = 'check_violation', CONSTRAINT = 'tg_pricing_request_route_warehouse';
-        END IF;
-    END IF;
-    RETURN NEW;
-END
-$$;
-
-CREATE TRIGGER tg_pricing_request_route_warehouse BEFORE INSERT ON ordering.pricing_request_route
-    FOR EACH ROW EXECUTE FUNCTION ordering.check_pricing_request_route_warehouse();
-
--- The producer a route gives a line is ACTIVE, has an address, and prints the method of the line's design snapshot
--- when it declares methods (one declaring none prints every method, as ProducerPrintCapability reads it); the line is
--- one of the route's own request.
-CREATE FUNCTION ordering.check_pricing_request_route_line() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-DECLARE
-    producer_row ordering.producer%ROWTYPE;
-    method_code VARCHAR(32);
-BEGIN
-    IF NOT EXISTS (SELECT 1 FROM ordering.pricing_request_route r
-                     JOIN ordering.pricing_request_line l ON l.pricing_request_id = r.pricing_request_id
-                    WHERE r.id = NEW.route_id AND l.id = NEW.pricing_request_line_id) THEN
-        RAISE EXCEPTION 'pricing request route %: line % is not a line of its request', NEW.route_id,
-            NEW.pricing_request_line_id
-            USING ERRCODE = 'check_violation', CONSTRAINT = 'tg_pricing_request_route_line_producer';
-    END IF;
-    SELECT * INTO producer_row FROM ordering.producer p WHERE p.id = NEW.producer_id;
-    IF NOT FOUND THEN
-        RETURN NEW; -- fk_pricing_request_route_line_producer reports it
-    END IF;
-    IF producer_row.status <> 'ACTIVE' THEN
-        RAISE EXCEPTION 'producer % is %: a route gives it no line', producer_row.code, producer_row.status
-            USING ERRCODE = 'check_violation', CONSTRAINT = 'tg_pricing_request_route_line_producer';
-    END IF;
-    IF producer_row.address IS NULL THEN
-        RAISE EXCEPTION 'producer % has no address: a route gives it no line', producer_row.code
-            USING ERRCODE = 'check_violation', CONSTRAINT = 'tg_pricing_request_route_line_producer';
-    END IF;
-    IF EXISTS (SELECT 1 FROM ordering.producer_print_method m WHERE m.producer_id = NEW.producer_id) THEN
-        SELECT s.print_method_code INTO method_code
-          FROM ordering.pricing_request_line l JOIN design.design_snapshot s ON s.id = l.design_snapshot_id
-         WHERE l.id = NEW.pricing_request_line_id;
-        IF method_code IS NOT NULL AND NOT EXISTS (
-                SELECT 1 FROM ordering.producer_print_method m JOIN product.print_methods pm ON pm.id = m.print_method_id
-                 WHERE m.producer_id = NEW.producer_id AND pm.code = method_code) THEN
-            RAISE EXCEPTION 'producer % does not print method % of line %', producer_row.code, method_code,
-                NEW.pricing_request_line_id
-                USING ERRCODE = 'check_violation', CONSTRAINT = 'tg_pricing_request_route_line_producer';
-        END IF;
-    END IF;
-    RETURN NEW;
-END
-$$;
-
-CREATE TRIGGER tg_pricing_request_route_line_producer BEFORE INSERT ON ordering.pricing_request_route_line
-    FOR EACH ROW EXECUTE FUNCTION ordering.check_pricing_request_route_line();
-
--- At commit: a route gives every line of its request exactly one producer.
-CREATE FUNCTION ordering.check_pricing_request_route_complete() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-DECLARE
-    missing INTEGER;
-BEGIN
-    SELECT count(*) INTO missing
+    SELECT l.line_no, l.sku, s.print_method_code INTO unprintable
       FROM ordering.pricing_request_line l
-     WHERE l.pricing_request_id = NEW.pricing_request_id
-       AND NOT EXISTS (SELECT 1 FROM ordering.pricing_request_route_line rl
-                        WHERE rl.route_id = NEW.id AND rl.pricing_request_line_id = l.id);
-    IF missing > 0 THEN
-        RAISE EXCEPTION 'pricing request route % (version %): % line(s) without a producer', NEW.id, NEW.route_no,
-            missing USING ERRCODE = 'check_violation', CONSTRAINT = 'tg_pricing_request_route_complete';
+      JOIN design.design_snapshot s ON s.id = l.design_snapshot_id
+     WHERE l.pricing_request_id = NEW.id
+       AND s.print_method_code IS NOT NULL
+       AND NOT EXISTS (
+            SELECT 1 FROM ordering.producer p
+             WHERE p.status = 'ACTIVE'
+               AND (NOT EXISTS (SELECT 1 FROM ordering.producer_print_method m WHERE m.producer_id = p.id)
+                    OR EXISTS (SELECT 1 FROM ordering.producer_print_method m
+                                 JOIN product.print_methods pm ON pm.id = m.print_method_id
+                                WHERE m.producer_id = p.id AND pm.code = s.print_method_code)))
+     ORDER BY l.line_no
+     LIMIT 1;
+    IF FOUND THEN
+        RAISE EXCEPTION 'pricing request %: no active producer prints method % of line % (SKU %)', NEW.request_number,
+            unprintable.print_method_code, unprintable.line_no, unprintable.sku
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'tg_pricing_request_producible';
     END IF;
-    RETURN NULL;
+    RETURN NEW;
 END
 $$;
 
-CREATE CONSTRAINT TRIGGER tg_pricing_request_route_complete AFTER INSERT ON ordering.pricing_request_route
-    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION ordering.check_pricing_request_route_complete();
+COMMENT ON FUNCTION ordering.check_pricing_request_producible() IS 'Owner 20/12: a pricing request is confirmed feasible only while every line''s print method is printed by an ACTIVE producer; PricingRequest.confirmFeasibility states it in Java.';
 
--- At commit: the request's current route is its newest version. Routes are append-only, so the current route only
--- ever moves forward (the design's tg_pricing_request_route_forward is this same rule).
-CREATE FUNCTION ordering.check_pricing_request_current_route() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-DECLARE
-    -- Read through jsonb: a record field a table lacks fails even in the branch not taken.
-    request_id UUID := CASE WHEN TG_TABLE_NAME = 'pricing_request' THEN NEW.id
-                            ELSE (to_jsonb(NEW) ->> 'pricing_request_id')::uuid END;
-    current_route UUID;
-    newest UUID;
-BEGIN
-    SELECT r.current_route_id INTO current_route FROM ordering.pricing_request r WHERE r.id = request_id;
-    SELECT rt.id INTO newest FROM ordering.pricing_request_route rt
-     WHERE rt.pricing_request_id = request_id ORDER BY rt.route_no DESC LIMIT 1;
-    IF current_route IS DISTINCT FROM newest THEN
-        RAISE EXCEPTION 'pricing request %: its current route % is not its newest route %', request_id,
-            current_route, newest
-            USING ERRCODE = 'check_violation', CONSTRAINT = 'tg_pricing_request_route_current';
-    END IF;
-    RETURN NULL;
-END
-$$;
-
-CREATE CONSTRAINT TRIGGER tg_pricing_request_route_current AFTER INSERT OR UPDATE OF current_route_id
-    ON ordering.pricing_request DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
-    EXECUTE FUNCTION ordering.check_pricing_request_current_route();
-CREATE CONSTRAINT TRIGGER tg_pricing_request_route_newest AFTER INSERT ON ordering.pricing_request_route
-    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION ordering.check_pricing_request_current_route();
+CREATE TRIGGER tg_pricing_request_producible BEFORE UPDATE OF status ON ordering.pricing_request
+    FOR EACH ROW WHEN (OLD.status = 'AWAITING_ROUTE' AND NEW.status IN ('AWAITING_COST', 'COSTED'))
+    EXECUTE FUNCTION ordering.check_pricing_request_producible();

@@ -69,8 +69,8 @@ import java.util.UUID;
 /**
  * Sales' side of a pricing request (quote rework 18/12, QUYET-DINH step 2; HOP-DONG-API §2): the form's prefill, the
  * confirmation that forwards it to the coordinator (AWAITING_ROUTE), a revision sent again, a cancellation, the return
- * to Sales from either step, and the queues every role reads. The coordinator's routing and the Accountant's costing are
- * {@link PricingRouteService} and {@link PricingCostService}.
+ * to Sales from either step, and the queues every role reads. The coordinator's feasibility confirmation and the
+ * Accountant's costing are {@link PricingFeasibilityService} and {@link PricingCostService}.
  *
  * <p><b>Lock order</b> (THIET-KE-BE §3). Confirming: {@code pricing-request-create:<client key>} first, then - from a
  * design request - the design request under its project's lock ({@link QuoteRequests#lockProjectRequest}) and
@@ -570,7 +570,7 @@ public class PricingRequestService {
 
     /**
      * HOP-DONG-API 6.6: a customer's merge ask absorbed into a quote not converted - a revision of the quote's request
-     * of source MERGE (naming the ask), with the lines planned over the quote's, back to routing and costing. Its
+     * of source MERGE (naming the ask), with the lines planned over the quote's, back to the coordinator and costing. Its
      * batches and address are the request's; the delivery dates too, unless one has passed since. Called by the merge,
      * which holds the quote's lock (quote, then request).
      */
@@ -621,7 +621,7 @@ public class PricingRequestService {
     }
 
     /**
-     * Sent back to Sales from {@code step}: by the coordinator from routing, by the Accountant from costing (the
+     * Sent back to Sales from {@code step}: by the coordinator instead of confirming it feasible, by the Accountant from costing (the
      * controller holds each to its permission). Sales revise or cancel it.
      */
     @Transactional

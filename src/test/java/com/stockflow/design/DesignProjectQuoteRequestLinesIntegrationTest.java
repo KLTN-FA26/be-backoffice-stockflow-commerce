@@ -586,7 +586,7 @@ class DesignProjectQuoteRequestLinesIntegrationTest {
     /** The quote of the request: confirmed, routed and costed, then drawn by Sales (ADR-0022). */
     private String drawQuote(UUID request) throws Exception {
         UUID pricing = UUID.fromString(data(confirm(request).andExpect(status().isCreated())).path("id").asText());
-        drawnQuotes.cost(pricing, com.stockflow.support.DemoData.WAREHOUSE_HCM, Map.of());
+        drawnQuotes.cost(pricing, Map.of());
         return data(http.asRole(Role.SALES_STAFF, sales, post("/api/v1/pricing-requests/" + pricing + "/quote")
                 .contentType(org.springframework.http.MediaType.APPLICATION_JSON).content("{}"))
                 .andExpect(status().isCreated())).path("id").asText();

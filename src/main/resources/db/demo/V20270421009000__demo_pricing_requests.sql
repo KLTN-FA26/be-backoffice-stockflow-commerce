@@ -3,25 +3,28 @@
 -- =============================================================================
 -- Sau khi nạp lại dữ liệu demo, mỗi vai có việc trong hàng đợi của mình mà không phải chuẩn bị gì:
 --
---   Xưởng in (ordering.producer): hai xưởng demo có địa chỉ (tuyến sản xuất bắt buộc xưởng có địa chỉ).
+--   Xưởng in (ordering.producer): hai xưởng demo có địa chỉ.
 --   Mỗi yêu cầu sinh từ một yêu cầu báo giá của khách trong dự án thiết kế (đã duyệt), Sale xác nhận rồi đóng nó:
---     YCG ... Quán cà phê Mộc     CHỜ ĐIỀU PHỐI: 50 thùng, 2 đợt; điều phối demo.dieuphoi khoá tuyến
---     YCG ... Cà Phê Sáng          CHỜ GIÁ VỐN: tuyến Kho HCM, xưởng Đồng Nai; hạn nhập giá vốn chiều nay
---     YCG ... Khách hàng demo      CHỜ GIÁ VỐN: 2 dòng, 2 đợt, XANH in ở Đồng Nai, DO in ở Long Xuyên; XANH 6 thùng
---                                  dưới MOQ (10 thùng) nên Sale ghi chú vì sao (below_moq_note)
+--     YCG ... Quán cà phê Mộc     CHỜ ĐIỀU PHỐI: 50 thùng, 2 đợt; điều phối demo.dieuphoi xác nhận đáp ứng được lịch
+--                                  giao (hoặc trả lại Sale). Chốt 20/12: không chọn xưởng, không chọn kho, không khoá gì
+--     YCG ... Cà Phê Sáng          CHỜ GIÁ VỐN: điều phối đã xác nhận; hạn nhập giá vốn chiều nay
+--     YCG ... Khách hàng demo      CHỜ GIÁ VỐN: 2 dòng, 2 đợt; XANH 6 thùng dưới MOQ (10 thùng) nên Sale ghi chú vì
+--                                  sao (below_moq_note). Kế toán xem mọi xưởng đang hoạt động in được từng dòng và mọi
+--                                  kho đang hoạt động (tên, địa chỉ) rồi nhập một giá vốn cơ sở mỗi dòng
 --     YCG ... Bánh Mì Việt         TRẢ VỀ: Kế toán trả lại từ bước giá vốn, thiếu kích thước thùng
 --     YCG ... Nước Ép Xanh         ĐÃ CÓ GIÁ VỐN: 60 thùng, 2 đợt, giá vốn 720 đ, Sale (demo.sales3) lập báo giá được
 --     YCG ... Bánh Mì Việt         ĐÃ BÁO GIÁ, báo giá NHÁP dưới giá sàn đang chờ Trưởng KD duyệt
 --     YCG ... Cà Phê Sáng          ĐÃ BÁO GIÁ, báo giá ĐÃ GỬI, khách (demo.kh.caphesang) chấp nhận được
---     YCG ... Nước Ép Xanh         đi trọn luồng: báo giá chấp nhận -> đơn -> hợp đồng ký -> đơn ĐÃ XÁC NHẬN, kho giao
---                                  là kho của tuyến; điều phối xin đổi xưởng (route change REQUESTED, chờ Kế toán)
+--     YCG ... Nước Ép Xanh         đi trọn luồng: báo giá chấp nhận -> đơn -> hợp đồng ký -> đơn ĐÃ XÁC NHẬN, chưa có
+--                                  kho xuất: điều phối chọn kho xuất và xưởng của lệnh sản xuất (Chốt 20/12, C)
 --   Không có báo giá nào của luồng mới mang phí vận chuyển (QUYET-DINH 18/12): đơn giá đã gồm giao hàng.
 --
 -- Không làm: đơn nháp SO-...-970001 .. 970003 giữ phí vận chuyển của báo giá cũ đã chuyển thành chúng (dòng đơn
 -- khớp với báo giá nguồn; mã chỉ bỏ phụ phí khi báo giá có yêu cầu báo giá); không có ca giao thất bại hay đổi địa
 -- chỉ sau ký nào trong demo để gắn phí chờ Kế toán nhập.
 --
--- Nạp với mọi trigger bật, từng bước theo thứ tự ứng dụng ghi. Hạn (điều phối, giá vốn, duyệt giá) tính từ lúc nạp,
+-- Nạp với mọi trigger bật, từng bước theo thứ tự ứng dụng ghi (tg_pricing_request_producible: mỗi dòng có xưởng đang
+-- hoạt động in được). Hạn (điều phối, giá vốn, duyệt giá) tính từ lúc nạp,
 -- để không việc nào quá hạn ngay ngày đầu.
 -- =============================================================================
 
@@ -57,7 +60,7 @@ CREATE FUNCTION pg_temp.pr_norm(value TEXT) RETURNS TEXT LANGUAGE sql IMMUTABLE 
 $$ SELECT coalesce(lower(regexp_replace(btrim(value), '\s+', ' ', 'g')), '') $$;
 
 -- ---------------------------------------------------------------------------------------------
--- 1. Producers: an address each (a route takes only a producer with one)
+-- 1. Producers: an address each (shown to the Accountant in the costing facts)
 -- ---------------------------------------------------------------------------------------------
 UPDATE ordering.producer p
    SET address = x.address, version = p.version + 1, last_modified_at = pg_temp.pr_at(20, '09:00'),
@@ -147,52 +150,41 @@ BEGIN
 END
 $$;
 
--- PricingFingerprint.of over a route: batches, address, warehouse, then every line by SKU with its producer.
-CREATE FUNCTION pg_temp.pr_fingerprint(r UUID, warehouse UUID, route UUID) RETURNS TEXT LANGUAGE sql STABLE AS
+-- PricingFingerprint.of (v2, owner 20/12): batches, address, then every line by SKU - no warehouse, no producer.
+CREATE FUNCTION pg_temp.pr_fingerprint(r UUID) RETURNS TEXT LANGUAGE sql STABLE AS
 $$
     SELECT encode(sha256(convert_to(
-               'v1' || E'\n'
+               'v2' || E'\n'
                || 'batches=' || p.batch_count || E'\n'
                || 'address=' || pg_temp.pr_norm(p.delivery_line1) || '|' || pg_temp.pr_norm(p.delivery_line2) || '|'
                || pg_temp.pr_norm(p.delivery_ward_code) || '|' || pg_temp.pr_norm(p.delivery_province_code) || '|'
                || pg_temp.pr_norm(p.delivery_country_code) || E'\n'
-               || 'warehouse=' || warehouse || E'\n'
                || (SELECT string_agg('line=' || l.sku || '|' || l.cartons || '|' || array_to_string(l.batch_cartons, ',')
-                                     || '|' || rl.producer_id || E'\n', '' ORDER BY l.sku COLLATE "C")
+                                     || E'\n', '' ORDER BY l.sku COLLATE "C")
                      FROM ordering.pricing_request_line l
-                     JOIN ordering.pricing_request_route_line rl
-                       ON rl.pricing_request_line_id = l.id AND rl.route_id = route
                     WHERE l.pricing_request_id = r), 'UTF8')), 'hex')
       FROM ordering.pricing_request p WHERE p.id = r
 $$;
 
--- The coordinator locks the route (PricingRouteService.lock): the warehouse goods land in, one producer per line
--- (producers[i] for line i, by code), the request AWAITING_COST with its fingerprint and the Accountant's deadline.
-CREATE FUNCTION pg_temp.pr_route(key TEXT, warehouse UUID, producers TEXT[], at TIMESTAMPTZ, by_name TEXT,
-                                 cost_due TIMESTAMPTZ, note TEXT DEFAULT NULL) RETURNS VOID LANGUAGE plpgsql AS
+-- The coordinator confirms the delivery schedule can be met (PricingFeasibilityService.confirm): no producer, no
+-- warehouse; the request AWAITING_COST with its fingerprint and the Accountant's deadline.
+CREATE FUNCTION pg_temp.pr_feasible(key TEXT, at TIMESTAMPTZ, by_name TEXT, cost_due TIMESTAMPTZ,
+                                    note TEXT DEFAULT NULL) RETURNS VOID LANGUAGE plpgsql AS
 $$
 DECLARE
     r UUID := pg_temp.pr_did('request:' || key);
-    route UUID := pg_temp.pr_did('route:' || key || ':1');
     who UUID := pg_temp.pr_usr(by_name);
 BEGIN
-    INSERT INTO ordering.pricing_request_route (id, pricing_request_id, route_no, warehouse_id, production_note, cause,
-                                                locked_by, locked_at)
-    VALUES (route, r, 1, warehouse, note, 'INITIAL', who, at);
-    INSERT INTO ordering.pricing_request_route_line (route_id, pricing_request_line_id, producer_id)
-    SELECT route, l.id, p.id
-      FROM ordering.pricing_request_line l
-      JOIN ordering.producer p ON p.code = producers[l.line_no]
-     WHERE l.pricing_request_id = r;
     UPDATE ordering.pricing_request
-       SET status = 'AWAITING_COST', current_route_id = route, fingerprint = pg_temp.pr_fingerprint(r, warehouse, route),
-           cost_due_at = cost_due, version = version + 1, last_modified_at = at, last_modified_by = who::text
+       SET status = 'AWAITING_COST', feasibility_confirmed_at = at, feasibility_confirmed_by = who,
+           feasibility_note = note, fingerprint = pg_temp.pr_fingerprint(r), cost_due_at = cost_due,
+           version = version + 1, last_modified_at = at, last_modified_by = who::text
      WHERE id = r;
 END
 $$;
 
--- The Accountant enters one cost per line on the route (CostSheet.enterForRequest): the request COSTED, then a sheet
--- of that request and route per SKU with its single break at 1 carton, valid for the policy's days, and its history.
+-- The Accountant enters one base cost per line (CostSheet.enterForRequest): the request COSTED, then a sheet of that
+-- request per SKU with its single break at 1 carton, valid for the policy's days, and its history.
 CREATE FUNCTION pg_temp.pr_cost(key TEXT, unit_costs INTEGER[], at TIMESTAMPTZ, by_name TEXT, note TEXT)
 RETURNS VOID LANGUAGE plpgsql AS
 $$
@@ -209,10 +201,9 @@ BEGIN
      WHERE id = r.id;
     INSERT INTO ordering.sku_cost_sheet (id, customer_sku_id, sku, customer_id, status, valid_from, valid_until, origin,
                                          entered_by, entered_at, note, version, created_at, created_by,
-                                         pricing_request_id, pricing_request_route_id)
+                                         pricing_request_id)
     SELECT pg_temp.pr_did('sheet:' || key || ':' || l.line_no), l.customer_sku_id, l.sku, r.customer_id, 'ACTIVE',
-           pg_temp.pr_vn_day(at), pg_temp.pr_vn_day(at) + days, 'ENTERED', who, at, note, 0, at, who::text, r.id,
-           r.current_route_id
+           pg_temp.pr_vn_day(at), pg_temp.pr_vn_day(at) + days, 'ENTERED', who, at, note, 0, at, who::text, r.id
       FROM ordering.pricing_request_line l WHERE l.pricing_request_id = r.id;
     INSERT INTO ordering.sku_cost_break (cost_sheet_id, min_cartons, unit_cost)
     SELECT pg_temp.pr_did('sheet:' || key || ':' || l.line_no), 1, unit_costs[l.line_no]
@@ -460,10 +451,10 @@ SELECT pg_temp.pr_request('chain', ARRAY['LY-GIAY-DEMO-12OZ-NEX'], ARRAY[[40, 40
                           ARRAY[pg_temp.pr_day(-14), pg_temp.pr_day(-28)], pg_temp.pr_at(13, '15:00'),
                           pg_temp.pr_at(12, '09:30'), 'demo.sales3', pg_temp.pr_at(12, '17:30'),
                           'Khách lấy đều hai đợt, cách nhau hai tuần.');
-SELECT pg_temp.pr_route('chain', 'd99123fd-2997-4751-6bb9-e10a2e6d9949', ARRAY['INDN'], pg_temp.pr_at(12, '14:00'),
-                        'demo.dieuphoi', pg_temp.pr_at(11, '14:00'), 'Xưởng Đồng Nai đang giữ khuôn của mẫu này.');
+SELECT pg_temp.pr_feasible('chain', pg_temp.pr_at(12, '14:00'), 'demo.dieuphoi', pg_temp.pr_at(11, '14:00'),
+                           'Kịp cả hai đợt; xưởng đang giữ khuôn của mẫu này.');
 SELECT pg_temp.pr_cost('chain', ARRAY[720], pg_temp.pr_at(11, '10:00'), 'demo.ketoan',
-                       'Giá xưởng Đồng Nai cho 80 thùng, giao về Kho HCM');
+                       'Giá vốn cơ sở cho 80 thùng, gồm in và giao');
 SELECT pg_temp.pr_draw('chain', 9801, ARRAY[1000], pg_temp.pr_at(11, '14:00'), 'demo.sales3',
                        pg_temp.pr_at(-3, '17:00'), 'Giá đã gồm in theo mẫu đã duyệt và giao hàng; giao hai đợt.');
 SELECT pg_temp.pr_send('chain', pg_temp.pr_at(11, '15:00'), 'demo.sales3');
@@ -534,9 +525,9 @@ VALUES (pg_temp.pr_did('order-history:contract-sent:chain'), pg_temp.pr_did('ord
         'PENDING_CONTRACT', 'CONTRACT_SENT', pg_temp.pr_usr('demo.sales3'), pg_temp.pr_at(9, '15:00'),
         pg_temp.pr_at(9, '15:00'), pg_temp.pr_usr('demo.sales3')::text);
 
--- Signed: nothing is due at signing, so the order is CONFIRMED at once (Order.contractSigned), and the shipping
--- warehouse is the route's, chosen as the coordinator who locked it (ShippingWarehouseService.chooseFirst). Nothing of
--- this SKU is in stock: nothing is held, the batches wait for production.
+-- Signed: nothing is due at signing, so the order is CONFIRMED at once (Order.contractSigned). Its quote names no
+-- warehouse, so none is chosen by itself (QuotedShippingWarehouse): the coordinator chooses where it ships from, then
+-- draws its production orders, each with a producer that prints its lines (owner 20/12, C).
 UPDATE ordering.sales_contract
    SET status = 'SIGNED', signed_on = pg_temp.pr_day(7), signed_at = pg_temp.pr_at(7, '10:00'),
        signed_by = pg_temp.pr_usr('demo.sales3'), signed_file_key = 'documents/demo/' || contract_number || '-ky.pdf',
@@ -557,13 +548,9 @@ SELECT pg_temp.pr_did('installment:chain:' || i.seq), c.id, i.id, o.id, o.custom
  WHERE c.id = pg_temp.pr_did('contract:chain');
 
 UPDATE ordering.customer_order o
-   SET status = 'CONFIRMED', contract_signed_at = pg_temp.pr_at(7, '10:00'),
-       shipping_warehouse_id = rt.warehouse_id, shipping_warehouse_chosen_at = pg_temp.pr_at(7, '10:00'),
-       shipping_warehouse_chosen_by = rt.locked_by, version = o.version + 1,
+   SET status = 'CONFIRMED', contract_signed_at = pg_temp.pr_at(7, '10:00'), version = o.version + 1,
        last_modified_at = pg_temp.pr_at(7, '10:00'), last_modified_by = pg_temp.pr_usr('demo.sales3')::text
-  FROM ordering.pricing_request r
-  JOIN ordering.pricing_request_route rt ON rt.id = r.current_route_id
- WHERE o.id = pg_temp.pr_did('order:chain') AND r.id = o.pricing_request_id;
+ WHERE o.id = pg_temp.pr_did('order:chain');
 
 INSERT INTO ordering.order_status_history (id, order_id, from_status, to_status, reason, actor_id, occurred_at,
                                            created_at, created_by)
@@ -571,30 +558,14 @@ VALUES (pg_temp.pr_did('order-history:confirmed:chain'), pg_temp.pr_did('order:c
         'CONFIRMED', 'CONTRACT_SIGNED', pg_temp.pr_usr('demo.sales3'), pg_temp.pr_at(7, '10:00'),
         pg_temp.pr_at(7, '10:00'), pg_temp.pr_usr('demo.sales3')::text);
 
--- "Xin đổi phương án": the coordinator asks to print it at Long Xuyên instead (Đồng Nai's press is booked); it waits
--- for the Accountant's new cost (RouteChangeService.request).
-INSERT INTO ordering.route_change_request (id, pricing_request_id, status, from_route_id, warehouse_id, reason,
-                                           requested_by, requested_at, version, created_at, created_by)
-SELECT pg_temp.pr_did('route-change:chain'), r.id, 'REQUESTED', r.current_route_id, NULL,
-       'Xưởng Đồng Nai kín lịch máy in hai tuần tới; chuyển sang xưởng Long Xuyên để kịp đợt 1.',
-       pg_temp.pr_usr('demo.dieuphoi'), pg_temp.pr_at(1, '16:00'), 0, pg_temp.pr_at(1, '16:00'),
-       pg_temp.pr_usr('demo.dieuphoi')::text
-  FROM ordering.pricing_request r WHERE r.id = pg_temp.pr_did('request:chain');
-
-INSERT INTO ordering.route_change_request_line (route_change_request_id, pricing_request_line_id, producer_id)
-SELECT pg_temp.pr_did('route-change:chain'), l.id, p.id
-  FROM ordering.pricing_request_line l, ordering.producer p
- WHERE l.pricing_request_id = pg_temp.pr_did('request:chain') AND p.code = 'INLX';
-
 -- ---------------------------------------------------------------------------------------------
 -- 4. A quote SENT to Cà Phê Sáng, which the customer may accept
 -- ---------------------------------------------------------------------------------------------
 SELECT pg_temp.pr_request('sent', ARRAY['LY-GIAY-DEMO-12OZ-CPS'], ARRAY[[50]], ARRAY[pg_temp.pr_day(-18)],
                           pg_temp.pr_at(6, '10:00'), pg_temp.pr_at(5, '09:00'), 'demo.sales',
                           pg_temp.pr_at(5, '17:00'));
-SELECT pg_temp.pr_route('sent', 'd99123fd-2997-4751-6bb9-e10a2e6d9949', ARRAY['INDN'], pg_temp.pr_at(5, '11:00'),
-                        'demo.dieuphoi', pg_temp.pr_at(4, '11:00'));
-SELECT pg_temp.pr_cost('sent', ARRAY[690], pg_temp.pr_at(4, '09:30'), 'demo.ketoan', 'Giá xưởng Đồng Nai tháng này');
+SELECT pg_temp.pr_feasible('sent', pg_temp.pr_at(5, '11:00'), 'demo.dieuphoi', pg_temp.pr_at(4, '11:00'));
+SELECT pg_temp.pr_cost('sent', ARRAY[690], pg_temp.pr_at(4, '09:30'), 'demo.ketoan', 'Giá vốn cơ sở tháng này');
 SELECT pg_temp.pr_draw('sent', 9802, ARRAY[950], pg_temp.pr_at(4, '14:00'), 'demo.sales',
                        pg_temp.pr_at(-10, '17:00'), 'Giá đã gồm in theo mẫu đã duyệt và giao hàng; giao một đợt.');
 SELECT pg_temp.pr_send('sent', pg_temp.pr_at(4, '16:00'), 'demo.sales');
@@ -605,9 +576,8 @@ SELECT pg_temp.pr_send('sent', pg_temp.pr_at(4, '16:00'), 'demo.sales');
 SELECT pg_temp.pr_request('draft', ARRAY['LY-GIAY-DEMO-12OZ-BMV'], ARRAY[[40]], ARRAY[pg_temp.pr_day(-20)],
                           pg_temp.pr_at(4, '08:30'), pg_temp.pr_at(3, '09:00'), 'demo.sales',
                           pg_temp.pr_at(3, '17:00'));
-SELECT pg_temp.pr_route('draft', 'd99123fd-2997-4751-6bb9-e10a2e6d9949', ARRAY['INDN'], pg_temp.pr_at(3, '10:30'),
-                        'demo.dieuphoi', pg_temp.pr_at(2, '10:30'));
-SELECT pg_temp.pr_cost('draft', ARRAY[700], pg_temp.pr_at(2, '09:00'), 'demo.ketoan', 'Giá xưởng Đồng Nai');
+SELECT pg_temp.pr_feasible('draft', pg_temp.pr_at(3, '10:30'), 'demo.dieuphoi', pg_temp.pr_at(2, '10:30'));
+SELECT pg_temp.pr_cost('draft', ARRAY[700], pg_temp.pr_at(2, '09:00'), 'demo.ketoan', 'Giá vốn cơ sở, gồm giao');
 SELECT pg_temp.pr_draw('draft', 9803, ARRAY[780], pg_temp.pr_at(2, '14:00'), 'demo.sales',
                        pg_temp.pr_at(-12, '17:00'), 'Giá ưu đãi khách mở chi nhánh mới; giao một đợt.');
 SELECT pg_temp.pr_submit('draft', pg_temp.pr_at(1, '16:30'), 'demo.sales', now() + interval '8 hours');
@@ -618,8 +588,7 @@ SELECT pg_temp.pr_submit('draft', pg_temp.pr_at(1, '16:30'), 'demo.sales', now()
 SELECT pg_temp.pr_request('returned', ARRAY['LY-GIAY-DEMO-12OZ-BMV'], ARRAY[[30]], ARRAY[pg_temp.pr_day(-25)],
                           pg_temp.pr_at(3, '15:00'), pg_temp.pr_at(2, '10:00'), 'demo.sales',
                           pg_temp.pr_at(2, '17:30'), 'Khách hỏi thêm cho cửa hàng mới.');
-SELECT pg_temp.pr_route('returned', 'd99123fd-2997-4751-6bb9-e10a2e6d9949', ARRAY['INDN'], pg_temp.pr_at(2, '15:00'),
-                        'demo.dieuphoi', pg_temp.pr_at(1, '15:00'));
+SELECT pg_temp.pr_feasible('returned', pg_temp.pr_at(2, '15:00'), 'demo.dieuphoi', pg_temp.pr_at(1, '15:00'));
 UPDATE ordering.pricing_request
    SET status = 'RETURNED', returned_at = pg_temp.pr_at(1, '10:00'), returned_by = pg_temp.pr_usr('demo.ketoan'),
        returned_from = 'COSTING',
@@ -634,13 +603,12 @@ UPDATE ordering.pricing_request
 SELECT pg_temp.pr_request('costed', ARRAY['LY-GIAY-DEMO-12OZ-NEX'], ARRAY[[30, 30]],
                           ARRAY[pg_temp.pr_day(-21), pg_temp.pr_day(-35)], pg_temp.pr_at(2, '16:00'),
                           pg_temp.pr_at(1, '08:30'), 'demo.sales3', pg_temp.pr_at(1, '16:30'));
-SELECT pg_temp.pr_route('costed', 'd99123fd-2997-4751-6bb9-e10a2e6d9949', ARRAY['INDN'], pg_temp.pr_at(1, '09:30'),
-                        'demo.dieuphoi', pg_temp.pr_at(1, '17:30'));
+SELECT pg_temp.pr_feasible('costed', pg_temp.pr_at(1, '09:30'), 'demo.dieuphoi', pg_temp.pr_at(1, '17:30'));
 SELECT pg_temp.pr_cost('costed', ARRAY[720], pg_temp.pr_at(1, '14:00'), 'demo.ketoan',
-                       'Giá xưởng Đồng Nai, giữ như đơn trước');
+                       'Giá vốn cơ sở, giữ như đơn trước');
 
 -- ---------------------------------------------------------------------------------------------
--- 8. Waiting for the Accountant's costs: Khách hàng demo (2 lines, 2 producers, one line below MOQ), Cà Phê Sáng
+-- 8. Waiting for the Accountant's costs: Khách hàng demo (2 lines, one below MOQ), Cà Phê Sáng
 --    (due this afternoon)
 -- ---------------------------------------------------------------------------------------------
 SELECT pg_temp.pr_request('cost-moq', ARRAY['LY-GIAY-DEMO-12OZ-XANH', 'LY-GIAY-DEMO-12OZ-DO'],
@@ -648,15 +616,13 @@ SELECT pg_temp.pr_request('cost-moq', ARRAY['LY-GIAY-DEMO-12OZ-XANH', 'LY-GIAY-D
                           pg_temp.pr_at(2, '09:00'), pg_temp.pr_at(1, '09:30'), 'demo.sales',
                           pg_temp.pr_at(1, '17:30'), 'Hai mẫu giao cùng chuyến mỗi đợt.',
                           'Khách thử mẫu xanh ở hai cửa hàng trước, chỉ lấy 6 thùng; đã báo khách giá cao hơn đơn đủ MOQ.');
-SELECT pg_temp.pr_route('cost-moq', 'd99123fd-2997-4751-6bb9-e10a2e6d9949', ARRAY['INDN', 'INLX'],
-                        pg_temp.pr_at(1, '14:30'), 'demo.dieuphoi', now() + interval '1 day',
-                        'Mẫu đỏ in lụa ở Long Xuyên, mẫu xanh ở Đồng Nai.');
+SELECT pg_temp.pr_feasible('cost-moq', pg_temp.pr_at(1, '14:30'), 'demo.dieuphoi', now() + interval '1 day',
+                           'Hai mẫu in được cùng tuần, kịp đợt 1.');
 
 SELECT pg_temp.pr_request('cost-cps', ARRAY['LY-GIAY-DEMO-12OZ-CPS'], ARRAY[[40]], ARRAY[pg_temp.pr_day(-24)],
                           pg_temp.pr_at(2, '11:00'), pg_temp.pr_at(1, '10:00'), 'demo.sales',
                           pg_temp.pr_at(1, '18:00'));
-SELECT pg_temp.pr_route('cost-cps', 'd99123fd-2997-4751-6bb9-e10a2e6d9949', ARRAY['INDN'], pg_temp.pr_at(1, '15:30'),
-                        'demo.dieuphoi', now() + interval '4 hours');
+SELECT pg_temp.pr_feasible('cost-cps', pg_temp.pr_at(1, '15:30'), 'demo.dieuphoi', now() + interval '4 hours');
 
 -- ---------------------------------------------------------------------------------------------
 -- 9. Waiting for the coordinator (Quán cà phê Mộc, 2 batches)
@@ -668,7 +634,7 @@ SELECT pg_temp.pr_request('route', ARRAY['LY-GIAY-DEMO-12OZ-MOC'], ARRAY[[25, 25
 
 DROP FUNCTION pg_temp.pr_request(TEXT, TEXT[], INTEGER[], DATE[], TIMESTAMPTZ, TIMESTAMPTZ, TEXT, TIMESTAMPTZ, TEXT,
                                  TEXT);
-DROP FUNCTION pg_temp.pr_route(TEXT, UUID, TEXT[], TIMESTAMPTZ, TEXT, TIMESTAMPTZ, TEXT);
+DROP FUNCTION pg_temp.pr_feasible(TEXT, TIMESTAMPTZ, TEXT, TIMESTAMPTZ, TEXT);
 DROP FUNCTION pg_temp.pr_cost(TEXT, INTEGER[], TIMESTAMPTZ, TEXT, TEXT);
 DROP FUNCTION pg_temp.pr_draw(TEXT, INTEGER, INTEGER[], TIMESTAMPTZ, TEXT, TIMESTAMPTZ, TEXT);
 DROP FUNCTION pg_temp.pr_submit(TEXT, TIMESTAMPTZ, TEXT, TIMESTAMPTZ);
@@ -676,7 +642,7 @@ DROP FUNCTION pg_temp.pr_review_lines(TEXT, TEXT, TIMESTAMPTZ);
 DROP FUNCTION pg_temp.pr_send(TEXT, TIMESTAMPTZ, TEXT);
 DROP FUNCTION pg_temp.pr_accept(TEXT, TIMESTAMPTZ);
 DROP FUNCTION pg_temp.pr_convert(TEXT, TIMESTAMPTZ, TEXT, INTEGER);
-DROP FUNCTION pg_temp.pr_fingerprint(UUID, UUID, UUID);
+DROP FUNCTION pg_temp.pr_fingerprint(UUID);
 DROP FUNCTION pg_temp.pr_norm(TEXT);
 DROP FUNCTION pg_temp.pr_vat(TEXT, DATE);
 DROP FUNCTION pg_temp.pr_usr(TEXT);

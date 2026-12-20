@@ -16,8 +16,7 @@ import java.util.UUID;
 /**
  * What the pricing request screens read beside the requests themselves (and the client key a confirmation writes) (quote rework 18/12, HOP-DONG-API §2-§4), one
  * statement per kind of fact whatever the number of requests: the page of a queue, its status counts, the live quote of
- * each request, the chain of revisions, the earlier requests whose costs may be reused and the coordinator's last route
- * for a customer's SKUs. Reads only {@code ordering}: customer names and the like come through their modules' api.
+ * each request, the chain of revisions, the earlier requests whose costs may be reused. Reads only {@code ordering}: customer names and the like come through their modules' api.
  */
 @Repository
 public class PricingRequestQueries {
@@ -46,11 +45,6 @@ public class PricingRequestQueries {
     public record Revision(UUID id, int revisionNo, String status, Instant confirmedAt) {
     }
 
-    /** The coordinator's latest route of the customer giving one of the SKUs a producer. */
-    public record LastRoute(UUID requestId, String requestNumber, UUID warehouseId, Map<String, UUID> producerBySku) {
-    }
-
-    /** Sort keys the list takes ({@code field,asc|desc}); anything else is refused by the caller. */
     public static final Map<String, String> SORTS = Map.of(
             "confirmedAt", "r.confirmed_at",
             "dueAt", "CASE r.status WHEN 'AWAITING_ROUTE' THEN r.route_due_at WHEN 'AWAITING_COST' THEN r.cost_due_at END",
@@ -172,7 +166,7 @@ public class PricingRequestQueries {
 
     /**
      * The earlier requests of {@code customerId} with {@code fingerprint} that were costed, newest cost first: the
-     * candidates whose costs a request routed the same way may reuse (D13). Whether one still has its costs in force is
+     * candidates whose costs a request asking the same may reuse (D13). Whether one still has its costs in force is
      * the caller's question.
      */
     public List<UUID> reuseCandidates(UUID customerId, String fingerprint, UUID except) {
@@ -185,40 +179,6 @@ public class PricingRequestQueries {
                 .addValue("except", except), (rs, n) -> rs.getObject(1, UUID.class));
     }
 
-    /**
-     * The coordinator's latest route of {@code customerId} (another request than {@code except}) that gives one of
-     * {@code skus} a producer: what the routing view fills in, never a suggestion of the system's.
-     */
-    public java.util.Optional<LastRoute> lastRoute(UUID customerId, Collection<String> skus, UUID except) {
-        if (skus.isEmpty()) {
-            return java.util.Optional.empty();
-        }
-        List<Map<String, Object>> rows = jdbc.queryForList("""
-                WITH latest AS (
-                    SELECT r.id AS request_id, r.request_number, t.id AS route_id, t.warehouse_id
-                      FROM ordering.pricing_request r
-                      JOIN ordering.pricing_request_route t ON t.id = r.current_route_id
-                     WHERE r.customer_id = :customer AND r.id <> :except
-                       AND EXISTS (SELECT 1 FROM ordering.pricing_request_line l
-                                    WHERE l.pricing_request_id = r.id AND l.sku IN (:skus))
-                     ORDER BY t.locked_at DESC, t.id DESC
-                     LIMIT 1)
-                SELECT latest.request_id, latest.request_number, latest.warehouse_id, l.sku, rl.producer_id
-                  FROM latest
-                  JOIN ordering.pricing_request_route_line rl ON rl.route_id = latest.route_id
-                  JOIN ordering.pricing_request_line l ON l.id = rl.pricing_request_line_id""",
-                new MapSqlParameterSource("customer", customerId).addValue("except", except).addValue("skus", skus));
-        if (rows.isEmpty()) {
-            return java.util.Optional.empty();
-        }
-        Map<String, UUID> producers = new LinkedHashMap<>();
-        rows.forEach(row -> producers.put((String) row.get("sku"), (UUID) row.get("producer_id")));
-        Map<String, Object> first = rows.getFirst();
-        return java.util.Optional.of(new LastRoute((UUID) first.get("request_id"), (String) first.get("request_number"),
-                (UUID) first.get("warehouse_id"), producers));
-    }
-
-    /** The newest revision of each design request's pricing request, by design request id: live first, then newest. */
     public Map<UUID, Map<String, Object>> ofQuoteRequests(Collection<UUID> quoteRequestIds) {
         Map<UUID, Map<String, Object>> found = new HashMap<>();
         if (quoteRequestIds.isEmpty()) {
@@ -250,7 +210,7 @@ public class PricingRequestQueries {
 
     /**
      * The lines of every pricing request of {@code projectIds} still in progress and not quoted (THIET-KE L4: a deal
-     * at stage PRICING) - waiting for its route or cost, costed, or sent back. A supplement request belongs to its
+     * at stage PRICING) - waiting for the coordinator or its cost, costed, or sent back. A supplement request belongs to its
      * order's deal, and a revision of a request whose quote is in play (a MERGE among them) to that quote's.
      */
     public List<PricingDealLine> pricingDealLines(Collection<UUID> projectIds) {
@@ -307,29 +267,6 @@ public class PricingRequestQueries {
         return found;
     }
 
-    /** The open route change (REQUESTED or AWAITING_APPROVAL) of each request, by request id. */
-    public Map<UUID, Map<String, Object>> openRouteChanges(Collection<UUID> requestIds) {
-        Map<UUID, Map<String, Object>> found = new HashMap<>();
-        if (requestIds.isEmpty()) {
-            return found;
-        }
-        jdbc.query("""
-                SELECT pricing_request_id, id, status, requested_at FROM ordering.route_change_request
-                 WHERE pricing_request_id IN (:ids) AND status IN ('REQUESTED', 'AWAITING_APPROVAL')""",
-                new MapSqlParameterSource("ids", requestIds), rs -> {
-                    Map<String, Object> row = new HashMap<>();
-                    row.put("id", rs.getObject(2, UUID.class));
-                    row.put("status", rs.getString(3));
-                    row.put("requestedAt", rs.getTimestamp(4).toInstant());
-                    found.put(rs.getObject(1, UUID.class), row);
-                });
-        return found;
-    }
-
-    /**
-     * The requests whose step reminder or overdue notice may be due by {@code horizon} (now plus the reminder's lead),
-     * earliest due first, at most {@code limit}: the reminder job reads each under its lock and decides by the domain.
-     */
     public List<UUID> noticesDue(Instant now, Instant horizon, int limit) {
         return jdbc.query("""
                 SELECT id FROM (

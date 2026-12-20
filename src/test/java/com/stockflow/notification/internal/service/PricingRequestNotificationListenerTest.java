@@ -3,7 +3,7 @@ package com.stockflow.notification.internal.service;
 import com.stockflow.contracts.PricingRequestCosted;
 import com.stockflow.contracts.PricingRequestCreated;
 import com.stockflow.contracts.PricingRequestReturned;
-import com.stockflow.contracts.PricingRequestRouted;
+import com.stockflow.contracts.PricingRequestFeasibilityConfirmed;
 import com.stockflow.contracts.PricingRequestStepDueSoon;
 import com.stockflow.contracts.PricingRequestStepOverdue;
 import com.stockflow.identity.api.SalesStaff;
@@ -69,15 +69,15 @@ class PricingRequestNotificationListenerTest {
         InboxMessage message = posted(List.of(coordinator));
         assertThat(message.category()).isEqualTo("PRICING_REQUEST_FORWARDED");
         assertThat(message.title())
-                .isEqualTo("Yêu cầu tính giá " + NUMBER + "/2 chờ chốt kho và nhà in, hạn 10:30 16/12");
+                .isEqualTo("Yêu cầu tính giá " + NUMBER + "/2 chờ xác nhận đáp ứng lịch giao, hạn 10:30 16/12");
         assertThat(message.link()).isEqualTo("/admin/pricing-requests/" + id);
         assertThat(message.dedupeKey()).isEqualTo("pricing-request:" + id + ":forwarded:2");
     }
 
     @Test
-    @DisplayName("Routed: the Accountants; routed with reused costs tells nobody here")
+    @DisplayName("Confirmed feasible: the Accountants; confirmed with reused costs tells nobody here")
     void routedToTheAccountant() {
-        listener.on(new PricingRequestRouted(id, NUMBER, CUSTOMER, 1, "INITIAL", DUE, false, Instant.now()));
+        listener.on(new PricingRequestFeasibilityConfirmed(id, NUMBER, CUSTOMER, DUE, false, Instant.now()));
         InboxMessage routed = posted(List.of(accountant));
         assertThat(routed.category()).isEqualTo("PRICING_REQUEST_ROUTED");
         assertThat(routed.link()).as("the costing screen, where the cost is typed")
@@ -85,7 +85,7 @@ class PricingRequestNotificationListenerTest {
 
         Inbox untouched = mock(Inbox.class);
         new PricingRequestNotificationListener(staff, new SalesNotices(audiences, staff, salesStaff), untouched)
-                .on(new PricingRequestRouted(id, NUMBER, CUSTOMER, 1, "INITIAL", DUE, true, Instant.now()));
+                .on(new PricingRequestFeasibilityConfirmed(id, NUMBER, CUSTOMER, DUE, true, Instant.now()));
         verify(untouched, never()).post(any(), any());
     }
 
@@ -134,8 +134,8 @@ class PricingRequestNotificationListenerTest {
         verify(overdueInbox).post(recipients.capture(), messages.capture());
         assertThat(recipients.getValue()).containsExactly(coordinator, manager);
         assertThat(messages.getValue().title())
-                .isEqualTo("Quá hạn chốt kho và nhà in yêu cầu " + NUMBER + " (hạn 10:30 16/12)");
-        assertThat(messages.getValue().link()).as("routing: the request's page")
+                .isEqualTo("Quá hạn xác nhận đáp ứng yêu cầu " + NUMBER + " (hạn 10:30 16/12)");
+        assertThat(messages.getValue().link()).as("the coordinator's step: the request's page")
                 .isEqualTo("/admin/pricing-requests/" + id);
 
         Inbox soonInbox = mock(Inbox.class);
