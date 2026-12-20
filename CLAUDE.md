@@ -189,20 +189,20 @@ from the code and these notes, not from the old docs. Where the flows live:
 ### Quotation → contract → order
 
 There is no cart and no checkout (team plan 5-2, 4B-10). A quote is drawn only from a costed **pricing request**
-(ADR-0022, decided 2026-12-18), because what a cup costs depends on who prints it and where it ships from, and nobody
-had chosen either when costs were per SKU: Sales confirm the request (SKUs, cartons, address, batches - frozen from
+(ADR-0022, decided 2026-12-18): Sales confirm the request (SKUs, cartons, address, batches - frozen from
 then on; a line below its SKU's MOQ - the first break of its variant's standard price - is let through only with
-`below_moq_note` saying why, owner 18/12/2026), the Production Coordinator locks its route (warehouse, a producer per line; the system proposes nothing),
-the Accountant types one unit cost per line on that route, freight included (`PricingRequestService`,
-`PricingRouteService`, `PricingCostService`). `QuoteFromPricingRequestService.draw` copies the request's lines and
+`below_moq_note` saying why, owner 18/12/2026), the Production Coordinator confirms the delivery schedule can be met
+or returns it (owner 20/12: no route - nothing chosen or stored; refused while a line's print method is printed by no
+ACTIVE producer, `PRICING_REQUEST_NO_PRODUCER`), and the Accountant types one base unit cost per line, freight
+included, from facts listing every ACTIVE producer able to print each line and every ACTIVE warehouse
+(`PricingRequestService`, `PricingFeasibilityService`, `PricingCostService`). After the order is CONFIRMED the
+coordinator chooses its shipping warehouse and each production order's producer freely. `QuoteFromPricingRequestService.draw` copies the request's lines and
 address into a DRAFT and marks the request QUOTED; Sales then change only prices, plate fees and a surcharge, and a
 newer revision (a merge ask absorbed, changes asked) reaches the draft by a rebase. The quote carries no freight of its
 own - no origin warehouse, surcharge or SHIPPING_FEE (`tg_quote_no_freight`) - and is sent only while its request is
 QUOTED (`quote_send_ready()`); the SKU-level cost sheets of before are CLOSED. Decisions of 19/12/2026: a request
 confirmed from a customer's design request and then cancelled (never a superseded revision, never a QUOTED one) opens
-that design request again in the same transaction (`QuoteRequests.reopenProject`), so Sales confirm it anew; a route
-change (`RouteChangeService`) that moves the warehouse while stock is held for the order at the old one is refused at
-the ask with the apply's own `ORDER_SHIPPING_WAREHOUSE_LOCKED` (`Order.requireShippingWarehouseMovable`); and the day
+that design request again in the same transaction (`QuoteRequests.reopenProject`), so Sales confirm it anew; and the day
 "Khuôn lưu đến" is one day for Sales' quote screen and the customer's portal, `PlateFees.keptUntil` - the earliest
 keep-until of the sets the SKU prints with (`PlateFeeRule.keptUntil`). The customer accepts it;
 `QuoteService.accept` checks, under the quote's row lock, the version the customer
