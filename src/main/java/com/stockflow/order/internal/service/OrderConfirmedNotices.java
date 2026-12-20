@@ -10,15 +10,17 @@ import org.springframework.stereotype.Component;
 
 /**
  * An order just confirmed is placed: first at its quote's warehouse, by the system (owner decision 2026-12-06,
- * {@link QuotedShippingWarehouse}); only when that could not be done is its customer's Sales owner (or the cover, or the
- * Sales Managers when it has no owner) told at once to choose the shipping warehouse (flow audit L4), instead of at the
- * next run of the hourly follow-up, which stays as the safety net under the same dedupe key.
+ * {@link QuotedShippingWarehouse}); only when that could not be done are the Production Coordinators - whoever may
+ * choose the shipping warehouse, {@link SalesFollowUpService#CHOOSES_WAREHOUSE} - told at once to choose it (flow audit
+ * L4; owner 21/12: Sales no longer choose it), instead of at the next run of the hourly follow-up, which stays as the
+ * safety net under the same dedupe key.
  *
  * <p>One listener for both, in that order, so the notice is never sent for an order the system has just placed - two
  * listeners of the event run in no fixed order. After the commit that confirmed it, so a confirmation rolled back
  * places and tells nothing. The choice runs in a transaction of its own and any failure of it is logged and taken as
  * "not chosen": it never fails the listener, and the confirmation and the receipt behind it stand whatever happens
- * here. The warehouse is read afterwards, so an order placed meanwhile - by the system or by Sales - is told nothing.
+ * here. The warehouse is read afterwards, so an order placed meanwhile - by the system or by a coordinator - is told
+ * nothing.
  * A redelivered event chooses nothing (the order has its warehouse) and posts nothing new (the inbox is idempotent on
  * the key).</p>
  */
@@ -51,12 +53,13 @@ class OrderConfirmedNotices {
         try {
             return quotedWarehouse.chooseForConfirmed(event.orderId());
         } catch (com.stockflow.common.error.BusinessException refused) {
-            // A business refusal (the warehouse closed, the order moved on): what Sales would have been told by hand.
-            log.warn("Order {}: its quote's warehouse was not chosen ({}: {}); Sales choose it by hand",
+            // A business refusal (the warehouse closed, the order moved on): what the coordinator is told to do by hand.
+            log.warn("Order {}: its quote's warehouse was not chosen ({}: {}); a coordinator chooses it by hand",
                     event.orderNumber(), refused.errorCode(), refused.getMessage());
             return false;
         } catch (RuntimeException e) {
-            log.warn("Order {}: choosing its quote's warehouse failed; Sales choose it by hand", event.orderNumber(), e);
+            log.warn("Order {}: choosing its quote's warehouse failed; a coordinator chooses it by hand",
+                    event.orderNumber(), e);
             return false;
         }
     }

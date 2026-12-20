@@ -134,7 +134,7 @@ class SalesFollowUpServiceTest {
         when(followUps.unsignedSince(any(), anyInt())).thenReturn(List.of(
                 new SalesFollowUps.UnsignedContract(UUID.randomUUID(), "HD-1", UUID.randomUUID(), "SO-1", unowned, NOW),
                 new SalesFollowUps.UnsignedContract(UUID.randomUUID(), "HD-2", UUID.randomUUID(), "SO-2", unowned, NOW)));
-        when(followUps.confirmedWithoutWarehouse(anyInt())).thenReturn(List.of(
+        when(followUps.heldAfterVoidedReceipt(anyInt())).thenReturn(List.of(
                 new SalesFollowUps.WaitingOrder(UUID.randomUUID(), "SO-3", unowned, NOW)));
 
         service(Duration.ofDays(3), Duration.ofDays(3)).remind();
@@ -156,8 +156,8 @@ class SalesFollowUpServiceTest {
         UUID covered = UUID.randomUUID();
         UUID cover = UUID.randomUUID();
         lookedAfter.put(covered, new Responsible(covered, ResponsibleKind.COVER, sales, cover, List.of()));
-        when(followUps.confirmedWithoutWarehouse(anyInt())).thenReturn(List.of(
-                new SalesFollowUps.WaitingOrder(UUID.randomUUID(), "SO-4", covered, NOW)));
+        when(followUps.unsignedSince(any(), anyInt())).thenReturn(List.of(
+                new SalesFollowUps.UnsignedContract(UUID.randomUUID(), "HD-4", UUID.randomUUID(), "SO-4", covered, NOW)));
 
         service(Duration.ofDays(3), Duration.ofDays(3)).remind();
 
@@ -187,17 +187,20 @@ class SalesFollowUpServiceTest {
     }
 
     @Test
-    @DisplayName("FLOW-1a, 2, 3: held for credit to its deciders; confirmed without a warehouse and held for payment to"
-            + " Sales; paid again told once more, the hold left to Sales")
+    @DisplayName("FLOW-1a, 2, 3: held for credit to its deciders; confirmed without a warehouse to whoever chooses it "
+            + "(the coordinators, not Sales); held for payment to Sales; paid again told once more, the hold left to Sales")
     void tellsWhoseTurnItIs() {
         UUID credit = UUID.randomUUID();
         UUID unplaced = UUID.randomUUID();
         UUID shortOrder = UUID.randomUUID();
         UUID paidAgain = UUID.randomUUID();
         UUID accountant = UUID.randomUUID();
+        UUID coordinator = UUID.randomUUID();
         Instant heldAt = Instant.parse("2026-11-12T02:00:00Z");
         when(identity.notificationRecipientsHolding(SalesFollowUpService.DECIDES_CREDIT, null))
                 .thenReturn(List.of(new StaffContact(accountant, "kt@x.vn")));
+        when(identity.notificationRecipientsHolding("sales-order-shipping-warehouses:UPDATE", null))
+                .thenReturn(List.of(new StaffContact(coordinator, "dp@x.vn")));
         when(followUps.heldFor(eq("CREDIT"), anyInt())).thenReturn(List.of(
                 new SalesFollowUps.WaitingOrder(credit, "SO-C", customer, heldAt)));
         when(followUps.confirmedWithoutWarehouse(anyInt())).thenReturn(List.of(
@@ -222,7 +225,12 @@ class SalesFollowUpServiceTest {
                 "payment-hold:" + paidAgain + ":" + heldAt,
                 "payment-restored:" + paidAgain + ":" + heldAt);
         assertThat(to.getAllValues().getFirst()).containsExactly(accountant);
-        assertThat(to.getAllValues().subList(1, 5)).allSatisfy(r -> assertThat(r).containsExactly(sales));
+        assertThat(to.getAllValues().get(1)).as("the coordinator chooses the warehouse, not Sales")
+                .containsExactly(coordinator);
+        assertThat(to.getAllValues().subList(2, 5)).allSatisfy(r -> assertThat(r).containsExactly(sales));
+        assertThat(told.getAllValues().get(1).category()).isEqualTo("ORDER_FLOW");
+        assertThat(told.getAllValues().get(1).link()).isEqualTo("/admin/orders/" + unplaced);
+        assertThat(told.getAllValues().get(1).title()).isEqualTo("Đơn SO-W đã xác nhận — chọn kho xuất");
         assertThat(told.getAllValues()).extracting(InboxMessage::severity).containsExactly(InboxSeverity.WARN,
                 InboxSeverity.INFO, InboxSeverity.WARN, InboxSeverity.WARN, InboxSeverity.INFO);
         assertThat(told.getAllValues().getFirst().link()).isEqualTo("/admin/orders/credit-holds");

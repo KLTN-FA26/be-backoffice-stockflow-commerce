@@ -39,7 +39,9 @@ import java.util.UUID;
  *   <li>15 BR-11 (2026-11-26): a contract waiting for accounting before it is sent for longer than
  *       {@code stockflow.order.follow-up.credit-review-after} - a day unless configured - to whoever may decide it,
  *       whoever asked excepted;</li>
- *   <li>FLOW-2: an order confirmed with no shipping warehouse chosen, to its salesperson;</li>
+ *   <li>FLOW-2: an order confirmed with no shipping warehouse chosen, to whoever may choose it
+ *       ({@value #CHOOSES_WAREHOUSE}: the Production Coordinators since 18/12, owner 21/12) - not to its salesperson, who
+ *       no longer chooses it - under the order hand-offs' category ({@link BatchStockNotices#CATEGORY});</li>
  *   <li>FLOW-3: an order held because a voided receipt left its installment on signing short, to its salesperson - and
  *       again once that installment is paid again: Sales lifts the hold, nothing here does (docs 15). A PAYMENT hold
  *       a coordinator raised by hand is theirs to lift, and is not reported.</li>
@@ -70,6 +72,8 @@ public class SalesFollowUpService {
     static final String CATEGORY = "SALES_FOLLOW_UP";
     /** Who decides an order held for credit (15 §4.3 step 10), as the role matrix says. */
     static final String DECIDES_CREDIT = "sales-order-credit-holds:APPROVE";
+    /** Who chooses a confirmed order's shipping warehouse ({@code PUT /orders/{id}/shipping-warehouse}). */
+    static final String CHOOSES_WAREHOUSE = "sales-order-shipping-warehouses:UPDATE";
     /** More than a sales team leaves waiting at once; the newest first, so the ones just past the line always fit. */
     static final int BATCH_SIZE = 200;
     /** Where accounting decides credit: the orders held at signing and the contracts waiting before sending. */
@@ -142,7 +146,6 @@ public class SalesFollowUpService {
         SalesRecipients.Chooser sales = recipients.chooser().load(java.util.stream.Stream.of(
                         unsigned.stream().map(SalesFollowUps.UnsignedContract::customerId),
                         unpaid.stream().map(SalesFollowUps.UnpaidOrder::customerId),
-                        unplaced.stream().map(SalesFollowUps.WaitingOrder::customerId),
                         paymentHeld.stream().map(SalesFollowUps.WaitingOrder::customerId),
                         returned.stream().map(SalesFollowUps.AwaitingDecision::customerId),
                         late.stream().map(SalesFollowUps.AwaitingDecision::customerId))
@@ -169,11 +172,11 @@ public class SalesFollowUpService {
         }
         told += creditHolds(creditHeld, texts);
         told += creditReviewsWaiting(reviewsWaiting, texts);
-        for (SalesFollowUps.WaitingOrder order : unplaced) {
-            told += post(sales.of(order.customerId()), texts, InboxSeverity.INFO,
-                    texts.getString("inbox.sales.follow-up.confirmed.title").formatted(order.orderNumber()),
-                    texts.getString("inbox.sales.follow-up.confirmed.body").formatted(order.orderNumber()),
-                    "/admin/orders/" + order.orderId(), "ORDER", order.orderId(), "confirmed:" + order.orderId());
+        if (!unplaced.isEmpty()) {
+            List<UUID> choosers = warehouseChoosers();
+            for (SalesFollowUps.WaitingOrder order : unplaced) {
+                told += warehouseNeeded(choosers, texts, order.orderId(), order.orderNumber());
+            }
         }
         Map<UUID, InstallmentStanding> standings = paymentHeld.isEmpty() ? Map.of()
                 : payments.installmentStandings(paymentHeld.stream().map(SalesFollowUps.WaitingOrder::orderId).toList());
@@ -327,12 +330,12 @@ public class SalesFollowUpService {
     }
 
     /**
-     * Flow audit L4 (00 §6 FLOW-2): the order has just become CONFIRMED - whoever looks after its customer is told now,
-     * after the commit that confirmed it, to choose the shipping warehouse. The same notice and dedupe key as the hourly
+     * Flow audit L4 (00 §6 FLOW-2): the order has just become CONFIRMED - whoever may choose its shipping warehouse
+     * ({@value #CHOOSES_WAREHOUSE}) is told now, after the commit that confirmed it, to choose it. The same notice and dedupe key as the hourly
      * run's ({@code confirmed:<orderId>}), which stays as the safety net for an event that was lost: one notice per
      * order, whichever comes first. An order that already has its warehouse - chosen by the system from its quote
-     * (owner decision 2026-12-06), or by Sales while it waited - is told nothing: the notice is for the orders the
-     * system could not place.
+     * (owner decision 2026-12-06), or by a coordinator while it waited - is told nothing: the notice is for the orders
+     * the system could not place.
      *
      * @return how many recipients were newly told
      */
@@ -340,11 +343,28 @@ public class SalesFollowUpService {
         if (warehouseChosen) {
             return 0;
         }
-        ResourceBundle texts = texts();
-        return post(recipients.chooser().of(customerId), texts, InboxSeverity.INFO,
-                texts.getString("inbox.sales.follow-up.confirmed.title").formatted(orderNumber),
-                texts.getString("inbox.sales.follow-up.confirmed.body").formatted(orderNumber),
-                "/admin/orders/" + orderId, "ORDER", orderId, "confirmed:" + orderId);
+        return warehouseNeeded(warehouseChoosers(), texts(), orderId, orderNumber);
+    }
+
+    private List<UUID> warehouseChoosers() {
+        return identity.notificationRecipientsHolding(CHOOSES_WAREHOUSE, null).stream().map(StaffContact::userId)
+                .distinct().toList();
+    }
+
+    /**
+     * FLOW-2's notice, once per order and recipient ({@code confirmed:<orderId>}); the order's page is where the
+     * warehouse is chosen. {@code customerId} plays no part: the choosers are the same for every customer.
+     */
+    private int warehouseNeeded(List<UUID> choosers, ResourceBundle texts, UUID orderId, String orderNumber) {
+        if (choosers.isEmpty()) {
+            log.warn("Order {} is confirmed with no shipping warehouse and nobody holds {} - nobody was told",
+                    orderNumber, CHOOSES_WAREHOUSE);
+            return 0;
+        }
+        return inbox.post(choosers, new InboxMessage(BatchStockNotices.CATEGORY, InboxSeverity.INFO,
+                texts.getString("inbox.order.warehouse-needed.title").formatted(orderNumber),
+                texts.getString("inbox.order.warehouse-needed.body").formatted(orderNumber),
+                "/admin/orders/" + orderId, "ORDER", orderId.toString(), "confirmed:" + orderId));
     }
 
     /**

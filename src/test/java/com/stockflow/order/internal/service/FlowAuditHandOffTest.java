@@ -135,15 +135,17 @@ class FlowAuditHandOffTest {
     // ---- L4 / L6: the Sales notices ---------------------------------------------------------------------------------
 
     @Nested
-    @DisplayName("L4 / L6: Sales told at once, once per order")
+    @DisplayName("L4 / L6: told at once, once per order - L4 the coordinators, L6 Sales")
     class SalesNotices {
 
         private final Inbox inbox = mock(Inbox.class);
         private final ResponsibleSales responsible = mock(ResponsibleSales.class);
         private final UUID owner = UUID.randomUUID();
         private final UUID customer = UUID.randomUUID();
+        private final UUID coordinator = UUID.randomUUID();
+        private final IdentityService identity = mock(IdentityService.class);
         private final SalesFollowUpService followUps = new SalesFollowUpService(mock(SalesFollowUps.class), inbox,
-                new SalesRecipients(responsible, Clock.fixed(NOW, ZoneOffset.UTC)), mock(IdentityService.class),
+                new SalesRecipients(responsible, Clock.fixed(NOW, ZoneOffset.UTC)), identity,
                 mock(PaymentService.class), Clock.fixed(NOW, ZoneOffset.UTC), Duration.ofDays(3), Duration.ofDays(3),
                 mock(ContractCreditReviews.class), Duration.ofHours(24), new ContractProperties(2, 5, 6, 8));
 
@@ -155,21 +157,33 @@ class FlowAuditHandOffTest {
                         owner, List.of())) : Map.of();
             });
             when(inbox.post(any(), any())).thenReturn(1);
+            when(identity.notificationRecipientsHolding("sales-order-shipping-warehouses:UPDATE", null))
+                    .thenReturn(List.of(new com.stockflow.identity.api.StaffContact(coordinator, "dp@x.vn")));
         }
 
         @Test
-        @DisplayName("confirmed without a warehouse: the owner is told, keyed confirmed:<order> - the hourly run's own "
-                + "key, so the two never tell twice")
-        void confirmedTellsTheOwnerOnce() {
+        @DisplayName("confirmed without a warehouse: whoever chooses it (the coordinators, owner 21/12) is told, not the "
+                + "Sales owner, keyed confirmed:<order> - the hourly run's own key, so the two never tell twice")
+        void confirmedTellsTheCoordinatorsOnce() {
             UUID orderId = UUID.randomUUID();
 
             assertThat(followUps.orderConfirmed(orderId, "SO-20261203-000001", customer, false)).isEqualTo(1);
 
             ArgumentCaptor<InboxMessage> told = ArgumentCaptor.forClass(InboxMessage.class);
-            verify(inbox).post(eq(List.of(owner)), told.capture());
+            verify(inbox).post(eq(List.of(coordinator)), told.capture());
+            assertThat(told.getValue().category()).isEqualTo("ORDER_FLOW");
             assertThat(told.getValue().dedupeKey()).isEqualTo("confirmed:" + orderId);
             assertThat(told.getValue().title()).isEqualTo("Đơn SO-20261203-000001 đã xác nhận — chọn kho xuất");
             assertThat(told.getValue().link()).isEqualTo("/admin/orders/" + orderId);
+        }
+
+        @Test
+        @DisplayName("confirmed without a warehouse and nobody may choose it: nobody is told - Sales are not the fallback")
+        void confirmedWithNoCoordinatorTellsNobody() {
+            when(identity.notificationRecipientsHolding("sales-order-shipping-warehouses:UPDATE", null))
+                    .thenReturn(List.of());
+            assertThat(followUps.orderConfirmed(UUID.randomUUID(), "SO-1", customer, false)).isZero();
+            verify(inbox, never()).post(any(), any());
         }
 
         @Test
@@ -180,7 +194,7 @@ class FlowAuditHandOffTest {
         }
 
         @Test
-        @DisplayName("the listener reads the warehouse now: chosen meanwhile, nothing; still none, the owner is told")
+        @DisplayName("the listener reads the warehouse now: chosen meanwhile, nothing; still none, the coordinators are told")
         void listenerReadsTheWarehouse() {
             OrderRepository orders = mock(OrderRepository.class);
             Order placed = OrderFixtures.confirmed();
@@ -198,12 +212,12 @@ class FlowAuditHandOffTest {
             new OrderConfirmedNotices(orders, followUps, mock(QuotedShippingWarehouse.class))
                     .on(new OrderConfirmed(unplaced.id().value(), "SO-2", customer,
                     "CONTRACT_SIGNED", NOW));
-            verify(inbox, times(1)).post(eq(List.of(owner)), any());
+            verify(inbox, times(1)).post(eq(List.of(coordinator)), any());
         }
 
         @Test
         @DisplayName("owner decision 2026-12-06: placed at its quote's warehouse, nobody is told; the choice refused or "
-                + "failing, the owner is told as before and the listener does not fail")
+                + "failing, the coordinators are told and the listener does not fail")
         void quotedWarehouseFirstThenTheNotice() {
             OrderRepository orders = mock(OrderRepository.class);
             QuotedShippingWarehouse quoted = mock(QuotedShippingWarehouse.class);
@@ -223,12 +237,12 @@ class FlowAuditHandOffTest {
             org.mockito.Mockito.doThrow(new com.stockflow.common.error.BusinessException(ErrorCode.WAREHOUSE_NOT_FOUND,
                     "closed")).when(quoted).chooseForConfirmed(unplaced.id().value());
             new OrderConfirmedNotices(orders, followUps, quoted).on(confirmed);
-            verify(inbox, times(1)).post(eq(List.of(owner)), any());
+            verify(inbox, times(1)).post(eq(List.of(coordinator)), any());
 
             org.mockito.Mockito.doThrow(new IllegalStateException("db down")).when(quoted)
                     .chooseForConfirmed(unplaced.id().value());
             new OrderConfirmedNotices(orders, followUps, quoted).on(confirmed);
-            verify(inbox, times(2)).post(eq(List.of(owner)), any());
+            verify(inbox, times(2)).post(eq(List.of(coordinator)), any());
         }
 
         @Test
