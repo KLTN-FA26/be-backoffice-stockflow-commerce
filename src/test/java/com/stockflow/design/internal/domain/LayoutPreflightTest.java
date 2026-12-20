@@ -128,7 +128,7 @@ class LayoutPreflightTest {
         assertThat(LayoutPreflight.check(layout("FRONT", text), anyFont, ASSETS)).isEmpty();
         assertThat(rules(LayoutPreflight.check(layout("FRONT", text), roboto, ASSETS)))
                 .containsExactly("FONT_NOT_ALLOWED");
-        // Only the anchor is checked - the server has no font metrics - but that much it can.
+        // COMIC is not a font the server has widths for (TextMetrics): only the anchor is checked.
         assertThat(LayoutPreflight.check(layout("FRONT", text.replace("\"u\":100", "\"u\":2")), anyFont, ASSETS))
                 .isEmpty();
         assertThat(rules(LayoutPreflight.check(layout("FRONT", text.replace("\"u\":100", "\"u\":-500")), anyFont,
