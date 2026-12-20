@@ -895,8 +895,8 @@ public class DeliveryFailureService {
     /**
      * Sales withdraw the decision in force on a GT case (17 §5.7; contract {@code .../decisions/{id}/withdrawal}): a
      * redelivery only before its release ({@code DELIVERY_FAILURE_ALREADY_RELEASED}), a hold at any time; the case is
-     * OPEN again and the order back on its DELIVERY_FAILED hold. GT-44 (owner 14/12/2026): the redelivery fee the
-     * decision charged is cancelled in the same transaction ({@code RedeliveryFees.cancelWithdrawn}) - unpaid, it is no
+     * OPEN again; the order is not put on hold (17 BR-42, since V20270401001100 the case alone holds later batches
+     * back). GT-44 (owner 14/12/2026): the redelivery fee the Accountant entered for the decision is cancelled in the same transaction ({@code RedeliveryFees.cancelWithdrawn}) - unpaid, it is no
      * longer owed; paid, what was paid is payable to the customer (refund or credit, as they choose) - and it is never
      * invoiced ({@code DeliveredShipmentsService}, {@code tg_einvoice_redelivery_fee_once}). Before its release the fee
      * is on no invoice: it is invoiced only with the trip that delivers again, or once that trip will not arrive.
@@ -921,7 +921,8 @@ public class DeliveryFailureService {
         }
         caseChanged(failure, order);
         if (wasRedelivery) {
-            // As D58's withdrawal: an OPEN case wants only its own cartons; the order is held for Sales again.
+            // As D58's withdrawal: an OPEN case wants only its own cartons. The order is not held again
+            // (holdAgainForDecision answers NONE since BR-42); the call keeps the hold trail in one place.
             shippingWarehouses.releaseBeyondWanted(order, failure);
             Order.HoldForDecision hold = order.holdAgainForDecision(failure.failedShipmentId(), now, by);
             orderService.recordDeliveryFailureHold(order, hold, by, now);

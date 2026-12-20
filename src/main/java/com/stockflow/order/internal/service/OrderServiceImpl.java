@@ -841,7 +841,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
             // the case as the first part left it (DeliveryFailureCase.carriedOnAnotherVehicle).
             // Review lifecycle m1 / money M4 (owner decision 6c): nothing is charged at the handover - the fee falls due
             // when this trip's outcome is known (recordShipmentDelivered; DeliveryFailureService at its return receipt).
-            // P7a: a GT case stays REDELIVERY until this shipment's result (GT-30); its fee was due at the decision.
+            // P7a: a GT case stays REDELIVERY until this shipment's result (GT-30); its fee falls due when the Accountant enters it.
             if (failure.legacy()) {
                 failure.redelivered(handover.shipmentId(), handover.handedOverBy(), handover.handedOverAt());
             } else {

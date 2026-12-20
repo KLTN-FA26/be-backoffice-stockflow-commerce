@@ -565,9 +565,10 @@ public final class DeliveryFailureCase {
 
     /**
      * Sales decide to deliver the goods again (17 §4.15 step 64 (1)-(3), GT-3, GT-5): OPEN or AWAITING_CUSTOMER →
-     * REDELIVERY, the decision appended. The caller has charged the fee already - it is due now (15 BR-35) - and named
-     * its item on {@code decision}. The warehouse carries it out as a D58 redelivery: released alone or with the next
-     * batch, picked, checked, handed over on a new shipment.
+     * REDELIVERY, the decision appended. Nothing is charged here: for the customer's fault under the clause the decision
+     * expects a fee the Accountant enters later ({@link #enterFee}, owner decision 18/12/2026), due from that entry (15
+     * BR-35). The warehouse carries it out as a D58 redelivery: released alone or with the next batch, picked, checked,
+     * handed over on a new shipment.
      */
     public void decideRedelivery(DeliveryFailureDecision decision, Redelivery terms) {
         requireUndecided("be delivered again");
@@ -640,8 +641,9 @@ public final class DeliveryFailureCase {
 
     /**
      * Sales withdraw the decision in force (17 §5.7): a redelivery only before the warehouse released it
-     * ({@code DELIVERY_FAILURE_ALREADY_RELEASED}), a hold at any time. The case is OPEN again; a fee charged stays
-     * charged (the decision's item is the customer's to pay - Sales lower it through payment, P8).
+     * ({@code DELIVERY_FAILURE_ALREADY_RELEASED}), a hold at any time. The case is OPEN again; a fee the Accountant
+     * entered is cancelled by the caller (GT-44, {@code RedeliveryFees.cancelWithdrawn}), one not entered yet is never
+     * entered.
      *
      * @return the decision as withdrawn
      */
@@ -981,7 +983,9 @@ public final class DeliveryFailureCase {
     /**
      * Round 3 R3-4 (owner): goods riding with the next batch whose batch left without them - a short pick, or partial
      * shipment allowed - never take a trip of their own at the ride-along fee. Their decision is withdrawn after its
-     * release: REDELIVERY → OPEN, the decision and the release cleared, nothing charged; Sales decide again.
+     * release: REDELIVERY → OPEN, the decision and the release cleared, nothing charged by the withdrawal; Sales decide
+     * again. On a GT case a fee the Accountant entered stays owed (a system withdrawal does not cancel it,
+     * {@code DeliveryFailureDecision.feeCancelled}); one not entered yet is no longer entered.
      *
      * @throws IllegalStateException for a case not released to ride with a batch
      */
@@ -992,7 +996,7 @@ public final class DeliveryFailureCase {
         }
         if (!legacy) {
             // P7a: the system withdraws the decision in force; the answer period is not reset (GT-4) and nothing is
-            // charged again - the fee was due at the decision.
+            // charged; a fee the Accountant entered stays owed, one not entered yet is no longer entered.
             DeliveryFailureDecision inForce = decisionInForce().orElseThrow(() ->
                     new IllegalStateException("Delivery failure case " + id + " has no decision in force"));
             List<DeliveryFailureDecision> all = new java.util.ArrayList<>(decisions);
