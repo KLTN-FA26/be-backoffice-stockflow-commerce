@@ -87,7 +87,9 @@ class SalesContractController {
 
     @PostMapping
     @Operation(summary = "Draw up the contract of a draft order (14 §4.3 step 11). Left out: 2 free sample rounds (as "
-            + "configured), one delivery batch of every carton in the window the customer asked for, the customer's "
+            + "configured), the delivery batches of the pricing request the order came from (each line's cartons and "
+            + "the day asked for each batch; owner decision 21/12/2026) - else one delivery batch of every carton in "
+            + "the window the customer asked for - the customer's "
             + "default payment schedule. 409 SALES_CONTRACT_EXISTS / SALES_CONTRACT_ORDER_NOT_DRAFT / "
             + "CUSTOMER_LEGAL_PROFILE_MISSING / DELIVERY_SCHEDULE_INVALID / PAYMENT_PLAN_INVALID")
     @RequiresPermission(resource = OrderResources.SALES_CONTRACTS, action = Action.CREATE)

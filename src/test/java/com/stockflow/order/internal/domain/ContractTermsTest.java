@@ -278,4 +278,84 @@ class ContractTermsTest {
         assertThat(refused(ErrorCode.PAYMENT_SCHEDULE_NEEDS_CREDIT, () -> ContractTerms.plan(order, 1, List.of(
                 share("100", PaymentMilestone.AFTER_DELIVERY)), false, 30))).isEmpty();
     }
+
+    // ------------------------------------------------------------------ owner decision 21/12/2026: from the request
+
+    /** A pricing request of cups 20 cartons and lids 10 over {@code batches}, the days asked {@code dates}. */
+    private static PricingRequest request(int batches, List<Integer> cups, List<Integer> lids, List<LocalDate> dates) {
+        PricingRequest.Draft draft = new PricingRequest.Draft(UUID.randomUUID(), UUID.randomUUID(),
+                PricingRequestSource.REORDER, null, null, null, null, batches, dates.isEmpty() ? null : dates.getFirst(),
+                dates, PricingRequestTest.address(), null, List.of(
+                new PricingRequest.LineDraft(UUID.randomUUID(), UUID.randomUUID(), "LY-A", UUID.randomUUID(), null,
+                        UUID.randomUUID(), 50, 20, cups, null),
+                new PricingRequest.LineDraft(UUID.randomUUID(), UUID.randomUUID(), "NAP-A", UUID.randomUUID(), null,
+                        UUID.randomUUID(), 100, 10, lids, null)), UUID.randomUUID());
+        return PricingRequest.create(UUID.randomUUID(), "YCG-20261221-0001", draft,
+                com.stockflow.common.domain.BusinessHours.standard(), 8, Instant.parse("2026-12-21T02:00:00Z"));
+    }
+
+    /** {@link #order()} placed from {@code request}: each line names its request line. */
+    private static Order orderFrom(PricingRequest request) {
+        Order order = order();
+        order.comeFromPricingRequest(request.id());
+        order.lines().get(0).withPricingRequestLine(request.lines().get(0).id());
+        order.lines().get(1).withPricingRequestLine(request.lines().get(1).id());
+        return order;
+    }
+
+    @Test
+    @DisplayName("21/12: a draft starts from the request's batches - each line's cartons, the day asked for each batch")
+    void requestedSchedule() {
+        LocalDate first = LocalDate.of(2027, 1, 10);
+        PricingRequest request = request(3, List.of(8, 6, 6), List.of(10, 0, 0), List.of(first, first.plusDays(14)));
+        Order order = orderFrom(request);
+
+        List<DeliveryBatch> schedule = ContractTerms.requestedSchedule(order, request).orElseThrow();
+
+        assertThat(schedule).extracting(DeliveryBatch::seq).containsExactly(1, 2, 3);
+        assertThat(schedule).extracting(b -> b.cartonsOf(cups(order))).containsExactly(8, 6, 6);
+        assertThat(schedule).extracting(b -> b.cartonsOf(lids(order))).containsExactly(10, 0, 0);
+        assertThat(schedule.get(1).lines()).as("a line with no carton in a batch is left out of it").hasSize(1);
+        assertThat(schedule).extracting(DeliveryBatch::windowStart).containsExactly(first, first.plusDays(14), null);
+        assertThat(schedule).extracting(DeliveryBatch::windowEnd).containsExactly(first, first.plusDays(14), null);
+    }
+
+    @Test
+    @DisplayName("21/12: with no day listed the first batch takes the day the order asked, the others none yet")
+    void requestedScheduleWithoutDates() {
+        PricingRequest request = request(2, List.of(10, 10), List.of(5, 5), List.of());
+        List<DeliveryBatch> schedule = ContractTerms.requestedSchedule(orderFrom(request), request).orElseThrow();
+        assertThat(schedule).extracting(DeliveryBatch::windowStart).containsExactly(ASKED, null);
+    }
+
+    @Test
+    @DisplayName("21/12: nothing is prefilled when the order is no longer what the request asked, or from another one")
+    void requestedScheduleOnlyWhenItFits() {
+        PricingRequest request = request(2, List.of(10, 10), List.of(5, 5), List.of());
+        Order changed = orderFrom(request);
+        // The order line no longer names its request line (as a supplement's replacement would not): not guessed.
+        changed.lines().get(1).withPricingRequestLine(UUID.randomUUID());
+        assertThat(ContractTerms.requestedSchedule(changed, request)).isEmpty();
+
+        Order other = order();
+        other.comeFromPricingRequest(UUID.randomUUID());
+        assertThat(ContractTerms.requestedSchedule(other, request)).as("another request's order").isEmpty();
+        assertThat(ContractTerms.requestedSchedule(order(), request)).as("an order of before").isEmpty();
+        assertThat(ContractTerms.requestedSchedule(orderFrom(request), null)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("21/12: cartons that no longer add up to the order line's are not prefilled")
+    void requestedScheduleCartonsMismatch() {
+        PricingRequest request = request(2, List.of(10, 10), List.of(5, 5), List.of());
+        OrderLine more = Order.line(UUID.randomUUID(), new Sku("LY-A"), 1100, Money.vnd(2_000), null)
+                .withCartons(UUID.randomUUID(), 22, 50).withTax(TEN).withRequestedDeliveryDate(ASKED)
+                .withPricingRequestLine(request.lines().get(0).id());
+        OrderLine lids = Order.line(UUID.randomUUID(), new Sku("NAP-A"), 1000, Money.vnd(500), null)
+                .withCartons(UUID.randomUUID(), 10, 100).withTax(TEN).withPricingRequestLine(request.lines().get(1).id());
+        Order edited = Order.draft(OrderNumber.of(LocalDate.of(2026, 11, 9), 8), UUID.randomUUID(), UUID.randomUUID(),
+                List.of(more, lids), Instant.now());
+        edited.comeFromPricingRequest(request.id());
+        assertThat(ContractTerms.requestedSchedule(edited, request)).isEmpty();
+    }
 }

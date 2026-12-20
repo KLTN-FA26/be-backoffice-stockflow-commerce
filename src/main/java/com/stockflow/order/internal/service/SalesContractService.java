@@ -214,7 +214,10 @@ class SalesContractService implements SalesContracts {
                         order.orderNumber().value()));
         Draft given = draft == null ? new Draft(null, null, null) : draft;
         SalesContract.requireContractable(order);
-        List<DeliveryBatch> schedule = given.deliverySchedule() == null ? ContractTerms.defaultSchedule(order)
+        // Owner decision 21/12/2026: an order from a pricing request starts from the request's batches; else as before.
+        List<DeliveryBatch> schedule = given.deliverySchedule() == null
+                ? pricingRequestOf(order).flatMap(request -> ContractTerms.requestedSchedule(order, request))
+                        .orElseGet(() -> ContractTerms.defaultSchedule(order))
                 : ContractTerms.schedule(order, batches(given.deliverySchedule()));
         CreditTerms credit = customers.creditTerms(order.customerId());
         List<PlannedInstallment> plan = ContractTerms.plan(order, schedule.size(),
@@ -1825,8 +1828,13 @@ class SalesContractService implements SalesContracts {
         List<LocalDate> suggested = contract.status() == SalesContractStatus.DRAFT && quoteSearch != null
                 ? quoteSearch.suggestedDeliveryDatesOf(orderId).stream().filter(day -> !day.isBefore(today()))
                 .toList() : List.of();
+        // Owner decision 21/12/2026: the batches the pricing request asked for, for the draft's "Khác yêu cầu" warning.
+        Integer requested = contract.status() == SalesContractStatus.DRAFT
+                ? pricingRequestOf(order).map(com.stockflow.order.internal.domain.PricingRequest::batchCount)
+                .orElse(null) : null;
         return view.withSupplements(open, revising, contract.contentStaleSince(), mismatches).withAsks(mergeAsk, unsent)
-                .withSuggestedDeliveryDates(suggested).withShortfallTerms(shortfallTerms(contract));
+                .withSuggestedDeliveryDates(suggested).withShortfallTerms(shortfallTerms(contract))
+                .withRequestedBatchCount(requested);
     }
 
     /** P7b (14 BR-50, GT-27): the contract's shortfall terms as it prints them. */
@@ -1840,6 +1848,19 @@ class SalesContractService implements SalesContracts {
     @org.springframework.beans.factory.annotation.Autowired
     void amendments(com.stockflow.order.internal.domain.OrderAmendments amendments) {
         this.amendments = amendments;
+    }
+
+    private com.stockflow.order.internal.domain.PricingRequestRepository pricingRequests;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void pricingRequests(com.stockflow.order.internal.domain.PricingRequestRepository pricingRequests) {
+        this.pricingRequests = pricingRequests;
+    }
+
+    /** The pricing request the order's quote was drawn from; empty for an order of before. */
+    private java.util.Optional<com.stockflow.order.internal.domain.PricingRequest> pricingRequestOf(Order order) {
+        return order.pricingRequestId() == null || pricingRequests == null ? java.util.Optional.empty()
+                : pricingRequests.findById(order.pricingRequestId());
     }
 
     /**
