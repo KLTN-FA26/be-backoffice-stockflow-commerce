@@ -1846,16 +1846,6 @@ public enum ErrorCode {
     STAFF_COVER_TOO_LONG("A cover lasts at most 60 days", 422),
     STAFF_COVER_SELF("Nobody covers for themselves", 422),
     STAFF_COVER_NOT_FOUND("Cover not found", 404),
-    /**
-     * The VAT rate periods (owner 21/12/2026): a class the system does not have, a first day after the last, a rate
-     * outside 0 <= rate < 100, or a first day that is not after today. {@code fieldErrors[].field}.
-     */
-    TAX_RATE_PERIOD_INVALID("The VAT rate period is not valid", 400),
-    /** A period that has started is read-only: what was drawn up at its rate keeps it. */
-    TAX_RATE_PERIOD_STARTED("This VAT rate period has started and can no longer be changed", 409),
-    /** Two periods of one class on one day (ex_tax_rate_period_overlap). {@code details.otherPeriodId}. */
-    TAX_RATE_PERIOD_OVERLAP("Another VAT rate period of this class covers some of these days", 409),
-    TAX_RATE_PERIOD_NOT_FOUND("VAT rate period not found", 404),
     /** Plan §10.5: one pending request per customer. */
     OWNER_CHANGE_REQUEST_PENDING("A request to change the salesperson is already waiting", 409),
     /** Plan §10.5 / D12: 30 days after a decision before the next request. */

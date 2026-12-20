@@ -797,14 +797,7 @@ class PermissionMatrixTest {
             Map.entry("sales-customer-history:READ", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER, Role.ACCOUNTANT,
                     Role.SYSTEM_ADMIN)),
             Map.entry("sales-customer-history-margins:READ", Set.of(Role.SALES_MANAGER, Role.ACCOUNTANT,
-                    Role.SYSTEM_ADMIN)),
-            // V20270421009800 (owner 21/12/2026): the VAT rate periods are the Accountant's to keep, and the
-            // administrator's; others read rates through the quote and invoice services.
-            Map.entry("sales-tax-rate-periods:VIEW_PAGE", Set.of(Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
-            Map.entry("sales-tax-rate-periods:READ", Set.of(Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
-            Map.entry("sales-tax-rate-periods:CREATE", Set.of(Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
-            Map.entry("sales-tax-rate-periods:UPDATE", Set.of(Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
-            Map.entry("sales-tax-rate-periods:DELETE", Set.of(Role.ACCOUNTANT, Role.SYSTEM_ADMIN)));
+                    Role.SYSTEM_ADMIN)));
 
     /** A valid body for the customer-reachable write handlers, so validation (400) cannot hide a missing owner check. */
     private Map<String, String> attackBodies() {
