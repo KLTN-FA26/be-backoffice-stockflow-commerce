@@ -5,6 +5,7 @@ import com.stockflow.common.storage.FileTransfers;
 import com.stockflow.customer.api.CustomerService;
 import com.stockflow.design.api.DesignArtifactRole;
 import com.stockflow.design.internal.domain.DesignStatus;
+import com.stockflow.design.internal.domain.PrintArtwork;
 import com.stockflow.design.internal.entity.DesignDraftJpaEntity;
 import com.stockflow.design.internal.entity.DesignProjectJpaEntity;
 import com.stockflow.identity.api.IdentityService;
@@ -61,6 +62,7 @@ class DraftViews {
     private final DesignProjectJpaRepository projects;
     private final IdentityService identities;
     private final PrintRules printRules;
+    private final com.stockflow.product.api.PrintConfigs printConfigs;
     private final com.stockflow.design.internal.repository.DesignDecisionJpaRepository decisions;
     private final com.stockflow.design.internal.repository.DesignDecisionIssueJpaRepository issues;
     private final com.fasterxml.jackson.databind.ObjectMapper json;
@@ -70,10 +72,12 @@ class DraftViews {
                FileTransfers files, DesignSnapshotJpaRepository snapshots, CustomerSkus customerSkus,
                CustomerService customers, com.stockflow.inventory.api.UomConversionService units,
                DesignProjectJpaRepository projects, IdentityService identities,
-               PrintRules printRules, com.stockflow.design.internal.repository.DesignDecisionJpaRepository decisions,
+               PrintRules printRules, com.stockflow.product.api.PrintConfigs printConfigs,
+               com.stockflow.design.internal.repository.DesignDecisionJpaRepository decisions,
                com.stockflow.design.internal.repository.DesignDecisionIssueJpaRepository issues,
                com.fasterxml.jackson.databind.ObjectMapper json) {
         this.printRules = printRules;
+        this.printConfigs = printConfigs;
         this.decisions = decisions;
         this.issues = issues;
         this.json = json;
@@ -123,12 +127,16 @@ class DraftViews {
         Map<UUID, DesignWorkflowService.ReturnView> returnsOf = lastReturns(drafts);
         // The method's limit and policy as they are now, one read per distinct template, method and layout.
         Map<List<Object>, Optional<PrintRules.Rule>> rules = new HashMap<>();
+        // The template's model, one read per distinct template: whether the cup is tapered decides the artwork form.
+        Map<UUID, Optional<com.stockflow.product.api.PrintConfig>> templates = new HashMap<>();
         return drafts.stream().map(d -> {
             Optional<ProductSummary> product = productsById.get(d.getProductId());
             DesignWorkflowService.PrintView print = d.getPrintMethodCode() == null ? null : printView(d,
                     rules.computeIfAbsent(java.util.Arrays.asList(d.getTemplateId(), d.getPrintMethodCode(),
                             d.getPrintLayout()), key -> printRules.effective(d.getTemplateId(),
-                            d.getPrintMethodCode(), d.getPrintLayout())).orElse(null), confirmedOf.get(d.getId()));
+                            d.getPrintMethodCode(), d.getPrintLayout())).orElse(null), confirmedOf.get(d.getId()),
+                    d.getTemplateId() == null ? null : templates.computeIfAbsent(d.getTemplateId(),
+                            printConfigs::byId).orElse(null));
             DesignProjectJpaEntity project = d.getProjectId() == null ? null : projectsById.get(d.getProjectId());
             return view(d, product.map(ProductSummary::name).orElse(null), saved.get(d.getId()),
                     d.getCurrentArtifactId() == null ? null : previews.get(d.getCurrentArtifactId()),
@@ -141,7 +149,8 @@ class DraftViews {
     }
 
     private DesignWorkflowService.PrintView printView(DesignDraftJpaEntity d, PrintRules.Rule rule,
-                                                      DesignSnapshotJpaRepository.ConfirmedPrintOf confirmed) {
+                                                      DesignSnapshotJpaRepository.ConfirmedPrintOf confirmed,
+                                                      com.stockflow.product.api.PrintConfig template) {
         List<Map<String, Object>> flags = null;
         if (d.getReviewFlags() != null) {
             try {
@@ -158,7 +167,37 @@ class DraftViews {
                 confirmed == null ? null : ConfirmedPrints.of(confirmed.getPrintMethodCode(),
                         confirmed.getPrintLayout(), confirmed.getColourCount(), confirmed.getPlateCount(),
                         confirmed.getOverLimitReason(), confirmed.getPrintRule(), confirmed.getRuleFingerprint(),
-                        json));
+                        json),
+                artworkForm(template, rule, confirmed));
+    }
+
+    /**
+     * The artwork form of a tapered cup's wall: an approved design's as its frozen rule had it - the print file and the
+     * instruction were made to it - else the method's as it is now; null for a bag, a straight cup, or no rule at all.
+     */
+    private String artworkForm(com.stockflow.product.api.PrintConfig template, PrintRules.Rule rule,
+                               DesignSnapshotJpaRepository.ConfirmedPrintOf confirmed) {
+        if (template == null) {
+            return null;
+        }
+        String frozen = confirmed == null ? null : frozenArtwork(confirmed.getPrintRule());
+        if (frozen != null) {
+            return PrintArtwork.taperedFormOf(template, frozen);
+        }
+        return rule == null ? null : PrintArtwork.taperedForm(template, rule.option());
+    }
+
+    /** {@code taperedCupArtwork} of a frozen rule; null when it is unreadable or older than the field. */
+    private String frozenArtwork(String frozenRule) {
+        if (frozenRule == null) {
+            return null;
+        }
+        try {
+            var value = json.readTree(frozenRule).path("taperedCupArtwork");
+            return value.isTextual() ? value.asText() : null;
+        } catch (com.fasterxml.jackson.core.JsonProcessingException unreadable) {
+            return null;
+        }
     }
 
     /**

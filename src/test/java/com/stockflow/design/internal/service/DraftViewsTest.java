@@ -56,9 +56,12 @@ class DraftViewsTest {
             mock(com.stockflow.inventory.api.UomConversionService.class);
     private final DesignProjectJpaRepository projects = mock(DesignProjectJpaRepository.class);
     private final IdentityService identities = mock(IdentityService.class);
+    private final PrintRules printRules = mock(PrintRules.class);
+    private final com.stockflow.product.api.PrintConfigs printConfigs =
+            mock(com.stockflow.product.api.PrintConfigs.class);
     private final DraftViews views = new DraftViews(products, documents, mock(DesignArtifactJpaRepository.class),
             mock(FileTransfers.class), snapshots, customerSkus, customers, units, projects, identities,
-            mock(PrintRules.class),
+            printRules, printConfigs,
             mock(com.stockflow.design.internal.repository.DesignDecisionJpaRepository.class),
             mock(com.stockflow.design.internal.repository.DesignDecisionIssueJpaRepository.class),
             new com.fasterxml.jackson.databind.ObjectMapper());
@@ -173,6 +176,62 @@ class DraftViewsTest {
         assertThat(shown.reviewedByName()).isNull();
         verify(projects, never()).findAllById(any());
         verify(identities, never()).displayNames(anyCollection());
+    }
+
+    /** A tapered 12 oz cup: the form of its wall depends on the method. */
+    private static final com.stockflow.product.api.PrintConfig TAPERED = new com.stockflow.product.api.PrintConfig(
+            UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), "LY12", "T1", "Ly", 300, List.of("image/png"), 20,
+            null, true, new com.stockflow.product.api.CupModel(90, 60, 110, 3, 6, 8, "paper-white"),
+            List.of(new com.stockflow.product.api.PrintArea("BODY", "Thân", 0, 0, 280, 104,
+                    new com.stockflow.product.api.PrintAreaShape.Rect(), "body")), null, null, 0);
+
+    private static PrintRules.Rule screen(String artwork) {
+        var option = new com.stockflow.product.api.PrintOption(UUID.randomUUID(), UUID.randomUUID(), "SCREEN",
+                "In lụa", null, "ONE_SIDE", "SPOT", 3, true, true, true, "SOLID", null, null, null, null, true, "BLOCK",
+                artwork, new java.math.BigDecimal("60"), null, null, null, null, null, null, null, UUID.randomUUID(),
+                "TYPE", "Type", Map.of(), "f".repeat(64));
+        return new PrintRules.Rule(option, "{}");
+    }
+
+    /** An approved snapshot whose frozen rule laid the cup out as {@code artwork}. */
+    private record FrozenRect(UUID getDraftId, UUID getId, String artwork)
+            implements DesignSnapshotJpaRepository.ConfirmedPrintOf {
+        @Override public String getPrintMethodCode() { return "SCREEN"; }
+        @Override public String getPrintLayout() { return "ONE_SIDE"; }
+        @Override public int getColourCount() { return 2; }
+        @Override public int getPlateCount() { return 2; }
+        @Override public String getOverLimitReason() { return null; }
+        @Override public String getPrintRule() {
+            return "{\"methodName\":\"In lụa\",\"taperedCupArtwork\":\"" + artwork + "\"}";
+        }
+        @Override public String getRuleFingerprint() { return "f".repeat(64); }
+    }
+
+    @Test
+    void theArtworkFormOfAnApprovedDesignIsItsFrozenRules_aDraftsTheMethodsAsItIsNow() {
+        UUID product = UUID.randomUUID();
+        UUID customer = UUID.randomUUID();
+        DesignDraftJpaEntity approved = design(customer, product, DesignStatus.APPROVED);
+        DesignDraftJpaEntity draft = design(customer, product, DesignStatus.DRAFT);
+        for (DesignDraftJpaEntity d : List.of(approved, draft)) {
+            d.drawOn(UUID.randomUUID(), "LY12", TAPERED.templateId(), "T1");
+            d.choosePrint("SCREEN", "ONE_SIDE");
+        }
+        when(products.findById(product)).thenReturn(Optional.empty());
+        when(documents.savedAt(any())).thenReturn(List.of());
+        when(customers.fullNames(anyCollection())).thenReturn(Map.of());
+        when(printConfigs.byId(TAPERED.templateId())).thenReturn(Optional.of(TAPERED));
+        // Approved as a rectangle; the method has since been switched to the sector.
+        when(snapshots.confirmedPrintsOf(anyCollection()))
+                .thenReturn(List.of(new FrozenRect(approved.getId(), UUID.randomUUID(), "RECT_MEDIAN")));
+        when(printRules.effective(TAPERED.templateId(), "SCREEN", "ONE_SIDE"))
+                .thenReturn(Optional.of(screen("FLAT_DEVELOPED")));
+
+        var shown = views.of(List.of(approved, draft));
+
+        assertThat(shown).extracting(view -> view.print().artworkForm())
+                .containsExactly("RECT_MEDIAN", "FLAT_DEVELOPED");
+        verify(printConfigs, times(1)).byId(TAPERED.templateId());
     }
 
     private static com.stockflow.inventory.api.UomConversion unit(String sku, String code, int factor) {
