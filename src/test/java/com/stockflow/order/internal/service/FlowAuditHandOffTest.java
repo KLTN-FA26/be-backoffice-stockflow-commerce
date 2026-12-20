@@ -135,7 +135,7 @@ class FlowAuditHandOffTest {
     // ---- L4 / L6: the Sales notices ---------------------------------------------------------------------------------
 
     @Nested
-    @DisplayName("L4 / L6: told at once, once per order - L4 the coordinators, L6 Sales")
+    @DisplayName("L4: the coordinators told at once, once per order")
     class SalesNotices {
 
         private final Inbox inbox = mock(Inbox.class);
@@ -243,20 +243,6 @@ class FlowAuditHandOffTest {
                     .chooseForConfirmed(unplaced.id().value());
             new OrderConfirmedNotices(orders, followUps, quoted).on(confirmed);
             verify(inbox, times(2)).post(eq(List.of(coordinator)), any());
-        }
-
-        @Test
-        @DisplayName("L6: production waits for the warehouse - the owner is told, keyed once per order")
-        void productionAwaitsWarehouse() {
-            UUID orderId = UUID.randomUUID();
-
-            followUps.productionAwaitsWarehouse(orderId, "SO-20261203-000002", customer);
-
-            ArgumentCaptor<InboxMessage> told = ArgumentCaptor.forClass(InboxMessage.class);
-            verify(inbox).post(eq(List.of(owner)), told.capture());
-            assertThat(told.getValue().dedupeKey()).isEqualTo("production-awaits-warehouse:" + orderId);
-            assertThat(told.getValue().title()).contains("SO-20261203-000002").contains("chọn kho xuất");
-            assertThat(ErrorCode.PRODUCTION_ORDER_AWAITING_SHIPPING_WAREHOUSE.httpStatus()).isEqualTo(409);
         }
     }
 

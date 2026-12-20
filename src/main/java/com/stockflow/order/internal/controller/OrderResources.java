@@ -224,6 +224,13 @@ public final class OrderResources {
     public static final String ADDRESS_CHANGE_FEES = "sales-address-change-fees";
 
     /**
+     * The VAT rate periods (owner 21/12/2026): VIEW_PAGE, READ, CREATE, UPDATE and DELETE for the Accountant and the
+     * administrator; others read rates through the quote and invoice services, not here. Seeded by V20270421009800;
+     * declared by {@code TaxRatePeriodController}.
+     */
+    public static final String TAX_RATE_PERIODS = "sales-tax-rate-periods";
+
+    /**
      * The freight settings (VC-14; pricing plan 2026-12-03 section 2): the shipping fee policy by distance band and the
      * warehouses' departure points. READ for Sales, who price with them, the Sales Manager and the administrator;
      * UPDATE, logged, for the Sales Manager and the administrator - who keeps a parameter is not who uses it. Seeded by

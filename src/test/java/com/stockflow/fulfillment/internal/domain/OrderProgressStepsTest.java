@@ -190,9 +190,10 @@ class OrderProgressStepsTest {
                 O.confirmed().status("PENDING_PAYMENT", false).noWarehouse(), B.awaitingStock().payment(DUE_ON_SIGNING),
                 List.of(), List.of(),
                 Key.PAYMENT, current(Party.CUSTOMER), Key.PRODUCTION, is(State.TODO), Key.RECEIVING, is(State.TODO)));
-        rows.add(row("confirmed, no shipping warehouse chosen: Sales choose it, not the coordinator",
+        rows.add(row("confirmed, no shipping warehouse chosen: the coordinator chooses it (18/12), stuck until then",
                 O.confirmed().noWarehouse(), B.awaitingStock(), List.of(), List.of(),
-                Key.PRODUCTION, current(Party.SALES, OrderProgressSteps.SHIPPING_WAREHOUSE_NOT_CHOSEN)));
+                Key.PRODUCTION, current(Party.PRODUCTION_COORDINATOR,
+                        OrderProgressSteps.SHIPPING_WAREHOUSE_NOT_CHOSEN)));
         rows.add(row("confirmed, short at its warehouse: the coordinator draws one up",
                 O.confirmed(), B.awaitingStock().held(10), List.of(), List.of(),
                 Key.PRODUCTION, current(Party.PRODUCTION_COORDINATOR), Key.RECEIVING, is(State.TODO)));

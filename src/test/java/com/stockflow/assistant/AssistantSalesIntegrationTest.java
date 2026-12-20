@@ -152,7 +152,7 @@ class AssistantSalesIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("CONFIRMED"))
                 .andExpect(jsonPath("$.data.blockers[0].code").value("NO_SHIPPING_WAREHOUSE"))
-                .andExpect(jsonPath("$.data.blockers[0].waitingOn").value("SALES"))
+                .andExpect(jsonPath("$.data.blockers[0].waitingOn").value("PRODUCTION"))
                 .andExpect(jsonPath("$.data.blockers[0].href").value("/admin/orders/" + confirmed.orderId()))
                 .andExpect(jsonPath("$.data.movingNormally").value(false))
                 .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);

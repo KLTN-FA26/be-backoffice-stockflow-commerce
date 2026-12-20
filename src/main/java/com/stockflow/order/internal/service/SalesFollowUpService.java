@@ -368,21 +368,6 @@ public class SalesFollowUpService {
     }
 
     /**
-     * Flow audit L6: the Production Coordinator tried to draw up a production order for the order and could not - its
-     * shipping warehouse is not chosen, and production delivers to it (17 §4.3 step 6). Whoever looks after the customer
-     * is told, once per order. Posted by the caller in a transaction of its own: the refusal rolls its own back.
-     *
-     * @return how many recipients were newly told
-     */
-    public int productionAwaitsWarehouse(UUID orderId, String orderNumber, UUID customerId) {
-        ResourceBundle texts = texts();
-        return post(recipients.chooser().of(customerId), texts, InboxSeverity.WARN,
-                texts.getString("inbox.sales.follow-up.production-awaits-warehouse.title").formatted(orderNumber),
-                texts.getString("inbox.sales.follow-up.production-awaits-warehouse.body").formatted(orderNumber),
-                "/admin/orders/" + orderId, "ORDER", orderId, "production-awaits-warehouse:" + orderId);
-    }
-
-    /**
      * Audit round 2 Q3: the customer tried to sign the order's contract while a supplementary quote of it is still a
      * draft Sales have not sent - the customer cannot see it, and their signing waits for it. Whoever looks after the
      * customer is told, once per supplement, to send it or cancel it. Posted by the caller in a transaction of its own:

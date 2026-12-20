@@ -71,7 +71,10 @@ public sealed interface OrderEvent extends DomainEvent {
         }
     }
 
-    /** Confirmed by its contract, its payment or accounting's credit approval (flow audit L4): Sales choose the warehouse. */
+    /**
+     * Confirmed by its contract, its payment or accounting's credit approval (flow audit L4): the coordinator chooses
+     * the warehouse.
+     */
     record Confirmed(UUID eventId, Instant occurredAt, com.stockflow.contracts.OrderConfirmed payload)
             implements OrderEvent {
 
