@@ -4,8 +4,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stockflow.common.security.DataScope;
 import com.stockflow.common.security.Role;
-import com.stockflow.common.storage.DownloadDisposition;
-import com.stockflow.common.storage.FileStorage;
 import com.stockflow.invoicing.internal.domain.EInvoice;
 import com.stockflow.invoicing.internal.domain.EInvoiceStatus;
 import com.stockflow.invoicing.internal.service.EInvoiceIssuance;
@@ -24,6 +22,7 @@ import com.stockflow.support.RedisContainer;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.SecuredMvc;
 import com.stockflow.support.ShipmentRows;
+import com.stockflow.support.SignedDownloadUrls;
 import com.stockflow.support.StaffFixtures;
 import com.stockflow.support.TestUsers;
 import com.stockflow.support.WithCurrentUser;
@@ -40,7 +39,6 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -54,10 +52,6 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.stream.StreamSupport;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.nullable;
-import static org.mockito.Mockito.doAnswer;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -74,7 +68,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * delivered order; the first also has a delivery whose invoice is still a draft. Only token decoding is stubbed.</p>
  */
 @IntegrationTest
-@Import({PostgresContainer.class, RedisContainer.class})
+@Import({PostgresContainer.class, RedisContainer.class, SignedDownloadUrls.class})
 @AutoConfigureMockMvc
 @TestPropertySource(properties = {"stockflow.security.enabled=true", "stockflow.catalog.projection-retry-ms=3600000",
         "stockflow.upload-inspection.enabled=false", "stockflow.notification.email.customer.enabled=false"})
@@ -85,8 +79,6 @@ class CustomerEInvoicePortalIntegrationTest {
 
     @Autowired MockMvc mvc;
     @MockitoBean JwtDecoder decoder;
-    /** The test profile's local store signs no browser URL; the spy answers an https one, as MinIO would. */
-    @MockitoSpyBean FileStorage presigner;
     @Autowired OrderService orders;
     @Autowired EInvoiceIssuance issuance;
     @Autowired EInvoiceQueryService queries;
@@ -107,12 +99,6 @@ class CustomerEInvoicePortalIntegrationTest {
 
     /** A customer, its portal account and its SKU. */
     private record Portal(UUID customer, UUID account, CustomerSkuRows.Issued sku) {
-    }
-
-    @BeforeEach
-    void presignedUrls() {
-        doAnswer(call -> "https://minio.test/" + call.getArgument(0) + "?X-Amz-Signature=test").when(presigner)
-                .presignedDownloadUrl(anyString(), any(Duration.class), nullable(DownloadDisposition.class));
     }
 
     @BeforeEach

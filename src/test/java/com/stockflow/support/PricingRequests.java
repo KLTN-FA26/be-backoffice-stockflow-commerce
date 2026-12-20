@@ -94,7 +94,10 @@ public final class PricingRequests {
      */
     public PricingRequest confirmed(UUID customerId, List<Line> lines, int batches, PricingDeliveryAddress address) {
         // A reorder is of one design project (the customer's test project), as confirmation resolves it from the SKUs.
-        return confirmed(customerId, ReferenceRows.designProject(jdbc, customerId), lines, batches, address);
+        // Written in a transaction of its own: outside one, the pool's connection (auto-commit off) is handed back
+        // with the insert uncommitted and Hikari rolls it back, so the request would name a project that is not there.
+        UUID project = tx.execute(s -> ReferenceRows.designProject(jdbc, customerId));
+        return confirmed(customerId, project, lines, batches, address);
     }
 
     /** {@link #confirmed(UUID, List, int, PricingDeliveryAddress)} for the design project {@code projectId}. */
