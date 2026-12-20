@@ -199,7 +199,10 @@ public final class LayoutPreflight {
             if (!(surfaces.get(area.code()) instanceof Map<?, ?> surface)) {
                 continue;
             }
-            PrintSurface flat = PrintSurface.of(template.model(), area);
+            // Measured on the surface of the method's artwork form, as the studio draws it (owner decision N1): under
+            // RECT_MEDIAN a tapered wall is the rectangle over the same u and v, not the sector.
+            PrintSurface flat = rule == null ? PrintSurface.of(template.model(), area)
+                    : PrintSurface.of(template.model(), area, rule.taperedCupArtwork());
             PrintFrames frames = block == null ? null : PrintFrames.of(rule, template.model(), area, flat);
             boolean painted = false;
             boolean background = false;

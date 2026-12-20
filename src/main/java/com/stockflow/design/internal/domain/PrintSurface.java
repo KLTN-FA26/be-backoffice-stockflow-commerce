@@ -89,8 +89,18 @@ public sealed interface PrintSurface permits PrintSurface.Rect, PrintSurface.Sec
      * all but straight), or a bag's face.
      */
     static PrintSurface of(ProductModel model, PrintArea area) {
+        return of(model, area, PrintArtwork.FLAT_DEVELOPED);
+    }
+
+    /**
+     * The surface of {@code area} laid out in a print method's artwork form ({@code taperedCupArtwork}, owner decision
+     * N1): a tapered cup's wall is its sector, or under {@link PrintArtwork#RECT_MEDIAN} a rectangle over the very same
+     * {@code u} and {@code v} - the wall's median circumference by the band - which the producer bends to the cone, as
+     * the studio draws it. A straight cup and a bag face are rectangles whatever the form; null is the developed form.
+     */
+    static PrintSurface of(ProductModel model, PrintArea area, String taperedCupArtwork) {
         return switch (model) {
-            case CupModel cup -> cup(cup);
+            case CupModel cup -> cup(cup, taperedCupArtwork);
             case BagModel bag -> new Rect(area.widthMm(), area.heightMm(), 0);
         };
     }
@@ -98,13 +108,18 @@ public sealed interface PrintSurface permits PrintSurface.Rect, PrintSurface.Sec
     /** Below this top/bottom radius difference the wall is unrolled as a cylinder (the studio's spec §4.3). */
     double CYLINDER_TAPER_MM = 0.5;
 
-    private static PrintSurface cup(CupModel cup) {
+    private static PrintSurface cup(CupModel cup, String taperedCupArtwork) {
         if ((cup.topDiameterMm() - cup.bottomDiameterMm()) / 2 < CYLINDER_TAPER_MM) {
             double slant = Math.hypot(cup.heightMm(), (cup.topDiameterMm() - cup.bottomDiameterMm()) / 2);
             return new Rect(Math.PI * cup.topDiameterMm(), slant - cup.bandTopOffsetMm() - cup.bandBottomOffsetMm(),
                     cup.bandTopOffsetMm());
         }
-        return Sector.of(cup);
+        Sector sector = Sector.of(cup);
+        if (PrintArtwork.RECT_MEDIAN.equals(taperedCupArtwork)) {
+            // The sector's own u and v, drawn straight: u from 0 to the arc at the mid radius, v the band below the rim.
+            return new Rect(sector.uTo(), sector.band(), sector.vFrom());
+        }
+        return sector;
     }
 
     /**

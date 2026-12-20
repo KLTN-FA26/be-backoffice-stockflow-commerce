@@ -1,5 +1,6 @@
 package com.stockflow.design.internal.domain;
 
+import com.stockflow.product.api.CupModel;
 import com.stockflow.product.api.PrintArea;
 import com.stockflow.product.api.PrintConfig;
 import com.stockflow.product.api.PrintOption;
@@ -55,16 +56,49 @@ public final class PrintArtwork {
     }
 
     private static Page page(PrintConfig template, PrintArea area, PrintOption rule) {
-        PrintSurface surface = PrintSurface.of(template.model(), area);
+        PrintSurface developed = PrintSurface.of(template.model(), area);
         if (rule == null) {
-            return new Page(area.code(), true, FLAT_DEVELOPED, surface.flatWidth(), surface.flatHeight(), 0);
+            return new Page(area.code(), true, FLAT_DEVELOPED, developed.flatWidth(), developed.flatHeight(), 0);
         }
+        String form = developed.sector() && RECT_MEDIAN.equals(rule.taperedCupArtwork()) ? RECT_MEDIAN : FLAT_DEVELOPED;
+        // The very surface LayoutPreflight measures the layout on: under RECT_MEDIAN a tapered wall's rectangle, whose
+        // bounding box is the median circumference by the band.
+        PrintSurface surface = PrintSurface.of(template.model(), area, form);
         boolean printed = PrintFrames.of(rule, template.model(), area, surface).printed();
         double bleed = printed ? mm(rule.bleedMm()) : 0;
-        if (surface.sector() && RECT_MEDIAN.equals(rule.taperedCupArtwork())) {
-            return new Page(area.code(), printed, RECT_MEDIAN, surface.around(), surface.band(), bleed);
+        return new Page(area.code(), printed, form, surface.flatWidth(), surface.flatHeight(), bleed);
+    }
+
+    /**
+     * The artwork form of {@code template}'s tapered cup wall under {@code rule} - {@link #RECT_MEDIAN} or
+     * {@link #FLAT_DEVELOPED} - or null when the form does not matter: a bag, a straight cup, no print choice.
+     */
+    public static String taperedForm(PrintConfig template, PrintOption rule) {
+        return rule == null ? null : taperedFormOf(template, rule.taperedCupArtwork());
+    }
+
+    /** {@link #taperedForm(PrintConfig, PrintOption)} from the method's {@code taperedCupArtwork} itself (a frozen rule). */
+    public static String taperedFormOf(PrintConfig template, String taperedCupArtwork) {
+        if (!(template.model() instanceof CupModel cup) || template.printAreas().isEmpty()
+                || !PrintSurface.of(cup, template.printAreas().get(0)).sector()) {
+            return null;
         }
-        return new Page(area.code(), printed, FLAT_DEVELOPED, surface.flatWidth(), surface.flatHeight(), bleed);
+        return RECT_MEDIAN.equals(taperedCupArtwork) ? RECT_MEDIAN : FLAT_DEVELOPED;
+    }
+
+    /**
+     * How much a {@link #RECT_MEDIAN} artwork grows near the rim and shrinks near the base once bent to {@code cup}'s
+     * wall, in whole per cent: the band's top and bottom radius against the wall's median radius (the studio's
+     * {@code medianStretch}). {@code [18, 17]} for a 12 oz cup of 90 / 60 / 110 mm with a 6 / 8 mm band offset.
+     */
+    public static int[] medianStretchPct(CupModel cup) {
+        double rt = cup.topDiameterMm() / 2;
+        double rb = cup.bottomDiameterMm() / 2;
+        double slant = Math.hypot(cup.heightMm(), rt - rb);
+        double mid = (rt + rb) / 2;
+        double top = rt - (rt - rb) * cup.bandTopOffsetMm() / slant;
+        double bottom = rt - (rt - rb) * (slant - cup.bandBottomOffsetMm()) / slant;
+        return new int[] {(int) Math.round((top / mid - 1) * 100), (int) Math.round((1 - bottom / mid) * 100)};
     }
 
     private static double mm(BigDecimal value) {
