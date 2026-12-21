@@ -102,6 +102,12 @@ class DesignSubmissionIntegrationTest {
         });
         var variant = variants.list(productId, 0, 1).items().getFirst();
         sku = variant.sku();
+        // Screen printing takes no bleed in the starting matrix (V20270421000200); this variant keeps the 3 mm it had, so
+        // the print file's bleed is still checked (task 4.6, N2).
+        tx.executeWithoutResult(s -> jdbc.update("INSERT INTO product.print_variant_rules (id, variant_id, "
+                + "print_method_id, print_layout, allowed, frame_width_mm, safe_top_mm, safe_bottom_mm, safe_side_mm, "
+                + "bleed_mm, reason, created_by) SELECT ?, ?, id, 'ONE_SIDE', TRUE, 60, 3, 3, 3, 3, 'test', 'test' "
+                + "FROM product.print_methods WHERE code = 'SCREEN'", UUID.randomUUID(), variant.id()));
         String base = "/api/v1/products/" + productId + "/variants/" + variant.id() + "/customization-templates";
         JsonNode template = data(mvc.perform(TemplateModelFiles.create(base,
                 "{\"code\":\"CUP12-BODY\",\"name\":\"Ly 12oz\",\"allowedFileFormats\":[\"image/png\"],"
@@ -383,7 +389,7 @@ class DesignSubmissionIntegrationTest {
     }
 
     /**
-     * Task 4.6, N2: screen printing on a paper cup bleeds 3 mm (the starting matrix), so the studio's page of before - its
+     * Task 4.6, N2: screen printing on this paper cup bleeds 3 mm (the variant rule of the setup), so the studio's page of before - its
      * BleedBox the trim - is refused with the bleed asked and what the file has.
      */
     @Test

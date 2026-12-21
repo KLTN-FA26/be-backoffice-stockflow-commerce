@@ -145,6 +145,12 @@ class DesignReviewIntegrationTest {
         var variant = variants.list(productId, 0, 1).items().getFirst();
         sku = variant.sku();
         variantId = variant.id();
+        // Screen printing takes no bleed in the starting matrix (V20270421000200); this variant keeps the 3 mm it had, so
+        // the print file's bleed is still checked (task 4.6, N2).
+        tx.executeWithoutResult(s -> jdbc.update("INSERT INTO product.print_variant_rules (id, variant_id, "
+                + "print_method_id, print_layout, allowed, frame_width_mm, safe_top_mm, safe_bottom_mm, safe_side_mm, "
+                + "bleed_mm, reason, created_by) SELECT ?, ?, id, 'ONE_SIDE', TRUE, 60, 3, 3, 3, 3, 'test', 'test' "
+                + "FROM product.print_methods WHERE code = 'SCREEN'", UUID.randomUUID(), variantId));
         String base = "/api/v1/products/" + productId + "/variants/" + variant.id() + "/customization-templates";
         templatesBase = base;
         JsonNode template = data(mvc.perform(TemplateModelFiles.create(base, TEMPLATE)).andExpect(status().isCreated()));
@@ -1086,10 +1092,10 @@ class DesignReviewIntegrationTest {
     @Test
     void aChangeOfThePrintRuleOutdatesTheFilesAtSalesAndAtApproval() throws Exception {
         String again = returnAndResubmit();
-        tx.executeWithoutResult(s -> jdbc.update("INSERT INTO product.print_variant_rules (id, variant_id, "
-                + "print_method_id, print_layout, allowed, max_colours, reason, created_by) SELECT ?, ?, id, "
-                + "'ONE_SIDE', TRUE, 2, 'test', 'test' FROM product.print_methods WHERE code = 'SCREEN'",
-                UUID.randomUUID(), variantId));
+        // The variant's screen rule of the setup now allows 2 colours: the effective rule moved.
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE product.print_variant_rules SET max_colours = 2 "
+                + "WHERE variant_id = ? AND print_layout = 'ONE_SIDE' AND print_method_id = "
+                + "(SELECT id FROM product.print_methods WHERE code = 'SCREEN')", variantId));
         asSales(SalesForwarding.manager(jdbc));
         forward(again, version()).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.outcomes[0].outcome").value("NOT_FORWARDED"))
@@ -1099,10 +1105,10 @@ class DesignReviewIntegrationTest {
 
     @Test
     void aChangeOfThePrintRuleAfterForwardingOutdatesTheFilesAtApproval() throws Exception {
-        tx.executeWithoutResult(s -> jdbc.update("INSERT INTO product.print_variant_rules (id, variant_id, "
-                + "print_method_id, print_layout, allowed, max_colours, reason, created_by) SELECT ?, ?, id, "
-                + "'ONE_SIDE', TRUE, 2, 'test', 'test' FROM product.print_methods WHERE code = 'SCREEN'",
-                UUID.randomUUID(), variantId));
+        // The variant's screen rule of the setup now allows 2 colours: the effective rule moved.
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE product.print_variant_rules SET max_colours = 2 "
+                + "WHERE variant_id = ? AND print_layout = 'ONE_SIDE' AND print_method_id = "
+                + "(SELECT id FROM product.print_methods WHERE code = 'SCREEN')", variantId));
         as(coordinator, true);
         decide(version(), true, null).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("DESIGN_FILES_OUTDATED"));
