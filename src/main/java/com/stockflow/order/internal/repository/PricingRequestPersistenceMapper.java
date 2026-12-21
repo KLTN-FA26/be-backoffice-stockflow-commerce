@@ -11,7 +11,7 @@ import com.stockflow.order.internal.entity.PricingRequestLineJpaEntity;
 
 import java.util.List;
 
-/** The pricing request tables to the pure {@link PricingRequest} and back (V20270421000100). */
+/** The pricing request tables to the pure {@link PricingRequest} and back (V20270421000210). */
 public final class PricingRequestPersistenceMapper {
 
     private PricingRequestPersistenceMapper() {

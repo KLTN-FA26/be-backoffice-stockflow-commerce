@@ -20,7 +20,7 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * {@code ordering.pricing_request} (V20270421000100; quote rework 18/12): what Sales confirmed a customer asked to be
+ * {@code ordering.pricing_request} (V20270421000210; quote rework 18/12): what Sales confirmed a customer asked to be
  * priced. What it asks never changes ({@code tg_pricing_request_frozen}): those columns are not updatable here either.
  * Its status and its moments change through {@link #apply}. Its lines ({@link PricingRequestLineJpaEntity}) are written
  * with it, by cascade, and never again.

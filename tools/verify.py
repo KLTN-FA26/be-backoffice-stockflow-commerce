@@ -287,6 +287,14 @@ def base_migration_versions(ref):
     return {os.path.basename(p).split("__")[0] for p in out.splitlines()
             if re.match(r"V[\d._]+__", os.path.basename(p)) and p.endswith(".sql")}
 
+#      One exception, by name: on 21/12/2026 #685 and #684 merged within hours and develop (acda74fa7) carried
+#      V20270421000100 and V20270421000200 twice, once for product and once for ordering. Flyway refuses
+#      duplicates, so that tree started nowhere: no database ran the ordering migrations, and the last
+#      deploy that worked (cfa0660e5) stopped at product's V20270421000200. The two ordering files were
+#      renumbered just above it; they are older than the newest version on develop and still safe to add.
+#      Nothing else belongs in this set: a new migration takes a version above every existing one.
+RENUMBERED_AFTER_COLLISION = {"V20270421000210", "V20270421000220"}
+
 explicit_base = os.environ.get("MIGRATION_BASE", "").strip()
 base_ref = explicit_base or "origin/develop"
 base_vers = base_migration_versions(base_ref)
@@ -299,7 +307,7 @@ if base_vers is None:
         print(f"note: migration order not checked ({base_ref} not available)")
 elif base_vers:
     newest = max(base_vers, key=version_key)
-    for v in sorted(set(vers) - base_vers, key=version_key):
+    for v in sorted(set(vers) - base_vers - RENUMBERED_AFTER_COLLISION, key=version_key):
         if version_key(v) <= version_key(newest):
             problems.append(f"FLYWAY ORDER: {v} is new here but older than {newest}, already on {base_ref}; "
                             f"a database that ran {newest} refuses it - rename it above every existing version")
