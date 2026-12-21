@@ -1,4 +1,4 @@
-package com.stockflow.design.internal.domain;
+package com.stockflow.design.internal.typesetting;
 
 import org.junit.jupiter.api.Test;
 

@@ -1,5 +1,6 @@
 package com.stockflow.design.internal.domain;
 
+import com.stockflow.design.internal.typesetting.TextMetrics;
 import com.stockflow.product.api.PrintArea;
 import com.stockflow.product.api.PrintConfig;
 import com.stockflow.product.api.PrintOption;

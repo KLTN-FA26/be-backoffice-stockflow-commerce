@@ -13,7 +13,7 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * A text's lines, measured with the studio's widths ({@link TextMetrics}), are held to the print area as an image is:
+ * A text's lines, measured with the studio's widths ({@code TextMetrics}), are held to the print area as an image is:
  * a text anchored on the area whose tail runs past the edge is caught by the server, not only by the studio.
  */
 class LayoutPreflightTextExtentTest {

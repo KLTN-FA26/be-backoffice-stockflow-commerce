@@ -1,4 +1,4 @@
-package com.stockflow.design.internal.domain;
+package com.stockflow.design.internal.typesetting;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -22,14 +22,17 @@ import java.util.zip.GZIPInputStream;
  * and 700, italic where the family has one. What the table cannot say - a font it does not hold, a letter outside the
  * latin and Vietnamese ones the studio loads (an emoji, drawn by the browser in some other font) - leaves the text
  * unmeasured, and the caller falls back to its anchor.</p>
+ *
+ * <p>Not in {@code internal.domain}: it reads its table with Jackson, which the domain may not depend on
+ * ({@code ArchitectureTest.domainDoesNotDependOnFrameworks}). The domain's preflight calls it as a pure function.</p>
  */
-final class TextMetrics {
+public final class TextMetrics {
 
     private static final String RESOURCE = "/design/font-metrics.json.gz";
     private static final double MM_PER_PT = 25.4 / 72;
 
     /** A text's box in its own frame before scale, centred on its anchor, in mm. */
-    record Size(double widthMm, double heightMm) {
+    public record Size(double widthMm, double heightMm) {
     }
 
     private record Face(double unitsPerEm, Map<Integer, Integer> advances, Map<Long, Integer> kerning) {
@@ -46,7 +49,7 @@ final class TextMetrics {
      * The box of a text element as the studio sizes it, or empty when it cannot be measured here. {@code bold} picks
      * weight 700; {@code italic} applies only where the family has an italic face, as the studio does.
      */
-    static Optional<Size> measure(String fontCode, boolean bold, boolean italic, double sizePt, double lineHeight,
+    public static Optional<Size> measure(String fontCode, boolean bold, boolean italic, double sizePt, double lineHeight,
                                   double letterSpacingEm, String content) {
         Map<String, Face> faces = Table.FACES;
         String weight = bold ? "700" : "400";
