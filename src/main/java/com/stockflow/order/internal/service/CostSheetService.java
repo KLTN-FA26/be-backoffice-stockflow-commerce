@@ -105,7 +105,12 @@ public class CostSheetService {
                                UUID keptFromOverrideId, long version) {
     }
 
-    public record SourceSheetView(UUID id, String sku) {
+    /**
+     * The sheet a sheet was drawn from (a reused or extended one): its SKU, and the pricing request it costed a line
+     * of - {@code pricingRequestId} / {@code pricingRequestNumber}, named as on {@link SheetView} - so the back office
+     * links "Nguồn" to the request rather than only to the SKU; both null for a SKU-level sheet of before.
+     */
+    public record SourceSheetView(UUID id, String sku, UUID pricingRequestId, String pricingRequestNumber) {
     }
 
     /**
@@ -364,8 +369,8 @@ public class CostSheetService {
                 .collect(Collectors.toSet()));
         Set<UUID> sourceIds = read.stream().map(CostSheet::sourceSheetId).filter(Objects::nonNull)
                 .collect(Collectors.toSet());
-        Map<UUID, String> sourceSkus = sourceIds.isEmpty() ? Map.of() : sheets.findAllById(sourceIds).stream()
-                .collect(Collectors.toMap(SkuCostSheetJpaEntity::getId, SkuCostSheetJpaEntity::getSku));
+        Map<UUID, SkuCostSheetJpaEntity> sources = sourceIds.isEmpty() ? Map.of() : sheets.findAllById(sourceIds)
+                .stream().collect(Collectors.toMap(SkuCostSheetJpaEntity::getId, source -> source));
 
         List<SkuCostSheetChangeJpaEntity> costHistory = List.of();
         List<MarginPolicyChangeJpaEntity> bandHistory = List.of();
@@ -387,8 +392,10 @@ public class CostSheetService {
                 .forEach(people::add);
         bandHistory.stream().map(MarginPolicyChangeJpaEntity::getChangedBy).forEach(people::add);
         Map<UUID, String> names = people.isEmpty() ? Map.of() : identity.displayNames(people);
-        Set<UUID> requestIds = read.stream().map(CostSheet::pricingRequestId).filter(Objects::nonNull)
-                .collect(Collectors.toSet());
+        // The requests of the sheets and of their sources, numbered in one read.
+        Set<UUID> requestIds = java.util.stream.Stream.concat(read.stream().map(CostSheet::pricingRequestId),
+                        sources.values().stream().map(SkuCostSheetJpaEntity::getPricingRequestId))
+                .filter(Objects::nonNull).collect(Collectors.toSet());
         Map<UUID, String> requestNumbers = requestIds.isEmpty() ? Map.of() : requestQueries.requestNumbers(requestIds);
 
         List<SheetView> views = new ArrayList<>(read.size());
@@ -400,7 +407,7 @@ public class CostSheetService {
             OverrideView override = band == null ? null : override(band, names);
             List<HistoryEntry> history = withHistory ? history(costHistory, bandHistory, names) : List.of();
             SourceSheetView source = sheet.sourceSheetId() == null ? null
-                    : new SourceSheetView(sheet.sourceSheetId(), sourceSkus.get(sheet.sourceSheetId()));
+                    : sourceView(sheet.sourceSheetId(), sources.get(sheet.sourceSheetId()), requestNumbers);
             views.add(new SheetView(sheet.id(), sheet.sku(), sheet.customerSkuId(), sheet.customerId(),
                     customerNames.get(sheet.customerId()), types.bySku().get(sheet.sku()), sheet.status(),
                     stateOf(sheet, today), sheet.origin(), source, sheet.validFrom(), sheet.validUntil(), breaks,
@@ -409,6 +416,15 @@ public class CostSheetService {
                     sheet.pricingRequestId() == null ? null : requestNumbers.get(sheet.pricingRequestId())));
         }
         return views;
+    }
+
+    private static SourceSheetView sourceView(UUID id, SkuCostSheetJpaEntity source, Map<UUID, String> requestNumbers) {
+        if (source == null) {
+            return new SourceSheetView(id, null, null, null);
+        }
+        UUID requestId = source.getPricingRequestId();
+        return new SourceSheetView(id, source.getSku(), requestId,
+                requestId == null ? null : requestNumbers.get(requestId));
     }
 
     static State stateOf(CostSheet sheet, LocalDate today) {

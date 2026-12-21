@@ -121,6 +121,10 @@ class CostSheetExtensionIntegrationTest {
         assertThat(id).isNotEqualTo(old);
         assertThat(extended.at("/origin").asText()).isEqualTo("EXTENDED");
         assertThat(extended.at("/sourceSheet/id").asText()).isEqualTo(old.toString());
+        UUID oldRequest = CostSheetRows.requestOf(jdbc, old);
+        assertThat(extended.at("/sourceSheet/pricingRequestId").asText()).isEqualTo(oldRequest.toString());
+        assertThat(extended.at("/sourceSheet/pricingRequestNumber").asText()).isEqualTo(jdbc.queryForObject(
+                "SELECT request_number FROM ordering.pricing_request WHERE id = ?", String.class, oldRequest));
         assertThat(extended.at("/status").asText()).isEqualTo("ACTIVE");
         assertThat(extended.at("/state").asText()).isEqualTo("VALID");
         assertThat(extended.at("/validFrom").asText()).isEqualTo(today.toString());

@@ -314,6 +314,19 @@ class PricingRequestIntegrationTest {
                 .andExpect(status().isOk()));
         assertThat(costs.path("lines").get(0).path("origin").asText()).isEqualTo("REUSED");
         assertThat(costs.path("reusedFrom").path("id").asText()).isEqualTo(firstId.toString());
+
+        // The reused sheet names the request its source costed, in the list and in the detail ("Nguồn: Dùng lại").
+        JsonNode listed = data(http.asRole(Role.ACCOUNTANT, accountant, get("/api/v1/cost-sheets")
+                .param("pricingRequestId", secondId.toString())).andExpect(status().isOk())).at("/items");
+        assertThat(listed).hasSize(1);
+        assertThat(listed.get(0).path("origin").asText()).isEqualTo("REUSED");
+        JsonNode source = listed.get(0).path("sourceSheet");
+        assertThat(source.path("sku").asText()).isEqualTo(sku);
+        assertThat(source.path("pricingRequestId").asText()).isEqualTo(firstId.toString());
+        assertThat(source.path("pricingRequestNumber").asText()).isEqualTo(first.path("requestNumber").asText());
+        JsonNode detail = data(http.asRole(Role.ACCOUNTANT, accountant, get("/api/v1/cost-sheets/"
+                + listed.get(0).path("id").asText())).andExpect(status().isOk()));
+        assertThat(detail.path("sourceSheet")).isEqualTo(source);
     }
 
     @Test
