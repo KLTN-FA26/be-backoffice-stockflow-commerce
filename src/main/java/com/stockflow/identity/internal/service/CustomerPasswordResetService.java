@@ -142,7 +142,7 @@ class CustomerPasswordResetService implements CustomerPasswordResets {
         var held = userRoles.findByUserId(user.id().value());
         if (held.isEmpty()) return false;
         UUID customerRole = roles.findByCode(Roles.CUSTOMER).orElseThrow(() ->
-                new IllegalStateException("The CUSTOMER role is seeded by migration and must exist")).getId();
+                new IllegalStateException("The customer role is seeded by migration and must exist")).getId();
         return held.stream().allMatch(row -> row.getRoleId().equals(customerRole));
     }
 }

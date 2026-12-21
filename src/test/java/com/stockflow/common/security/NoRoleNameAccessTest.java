@@ -173,6 +173,11 @@ class NoRoleNameAccessTest {
                     "error message of the CUSTOMER role rule"),
             new Allowed("identity/internal/service/PortalAccountServiceImpl.java", "\"The CUSTOMER role is seeded by migration",
                     "error message: a portal account is created with the CUSTOMER role"),
+            new Allowed("identity/internal/service/CustomerPasswordResetService.java",
+                    "roles.findByCode(Roles.CUSTOMER)",
+                    "who is eligible for the self-service password reset (the account the e-mail names, not the "
+                            + "caller, who is anonymous): a portal account, i.e. CUSTOMER and nothing else - a staff "
+                            + "account never holds CUSTOMER and its resets stay with the administrator"),
             // ---- not a role at all: the same word used for something else
             new Allowed("order/", "CUSTOMER, FRAUD", "the hold reason CUSTOMER (HoldReason), not a role"),
             new Allowed("assistant/internal/service/ClaudeLanguageModel.java", "MessageParam.Role.",
