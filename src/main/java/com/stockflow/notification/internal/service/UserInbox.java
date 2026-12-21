@@ -14,7 +14,7 @@ import java.util.UUID;
 public interface UserInbox {
 
     record Item(UUID id, String category, InboxSeverity severity, String title, String body, String link,
-                String sourceType, String sourceId, Instant createdAt, Instant readAt) {
+                String sourceType, String sourceId, String dedupeKey, Instant createdAt, Instant readAt) {
     }
 
     /** A page of messages plus how many are unread in all, so the badge does not depend on the page asked for. */

@@ -45,7 +45,7 @@ class UserInboxImpl implements UserInbox {
         Pageable pageable = Pages.of(page, size, Sort.unsorted());
         List<Item> items = repository.page(userId, unreadOnly, pageable.getPageSize(), pageable.getOffset()).stream()
                 .map(r -> new Item(r.id(), r.category(), r.severity(), r.title(), r.body(), r.link(),
-                        r.sourceType(), r.sourceId(), r.createdAt(), r.readAt()))
+                        r.sourceType(), r.sourceId(), r.dedupeKey(), r.createdAt(), r.readAt()))
                 .toList();
         long total = repository.count(userId, unreadOnly);
         return new InboxPage(PageResponse.of(items, page, size, total),
