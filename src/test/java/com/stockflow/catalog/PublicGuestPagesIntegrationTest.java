@@ -11,6 +11,8 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.greaterThan;
+import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.notNullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -19,7 +21,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /**
  * The storefront's guest pages read the seller and the print facts with no account: the seller as the test profile's
  * {@code stockflow.seller.*} names it (the papers' source), no bank account, blank support fields absent; the print
- * facts of the migrated configuration. Both cacheable by a shared cache.
+ * facts of the migrated configuration, with the print areas in millimetres the demo templates store and no ids. Both
+ * cacheable by a shared cache.
  */
 @IntegrationTest
 @AutoConfigureMockMvc
@@ -48,6 +51,15 @@ class PublicGuestPagesIntegrationTest {
                 .andExpect(jsonPath("$.data.productTypes.length()").value(greaterThan(0)))
                 .andExpect(jsonPath("$.data.methods.length()").value(greaterThan(0)))
                 .andExpect(jsonPath("$.data.methods[0].maxColours").isNumber())
-                .andExpect(jsonPath("$.data.methods[0].plateLifeUnits").doesNotExist());
+                .andExpect(jsonPath("$.data.methods[0].plateLifeUnits").doesNotExist())
+                // the print areas the system stores: a cup cell's frame, and real published templates' areas
+                .andExpect(jsonPath("$.data.methods[*].offers[?(@.layout == 'ONE_SIDE')].frameWidthMm",
+                        hasItem(notNullValue())))
+                .andExpect(jsonPath("$.data.productTypes[*].templates[*].printAreas[*].widthMm",
+                        hasItem(notNullValue())))
+                .andExpect(jsonPath("$.data.productTypes[*].templates[*].printAreas[*].heightMm",
+                        hasItem(notNullValue())))
+                .andExpect(jsonPath("$.data.productTypes[*].templates[*].templateId").isEmpty())
+                .andExpect(jsonPath("$.data.productTypes[*].templates[*].variantId").isEmpty());
     }
 }
