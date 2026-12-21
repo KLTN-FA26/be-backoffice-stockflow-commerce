@@ -1,5 +1,5 @@
 -- =============================================================================
--- Adversarial checks of the pricing requests (quote rework 2026-12-18, owner 20/12; V20270421000100 - 000300):
+-- Adversarial checks of the pricing requests (quote rework 2026-12-18, owner 20/12; V20270421000210 - 000300):
 --   - a request is born AWAITING_ROUTE (the coordinator's step) with its lines, its number and its parameters frozen,
 --     and moves only by the edges of pricing_request_status_transition;
 --   - a line is the customer's ACTIVE SKU, on its snapshot and carton, split over the batches without an empty one;

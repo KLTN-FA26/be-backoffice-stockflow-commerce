@@ -8,7 +8,7 @@ import org.springframework.data.repository.query.Param;
 import java.util.Optional;
 import java.util.UUID;
 
-/** The pricing requests (V20270421000100). Their lines are read with them ({@link #findWithLines}). */
+/** The pricing requests (V20270421000210). Their lines are read with them ({@link #findWithLines}). */
 public interface PricingRequestJpaRepository extends BaseJpaRepository<PricingRequestJpaEntity> {
 
     /** One request with its lines, in one statement. */
