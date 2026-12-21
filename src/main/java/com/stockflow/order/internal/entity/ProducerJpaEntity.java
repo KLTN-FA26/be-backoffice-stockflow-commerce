@@ -57,7 +57,7 @@ public class ProducerJpaEntity extends BaseEntity {
     @Column(name = "note", length = 500)
     private String note;
 
-    /** V20270421000200: where it prints; null for producers registered before it was asked. */
+    /** V20270421000220: where it prints; null for producers registered before it was asked. */
     @Column(name = "address", length = 500)
     private String address;
 

@@ -15,7 +15,7 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * {@code ordering.pricing_request_line} (V20270421000100): a line of a pricing request, written with it and never
+ * {@code ordering.pricing_request_line} (V20270421000210): a line of a pricing request, written with it and never
  * changed ({@code tg_pricing_request_line_append_only}, {@code tg_pricing_request_line_born_with_request}) - hence
  * {@link Immutable}: Hibernate never issues an update of it. The association to the request tells the insert sorter
  * ({@code order_inserts}) that the request is inserted first.
