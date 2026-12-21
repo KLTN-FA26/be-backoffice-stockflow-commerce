@@ -463,7 +463,7 @@ SELECT pg_temp.expect_true('FP1c a frame of 60 and of 60.00 give the same finger
             = product.print_rule_fingerprint(rule || '{"frameWidthMm": 60.00}') FROM qa_rule));
 SELECT pg_temp.expect_true('FP1d bleed is in the fingerprint',
     (SELECT product.print_rule_fingerprint(rule)
-            <> product.print_rule_fingerprint(rule || '{"bleedMm": 0}') FROM qa_rule));
+            <> product.print_rule_fingerprint(rule || '{"bleedMm": 5}') FROM qa_rule));
 SELECT pg_temp.expect_true('FP1e names, the note, the type and the sources are not',
     (SELECT product.print_rule_fingerprint(rule)
             = product.print_rule_fingerprint(rule || '{"methodName": "x", "customerNote": "y", "productTypeCode": "Z", "sources": {}}')
@@ -472,7 +472,7 @@ SELECT pg_temp.expect_true('FP1f an absent value and JSON null are both "-"',
     (SELECT product.print_rule_fingerprint(rule - 'seamMode') = product.print_rule_fingerprint(rule) FROM qa_rule));
 SELECT pg_temp.expect_true('FP2 the canonical string of the demo rule, by hand',
     (SELECT product.print_rule_fingerprint(rule) = encode(sha256(convert_to(
-        'print-rule/1|SCREEN|ONE_SIDE|SPOT|3|true|true|true|SOLID|0.35|8.00|0.50|10.00|true|BLOCK|FLAT_DEVELOPED|60.00|-|-|-|3.00|3.00|3.00|3.00',
+        'print-rule/1|SCREEN|ONE_SIDE|SPOT|3|true|true|true|SOLID|0.35|8.00|0.50|10.00|true|BLOCK|RECT_MEDIAN|60.00|-|-|-|3.00|3.00|3.00|0.00',
         'UTF8')), 'hex') FROM qa_rule));
 SELECT pg_temp.expect_true('FP3 the demo template offers SCREEN one side, not SCREEN all round (no paper cell)',
     product.effective_print_rule(md5('demo:wf02:template:LY-GIAY-DEMO-12OZ')::uuid, 'SCREEN', 'ONE_SIDE') IS NOT NULL

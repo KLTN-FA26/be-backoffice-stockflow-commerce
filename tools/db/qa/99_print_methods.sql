@@ -442,9 +442,10 @@ SELECT pg_temp.expect_true('SD2b every switched-on exception, with its cell, has
                  AND coalesce(x.seam_mode, r.seam_mode) IS NULL)
              OR (product.print_shape_of(ct.model_params_json ->> 'kind') = 'BAG'
                  AND (x.frame_width_mm IS NOT NULL OR x.frame_height_mm IS NOT NULL OR x.seam_mode IS NOT NULL)))));
-SELECT pg_temp.expect_true('SD3 the bleed defaults: plastic cups 0, paper cups and bags 3 mm',
+SELECT pg_temp.expect_true('SD3 the bleed defaults: plastic cups 0, paper cups and bags 3 mm, screen 0 (V20270421000200)',
     NOT EXISTS (SELECT 1 FROM product.print_method_rules r
                   JOIN product.print_product_types t ON t.id = r.print_product_type_id
+                  JOIN product.print_methods m ON m.id = r.print_method_id
                  WHERE r.created_by = 'flyway'
-                   AND r.bleed_mm <> CASE WHEN t.code IN ('CUP_PET', 'CUP_PP') THEN 0 ELSE 3 END));
+                   AND r.bleed_mm <> CASE WHEN t.code IN ('CUP_PET', 'CUP_PP') OR m.code = 'SCREEN' THEN 0 ELSE 3 END));
 ROLLBACK;

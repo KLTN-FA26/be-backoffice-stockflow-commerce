@@ -8,6 +8,7 @@ import com.stockflow.common.security.CurrentUserProvider;
 import com.stockflow.common.security.DataScope;
 import com.stockflow.common.storage.UploadInspection;
 import com.stockflow.contracts.DesignBatchSubmittedForReview;
+import com.stockflow.design.internal.domain.PrintArtwork;
 import com.stockflow.design.internal.domain.PrintSurface;
 import com.stockflow.inventory.api.UomConversionDraft;
 import com.stockflow.inventory.api.UomConversionService;
@@ -119,7 +120,9 @@ class DesignSubmissionIntegrationTest {
         mvc.perform(post(base + "/" + templateId + "/activation").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"version\":" + template.get("version") + "}")).andExpect(status().isOk());
         var config = printConfigs.byId(UUID.fromString(templateId)).orElseThrow();
-        surface = PrintSurface.of(config.model(), config.printAreas().get(0));
+        surface = PrintSurface.of(config.model(), config.printAreas().get(0),
+                // The cup is printed by screen, whose tapered-cup artwork is a rectangle (V20270421000200).
+                PrintArtwork.RECT_MEDIAN);
         // The carton a customer orders in (B25): without it the design cannot be submitted.
         units.add(new Sku(sku), new UomConversionDraft("CARTON", 50, new BigDecimal("4.2"), new BigDecimal("60"),
                 new BigDecimal("40"), new BigDecimal("35"), true));
@@ -379,7 +382,7 @@ class DesignSubmissionIntegrationTest {
                 .andExpect(jsonPath("$.details.designs[0].issues[0].rule").value("PRINT_FILE_PAGE_SIZE"))
                 .andExpect(jsonPath("$.details.designs[0].issues[0].level").value("BLOCK"))
                 .andExpect(jsonPath("$.details.designs[0].issues[0].surfaceCode").value("BODY"))
-                .andExpect(jsonPath("$.details.designs[0].issues[0].values.artwork").value("FLAT_DEVELOPED"))
+                .andExpect(jsonPath("$.details.designs[0].issues[0].values.artwork").value("RECT_MEDIAN"))
                 .andExpect(jsonPath("$.details.designs[0].issues[0].values.actualWidthMm").value(210.0))
                 .andExpect(jsonPath("$.details.designs[0].issues[0].values.expectedWidthMm")
                         .value(Math.round(surface.flatWidth() * 100) / 100.0))

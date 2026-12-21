@@ -14,6 +14,7 @@ import com.stockflow.common.storage.FileTransfers;
 import com.stockflow.common.storage.UploadInspection;
 import com.stockflow.contracts.DesignReviewed;
 import com.stockflow.design.api.DesignService;
+import com.stockflow.design.internal.domain.PrintArtwork;
 import com.stockflow.design.internal.domain.PrintSurface;
 import com.stockflow.inventory.api.UomConversionDraft;
 import com.stockflow.inventory.api.UomConversionService;
@@ -127,6 +128,8 @@ class DesignReviewIntegrationTest {
     private String logo;
     private String taxCode;
     private PrintSurface surface;
+    /** The same wall as flexo lays it out: the unrolled sector (FLAT_DEVELOPED), printed on a flat sheet. */
+    private PrintSurface fan;
 
     @BeforeEach
     void aSubmittedDesign() throws Exception {
@@ -158,7 +161,10 @@ class DesignReviewIntegrationTest {
         mvc.perform(post(base + "/" + templateId + "/activation").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"version\":" + template.get("version") + "}")).andExpect(status().isOk());
         var config = printConfigs.byId(UUID.fromString(templateId)).orElseThrow();
-        surface = PrintSurface.of(config.model(), config.printAreas().get(0));
+        surface = PrintSurface.of(config.model(), config.printAreas().get(0),
+                // The cup is printed by screen, whose tapered-cup artwork is a rectangle (V20270421000200).
+                PrintArtwork.RECT_MEDIAN);
+        fan = PrintSurface.of(config.model(), config.printAreas().get(0));
         units.add(new Sku(sku), new UomConversionDraft("CARTON", 50, new BigDecimal("4.2"), new BigDecimal("60"),
                 new BigDecimal("40"), new BigDecimal("35"), true));
         taxCode = Long.toString(java.util.concurrent.ThreadLocalRandom.current().nextLong(1_000_000_000L,
@@ -862,10 +868,12 @@ class DesignReviewIntegrationTest {
                 .get("checksum").asText();
         mvc.perform(get("/api/v1/designs/" + design))
                 .andExpect(jsonPath("$.data.print.methodCode").value(option.methodCode()));
-        // The files were rendered under the old method: rendered again, then submitted again, through Sales.
+        // The files were rendered under the old method: rendered again, then submitted again, through Sales - laid out
+        // as the new method lays a tapered cup out.
+        PrintSurface page = PrintArtwork.RECT_MEDIAN.equals(option.taperedCupArtwork()) ? surface : fan;
         upload("CUSTOMER_PREVIEW", "preview.png", "image/png", png(8, 8), checksum);
         upload("PRINT_READY", "print.pdf", "application/pdf",
-                PrintReadyPdf.paperCup(surface.flatWidth(), surface.flatHeight()),
+                PrintReadyPdf.paperCup(page.flatWidth(), page.flatHeight()),
                 checksum);
         upload("TECHNICAL_SPEC", "spec.pdf", "application/pdf", pdf(210, 297), checksum);
         String again = resubmit();
@@ -1048,7 +1056,7 @@ class DesignReviewIntegrationTest {
                 .andExpect(status().isOk())).get("checksum").asText();
         upload("CUSTOMER_PREVIEW", "preview.png", "image/png", png(8, 8), checksum);
         upload("PRINT_READY", "print.pdf", "application/pdf",
-                PrintReadyPdf.paperCup(surface.flatWidth(), surface.flatHeight()), checksum);
+                PrintReadyPdf.paperCup(fan.flatWidth(), fan.flatHeight()), checksum);
         upload("TECHNICAL_SPEC", "spec.pdf", "application/pdf", pdf(210, 297), checksum);
         String again = resubmit();
         SalesForwarding.forwardAll(salesReviews, jdbc, again);
