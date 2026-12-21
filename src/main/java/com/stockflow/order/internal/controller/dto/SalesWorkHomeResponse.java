@@ -55,8 +55,8 @@ public record SalesWorkHomeResponse(
             String customerCode,
             @Schema(description = "ROUTING (the coordinator chooses the warehouse and producers) or COSTING (the "
                     + "Accountant enters the costs)") String step,
-            @Schema(description = "The role that holds the step: PRODUCTION_COORDINATOR for ROUTING, ACCOUNTANT for "
-                    + "COSTING") String holderRole,
+            @Schema(description = "Code of the role that holds the step: the production coordinator's for ROUTING, "
+                    + "the accountant's for COSTING") String holderRole,
             @Schema(description = "Always null today: a step is held by a role, not assigned to a person")
             UUID assigneeUserId,
             @Schema(description = "Always null today, as assigneeUserId") String assigneeName,
