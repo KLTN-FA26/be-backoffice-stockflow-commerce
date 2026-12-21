@@ -14,6 +14,9 @@ public enum SessionEndReason {
     ACCOUNT_LOCKED,
     /** An administrator disabled the account. */
     ACCOUNT_DISABLED,
-    /** An administrator set a new password; whoever held the old one must not stay signed in. */
+    /**
+     * An administrator set a new password, or the owner reset it from a reset e-mail; whoever held the old one must
+     * not stay signed in.
+     */
     PASSWORD_RESET
 }

@@ -202,6 +202,9 @@ public class ResourceServerSecurityConfig {
                         // A Sales-invited contact has no password yet; the invitation token in the
                         // body is the credential (SCRUM-450). POST only: nothing else lives there.
                         .requestMatchers(HttpMethod.POST, "/api/v1/customers/portal-activation").permitAll()
+                        // Forgot password: the customer cannot sign in, the reset link is the authorisation.
+                        .requestMatchers(HttpMethod.POST, "/api/v1/customers/password-reset-requests",
+                                "/api/v1/customers/password-reset").permitAll()
                         // The public "open a business account" form (sales-owner plan 10.7): a business that is not a
                         // customer yet has no account. Rate-limited per address, a honeypot field, and one answer for
                         // every outcome, checked by the endpoint. POST only.

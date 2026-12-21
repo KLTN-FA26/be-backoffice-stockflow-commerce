@@ -61,6 +61,21 @@ class NotificationSender {
     }
 
     /**
+     * The password reset link, in Vietnamese like the invitation. Never logs the link and sends no idempotency key:
+     * asking again is a new link with a new secret.
+     */
+    void sendPasswordReset(com.stockflow.notification.api.PasswordResetMail reset) {
+        var messages = ResourceBundle.getBundle("i18n.messages", Locale.forLanguageTag("vi"));
+        transport.send(new Email(mailFrom, List.of(reset.recipient()), null,
+                messages.getString("password.reset.mail.subject"),
+                messages.getString("password.reset.mail.body").formatted(
+                        reset.contactName() == null ? "" : reset.contactName(),
+                        reset.resetUrl(),
+                        INVITATION_EXPIRY.format(reset.expiresAt())),
+                null, null, "password_reset"));
+    }
+
+    /**
      * The contract signing code, in Vietnamese. Like the portal invitation it carries a secret, so it is never logged
      * and sends no idempotency key: a resend is a new code, never a replay of the old one.
      */

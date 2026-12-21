@@ -918,6 +918,13 @@ stockflow:
     # appended as a URL fragment, which browsers never send to a server. Blank switches invitations
     # off (503 PORTAL_INVITATION_UNAVAILABLE) rather than failing startup. Set it per deployment.
     portal-activation-url: ${PORTAL_ACTIVATION_URL:}
+    # Where the password reset e-mail sends a storefront customer; the token is appended as a URL fragment. Blank
+    # switches "forgot password" off (503 PASSWORD_RESET_UNAVAILABLE, alike for every address). Set it per deployment.
+    password-reset-url: ${PASSWORD_RESET_URL:}
+    password-reset:
+      # The reset e-mail's own switch, ON by default: the customer order mail switch (off) must not silence it, since
+      # a reset link nobody receives leaves the customer locked out.
+      mail-enabled: ${PASSWORD_RESET_EMAIL_ENABLED:true}
 
   geo:
     # Address suggestions while an address is typed (kltn-docs 18 BR-13): Goong's place API, called from this server so
@@ -936,6 +943,10 @@ stockflow:
       # How long an invitation link works, and how soon Sales may replace an open one.
       lifetime: ${PORTAL_INVITATION_LIFETIME:PT72H}
       resend-cooldown: ${PORTAL_INVITATION_RESEND_COOLDOWN:PT1M}
+    password-reset:
+      # How long a reset link works (at most a day), and how soon asking again sends a new one.
+      lifetime: ${PASSWORD_RESET_LIFETIME:PT30M}
+      cooldown: ${PASSWORD_RESET_COOLDOWN:PT1M}
 
   fulfillment:
     load-planning:

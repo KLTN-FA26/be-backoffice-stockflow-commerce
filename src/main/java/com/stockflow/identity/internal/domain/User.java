@@ -209,6 +209,25 @@ public final class User extends AggregateRoot {
         this.lockedUntil = null;
     }
 
+    /**
+     * The owner proved they read the account's mailbox and chose this password (self-service reset). It is a
+     * permanent password, not a temporary one, and like an administrator's reset it ends a wrong-password lock: the
+     * person locked out is the one this exists for. Only an ACTIVE account that already has a password may reset -
+     * an account still waiting for activation is activated from its invitation, not here.
+     *
+     * @throws BusinessException {@code PASSWORD_RESET_INVALID}, alike for every refusal
+     */
+    public void resetOwnPassword(String newHash) {
+        if (awaitingActivation() || status != UserStatus.ACTIVE) {
+            throw new BusinessException(ErrorCode.PASSWORD_RESET_INVALID);
+        }
+        this.passwordHash = requireNonBlank(newHash, "passwordHash");
+        this.mustChangePassword = false;
+        this.temporaryPasswordSetAt = null;
+        this.failedLoginCount = 0;
+        this.lockedUntil = null;
+    }
+
     public void updateProfile(String email, String fullName) {
         if (email != null) {
             this.email = normaliseEmail(email);

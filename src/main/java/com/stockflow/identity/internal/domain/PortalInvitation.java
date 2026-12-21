@@ -66,7 +66,7 @@ public final class PortalInvitation {
         this.version = version;
     }
 
-    public static PortalInvitation issue(UUID id, PortalInvitationToken token, UUID issuedBy,
+    public static PortalInvitation issue(UUID id, AccountLinkToken token, UUID issuedBy,
                                          Instant now, Duration lifetime) {
         Objects.requireNonNull(token, "token");
         if (lifetime == null || lifetime.compareTo(Duration.ofMinutes(1)) < 0) {
@@ -86,14 +86,14 @@ public final class PortalInvitation {
     }
 
     /** Open, within its lifetime (the expiry instant is already too late), and this token. Constant time. */
-    public boolean redeemableBy(PortalInvitationToken token, Instant now) {
+    public boolean redeemableBy(AccountLinkToken token, Instant now) {
         return isOpen() && token.userId().equals(userId) && !now.isBefore(issuedAt) && now.isBefore(expiresAt)
                 && MessageDigest.isEqual(tokenDigest.getBytes(StandardCharsets.US_ASCII),
                         token.digest().getBytes(StandardCharsets.US_ASCII));
     }
 
     /** @throws BusinessException {@code PORTAL_INVITATION_INVALID}, alike for every reason */
-    public void consume(PortalInvitationToken token, Instant now) {
+    public void consume(AccountLinkToken token, Instant now) {
         if (!redeemableBy(token, now)) throw new BusinessException(ErrorCode.PORTAL_INVITATION_INVALID);
         consumedAt = now;
     }

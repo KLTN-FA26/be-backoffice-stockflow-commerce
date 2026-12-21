@@ -39,6 +39,12 @@ class NotificationServiceImpl implements NotificationService {
 
     @Override
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public void sendPasswordReset(com.stockflow.notification.api.PasswordResetMail mail) {
+        sender.sendPasswordReset(mail);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public void sendContractSignOtp(ContractSignOtpMail mail) {
         sender.sendContractSignOtp(mail);
     }

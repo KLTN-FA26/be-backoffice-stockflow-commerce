@@ -22,7 +22,7 @@ class PortalInvitationTest {
 
     private final UUID userId = UUID.randomUUID();
 
-    private PortalInvitation issued(PortalInvitationToken token, Instant at) {
+    private PortalInvitation issued(AccountLinkToken token, Instant at) {
         return PortalInvitation.issue(UUID.randomUUID(), token, null, at, LIFETIME);
     }
 
@@ -30,23 +30,23 @@ class PortalInvitationTest {
     void tokenIsCanonicalNamesItsAccountAndIsRedacted() {
         var values = new HashSet<String>();
         for (int i = 0; i < 100; i++) {
-            var token = PortalInvitationToken.generate(userId);
+            var token = AccountLinkToken.generate(userId);
             assertThat(token.value()).matches("[A-Za-z0-9_-]{64}");
             assertThat(token.digest()).matches("[0-9a-f]{64}");
-            var parsed = PortalInvitationToken.parse(token.value()).orElseThrow();
+            var parsed = AccountLinkToken.parse(token.value()).orElseThrow();
             assertThat(parsed.userId()).isEqualTo(userId);
             assertThat(parsed.digest()).isEqualTo(token.digest());
             assertThat(token.toString()).doesNotContain(token.value()).contains("REDACTED");
             assertThat(values.add(token.value())).isTrue();
         }
         for (String bad : new String[]{null, "", "short", "A".repeat(63) + "=", "A".repeat(65), "A".repeat(63) + "+"}) {
-            assertThat(PortalInvitationToken.parse(bad)).isEmpty();
+            assertThat(AccountLinkToken.parse(bad)).isEmpty();
         }
     }
 
     @Test
     void anInvitationKeepsOnlyTheDigestAndWorksOnceWithinItsLifetime() {
-        var token = PortalInvitationToken.generate(userId);
+        var token = AccountLinkToken.generate(userId);
         PortalInvitation invitation = issued(token, NOW);
         assertThat(invitation.tokenDigest()).isEqualTo(token.digest()).isNotEqualTo(token.value());
         assertThat(invitation.toString()).doesNotContain(token.value()).doesNotContain(token.digest());
@@ -59,7 +59,7 @@ class PortalInvitationTest {
 
     @Test
     void expiryIsExclusiveAndAWrongOrForeignTokenFailsAlike() {
-        var token = PortalInvitationToken.generate(userId);
+        var token = AccountLinkToken.generate(userId);
         for (Instant at : new Instant[]{NOW.minusSeconds(1), NOW.plus(LIFETIME), NOW.plus(LIFETIME).plusSeconds(1)}) {
             PortalInvitation invitation = issued(token, NOW);
             expect(ErrorCode.PORTAL_INVITATION_INVALID, () -> invitation.consume(token, at));
@@ -67,15 +67,15 @@ class PortalInvitationTest {
         }
         PortalInvitation invitation = issued(token, NOW);
         expect(ErrorCode.PORTAL_INVITATION_INVALID,
-                () -> invitation.consume(PortalInvitationToken.generate(userId), NOW.plusSeconds(1)));
+                () -> invitation.consume(AccountLinkToken.generate(userId), NOW.plusSeconds(1)));
         expect(ErrorCode.PORTAL_INVITATION_INVALID,
-                () -> invitation.consume(PortalInvitationToken.generate(UUID.randomUUID()), NOW.plusSeconds(1)));
+                () -> invitation.consume(AccountLinkToken.generate(UUID.randomUUID()), NOW.plusSeconds(1)));
         invitation.consume(token, NOW.plus(LIFETIME).minusSeconds(1));
     }
 
     @Test
     void resendWaitsForTheCooldownUnlessTheInvitationExpiredAndARevokedOneNeverRedeems() {
-        var token = PortalInvitationToken.generate(userId);
+        var token = AccountLinkToken.generate(userId);
         PortalInvitation open = issued(token, NOW);
         expect(ErrorCode.RATE_LIMITED, () -> open.revokeForResend(NOW.plusSeconds(30), COOLDOWN));
         assertThat(open.isOpen()).isTrue();
@@ -85,7 +85,7 @@ class PortalInvitationTest {
         assertThatThrownBy(() -> open.revokeForResend(NOW.plus(LIFETIME), COOLDOWN))
                 .isInstanceOf(IllegalStateException.class);
 
-        PortalInvitation expired = issued(PortalInvitationToken.generate(userId), NOW);
+        PortalInvitation expired = issued(AccountLinkToken.generate(userId), NOW);
         expired.revokeForResend(NOW.plus(LIFETIME), Duration.ofDays(10));
         assertThat(expired.isOpen()).isFalse();
     }
