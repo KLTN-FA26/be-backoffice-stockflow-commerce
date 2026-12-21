@@ -134,6 +134,17 @@ class CustomerEmailRetry {
     }
 
     /**
+     * Quote follow-up A1: the reminder before a quote's validity ends, retried like the sending it follows up. The bell
+     * posts nothing twice.
+     */
+    @org.springframework.beans.factory.annotation.Autowired
+    public void quoteExpiryReminders(QuoteValidityNotificationListener validity,
+                                     SalesDocumentEmailComposer documentComposer) {
+        routes.add(route(QuoteValidityNotificationListener.class, com.stockflow.contracts.QuoteExpiringSoon.class,
+                event -> Optional.of(documentComposer.quoteExpiring(event)), validity::on));
+    }
+
+    /**
      * One event type a customer-mail listener handles: how to read its publications back, which message it calls for,
      * and the listener method that sends it.
      */
