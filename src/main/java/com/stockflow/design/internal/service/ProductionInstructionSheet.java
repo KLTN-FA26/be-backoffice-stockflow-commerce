@@ -22,7 +22,10 @@ import com.stockflow.common.document.SellerLetterhead;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stockflow.design.api.DesignPrint;
 import com.stockflow.design.internal.domain.DesignSnapshotPrint;
+import com.stockflow.design.internal.domain.PrintArtwork;
+import com.stockflow.design.internal.domain.PrintSurface;
 import com.stockflow.inventory.api.UomConversion;
+import com.stockflow.product.api.CupModel;
 import com.stockflow.product.api.PrintArea;
 import com.stockflow.product.api.PrintConfig;
 import org.springframework.stereotype.Component;
@@ -32,8 +35,11 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
 import java.util.ResourceBundle;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * The production instruction issued with an approved design (kltn-docs 12 §4.5; plan D2): the paper the print shop
@@ -68,15 +74,15 @@ class ProductionInstructionSheet {
     /**
      * What the sheet states. {@code carton} is null when the variant has none (preflight refuses that already).
      * {@code printPages} is how many pages the stamped print file has: one per print area.
-     * {@code approvedBy} is the approver's account: the design module does not read staff names, and the account is
-     * what the audit trail is searched by. {@code print} is what the design is approved to be printed with, frozen
+     * {@code approvedBy} is the approver's account and {@code approvedByName} their name, which the sheet prints - a
+     * paper names a person, not an id (FE rule 17b); the account stands in only when no name is known. {@code print} is what the design is approved to be printed with, frozen
      * into its snapshot in the same step, and {@code printMethodName} that method's name; {@code layoutDocument} is the
      * approved layout, whose inks the sheet lists (none for a layout that declares none).
      */
     record Facts(String customerSku, String productName, String sourceSku, PrintConfig template,
                  UomConversion carton, String layoutChecksum, String printFileChecksum, UUID approvedBy,
-                 Instant approvedAt, int printPages, DesignSnapshotPrint print, String printMethodName,
-                 String layoutDocument) {
+                 String approvedByName, Instant approvedAt, int printPages, DesignSnapshotPrint print, String printMethodName,
+                 String layoutDocument, List<PrintArtwork.Page> pages) {
     }
 
     byte[] render(Facts facts) {
@@ -109,6 +115,9 @@ class ProductionInstructionSheet {
                 product.add(field(t, "design.instruction.overLimit", print.overLimitReason()));
             }
         }
+        Map<String, PrintArtwork.Page> pages = facts.pages() == null ? Map.of() : facts.pages().stream()
+                .collect(Collectors.toMap(PrintArtwork.Page::surfaceCode, page -> page, (a, b) -> a));
+        artworkForm(t, template, pages).ifPresent(product::add);
         if (facts.carton() != null) {
             UomConversion carton = facts.carton();
             product.add(field(t, "design.instruction.carton", t.getString("design.instruction.cartonValue")
@@ -121,8 +130,14 @@ class ProductionInstructionSheet {
         List<List<Cell>> rows = new ArrayList<>();
         int no = 0;
         for (PrintArea area : template.printAreas()) {
+            // The print file's page for the area under the approved method - the size the shop prepresses, as
+            // PrintArtwork checked it - not the area as configured, which for a tapered cup is the sector's box.
+            PrintArtwork.Page page = pages.get(area.code());
+            String size = page == null ? mm(area.widthMm()) + " x " + mm(area.heightMm())
+                    : mm(page.widthMm()) + " x " + mm(page.heightMm()) + (page.bleedMm() > 0
+                            ? " " + t.getString("design.instruction.area.bleed").formatted(mm(page.bleedMm())) : "");
             rows.add(List.of(Cell.of(String.valueOf(++no)), Cell.of(area.code()), Cell.bold(area.name()),
-                    Cell.of(mm(area.widthMm()) + " x " + mm(area.heightMm()))));
+                    Cell.of(size)));
         }
         blocks.add(new Table(List.of(new Column(t.getString("document.goods.no"), 30, Align.CENTRE),
                 new Column(t.getString("design.instruction.area.code"), 80, Align.LEFT),
@@ -134,7 +149,9 @@ class ProductionInstructionSheet {
                 field(t, "design.instruction.layoutChecksum", facts.layoutChecksum()),
                 field(t, "design.instruction.printFileChecksum", facts.printFileChecksum()),
                 field(t, "design.instruction.approvedAt", DocumentFormats.moment(facts.approvedAt())),
-                field(t, "design.instruction.approved", String.valueOf(facts.approvedBy()))), 0));
+                field(t, "design.instruction.approved", facts.approvedByName() != null
+                        && !facts.approvedByName().isBlank() ? facts.approvedByName()
+                        : String.valueOf(facts.approvedBy()))), 0));
         // Which output intent PrintReadyStamp embedded, and whether it is still the interim one (B35).
         blocks.add(Paragraph.of(t.getString(intent.interim() ? "design.instruction.pdfxInterim"
                 : "design.instruction.pdfx").formatted(intent.outputConditionIdentifier())).after(6));
@@ -147,6 +164,31 @@ class ProductionInstructionSheet {
         return BusinessDocument.draw(fonts, Layout.commercial(DocumentParts.ACCENT, facts.customerSku(),
                         head.name(), t.getString("document.page"), null),
                 t.getString("design.instruction.title") + " " + facts.customerSku(), blocks);
+    }
+
+    /**
+     * How a tapered cup's wall is laid out in the print file, for the shop to bend it right (owner decision N1): the
+     * rectangle along the median circumference it bends to the cone in prepress, or the sector printed flat and formed.
+     * A straight cup or a bag has one form and says nothing.
+     */
+    private static Optional<Field> artworkForm(ResourceBundle t, PrintConfig template,
+                                               Map<String, PrintArtwork.Page> pages) {
+        if (!(template.model() instanceof CupModel cup) || template.printAreas().isEmpty()) {
+            return Optional.empty();
+        }
+        PrintArea area = template.printAreas().get(0);
+        PrintArtwork.Page page = pages.get(area.code());
+        if (page == null || !PrintSurface.of(cup, area).sector()) {
+            return Optional.empty();
+        }
+        if (!PrintArtwork.RECT_MEDIAN.equals(page.form())) {
+            return Optional.of(field(t, "design.instruction.artwork",
+                    t.getString("design.instruction.artwork.FLAT_DEVELOPED")));
+        }
+        int[] stretch = PrintArtwork.medianStretchPct(cup);
+        return Optional.of(field(t, "design.instruction.artwork", t.getString(
+                "design.instruction.artwork.RECT_MEDIAN").formatted(mm(page.widthMm()), mm(page.heightMm()),
+                stretch[0], stretch[1])));
     }
 
     private static Field field(ResourceBundle t, String key, String value) {

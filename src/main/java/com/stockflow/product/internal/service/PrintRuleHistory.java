@@ -38,7 +38,15 @@ public class PrintRuleHistory {
 
     /** What a history row is about: the ids {@code ck_print_rule_changes_subject} asks of its tier. */
     public record Subject(PrintRuleTier tier, UUID printMethodId, UUID printProductTypeId, UUID variantId,
-                          PrintLayout layout) {
+                          PrintLayout layout, UUID printMaterialId) {
+
+        Subject(PrintRuleTier tier, UUID printMethodId, UUID printProductTypeId, UUID variantId, PrintLayout layout) {
+            this(tier, printMethodId, printProductTypeId, variantId, layout, null);
+        }
+
+        public static Subject material(UUID materialId) {
+            return new Subject(PrintRuleTier.MATERIAL, null, null, null, null, materialId);
+        }
 
         public static Subject method(UUID methodId) {
             return new Subject(PrintRuleTier.METHOD, methodId, null, null, null);
@@ -123,7 +131,8 @@ public class PrintRuleHistory {
         private void add(Subject s, PrintRuleChangeAction action, Map<String, Object> before,
                          Map<String, Object> after) {
             rows.add(new PrintRuleChange(Identifiers.newId(), id, s.tier(), action, s.printMethodId(),
-                    s.printProductTypeId(), s.variantId(), s.layout(), before, after, reason, actor, at));
+                    s.printProductTypeId(), s.variantId(), s.layout(), before, after, reason, actor, at,
+                    s.printMaterialId()));
         }
     }
 }

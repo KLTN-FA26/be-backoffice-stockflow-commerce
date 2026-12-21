@@ -64,6 +64,18 @@ public final class PrintRuleRows {
         return row;
     }
 
+    public static Map<String, Object> of(PrintMaterial material) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("code", material.code());
+        row.put("name", material.name());
+        row.put("shape", material.shape().name());
+        row.put("tone", material.tone().name());
+        row.put("customerNote", material.customerNote());
+        row.put("status", material.status().name());
+        row.put("sortOrder", material.sortOrder());
+        return row;
+    }
+
     public static Map<String, Object> of(PrintVariantRule rule) {
         Map<String, Object> row = new LinkedHashMap<>();
         row.put("variantId", rule.variantId().toString());

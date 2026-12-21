@@ -12,14 +12,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 class PrintProductTypeTest {
 
     @Test
-    void aMaterialIsAModelCodeOfTheTypesShape() {
+    void aMaterialIsAWellFormedModelCodeListedOnce() {
         PrintProductType pet = PrintProductType.create(UUID.randomUUID(), "CUP_PET", PrintShape.CUP, "Ly nhựa PET",
                 30, List.of("pet-clear"));
         assertThat(pet.materials()).containsExactly("pet-clear");
         refusedAt(() -> PrintProductType.create(UUID.randomUUID(), "CUP_X", PrintShape.CUP, "X", 0,
                 List.of("PET Clear")), "materials[0]");
-        refusedAt(() -> PrintProductType.create(UUID.randomUUID(), "CUP_X", PrintShape.CUP, "X", 0,
-                List.of("pet-clear", "kraft-brown")), "materials[1]");
+        // Which codes exist, and for which shape, is data (product.print_materials): the service checks it.
+        assertThat(PrintProductType.create(UUID.randomUUID(), "CUP_X", PrintShape.CUP, "X", 0,
+                List.of("paper-silver")).materials()).containsExactly("paper-silver");
         refusedAt(() -> PrintProductType.create(UUID.randomUUID(), "CUP_X", PrintShape.CUP, "X", 0,
                 List.of("pp", "pp")), "materials[1]");
     }

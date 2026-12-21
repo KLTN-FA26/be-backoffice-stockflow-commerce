@@ -162,7 +162,8 @@ class PrintMethodController {
 
     @GetMapping("/changes")
     @Operation(summary = "The history of the print configuration, newest first",
-            description = "Every filter optional; tier METHOD, PRODUCT_TYPE, MATRIX_CELL, VARIANT_RULE, VARIANT_TYPE. "
+            description = "Every filter optional; tier METHOD, PRODUCT_TYPE, MATRIX_CELL, VARIANT_RULE, VARIANT_TYPE, "
+                    + "MATERIAL. "
                     + "Rows of one save share changeSetId.")
     @RequiresPermission(resource = ProductResources.PRINT_METHODS, action = Action.READ)
     public ApiResponse<PageResponse<PrintRuleChangeResponse>> changes(
@@ -171,11 +172,12 @@ class PrintMethodController {
             @RequestParam(required = false) UUID variantId,
             @RequestParam(required = false) String tier,
             @RequestParam(required = false) String printLayout,
+            @RequestParam(required = false) UUID printMaterialId,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "" + Pages.DEFAULT_PAGE_SIZE) int size) {
         PrintRuleChangeService.Filter filter = new PrintRuleChangeService.Filter(printMethodId, printProductTypeId,
                 variantId, PrintRuleWebMapper.parse(PrintRuleTier.class, tier, "tier"),
-                PrintRuleWebMapper.parse(PrintLayout.class, printLayout, "printLayout"));
+                PrintRuleWebMapper.parse(PrintLayout.class, printLayout, "printLayout"), printMaterialId);
         return ApiResponse.ok(Pages.toResponse(changes.changes(filter, page, size), mapper::toResponse));
     }
 

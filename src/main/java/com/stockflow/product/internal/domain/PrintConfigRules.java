@@ -40,8 +40,6 @@ public final class PrintConfigRules {
     /** The MIME types a design asset can be ({@code FileCategory.DESIGN_ASSET}); a template narrows them. */
     public static final Set<String> ASSET_TYPES = Set.of("image/png", "image/jpeg", "image/webp");
     /** kltn-docs 01 §4.10: paper, kraft, PET and PP (PP added 2026-12-02); the code is read from the {@code .glb}. */
-    public static final Set<String> CUP_MATERIALS = Set.of("paper-white", "kraft", "pet-clear", "pp");
-    public static final Set<String> BAG_MATERIALS = Set.of("kraft-brown", "kraft-white");
     /** A design asset is at most a design render's size; no template may allow more. */
     public static final int MAX_FILE_SIZE_MB = 50;
     /** The print resolution a template defaults to (open question B34). */
@@ -201,9 +199,7 @@ public final class PrintConfigRules {
             throw invalidTogether("NoBand", "The unprinted offsets leave no band to print on", "model.bandTopOffsetMm",
                     "model.bandBottomOffsetMm");
         }
-        if (cup.material() == null || !CUP_MATERIALS.contains(cup.material())) {
-            throw invalid("model.material", ONE_OF, "A cup's material is paper-white, kraft or pet-clear");
-        }
+        requireMaterialCode(cup.material());
     }
 
     private static void requireBag(BagModel bag) {
@@ -217,8 +213,17 @@ public final class PrintConfigRules {
             throw invalidTogether("NoPrintedHeight", "A bag's top fold and bottom margin leave no height to print on",
                     "model.topFoldMm", "model.bottomMarginMm");
         }
-        if (bag.material() == null || !BAG_MATERIALS.contains(bag.material())) {
-            throw invalid("model.material", ONE_OF, "A bag's material is kraft-brown or kraft-white");
+        requireMaterialCode(bag.material());
+    }
+
+    /**
+     * A material code's form; which codes exist, for which shape, is data ({@code product.print_materials}), checked
+     * by the service against the catalogue (product owner, 2026-12-20).
+     */
+    private static void requireMaterialCode(String material) {
+        if (material == null || !PrintMaterial.CODE.matcher(material).matches()) {
+            throw invalid("model.material", "Pattern",
+                    "A model's material is a print material code: lower-case letters and digits joined by hyphens");
         }
     }
 

@@ -54,16 +54,19 @@ public class PrintProductTypeService {
     private final VariantJpaRepository variants;
     private final PrintOptionService options;
     private final PrintRuleHistory history;
+    private final PrintMaterialService printMaterials;
 
     PrintProductTypeService(PrintProductTypeRepository types, PrintVariantTypeRepository manualTypes,
                             CustomizationTemplateJpaRepository templates, VariantJpaRepository variants,
-                            PrintOptionService options, PrintRuleHistory history) {
+                            PrintOptionService options, PrintRuleHistory history,
+                            PrintMaterialService printMaterials) {
         this.types = types;
         this.manualTypes = manualTypes;
         this.templates = templates;
         this.variants = variants;
         this.options = options;
         this.history = history;
+        this.printMaterials = printMaterials;
     }
 
     /** A type and how many variants belong to it now (manually or by the automatic match). */
@@ -137,6 +140,7 @@ public class PrintProductTypeService {
                     "Another print product type has the code " + type.code());
         }
         requireNameFree(type.name(), null);
+        requireMaterialsKnown(type, Set.of());
         requireMaterialsFree(type);
         PrintProductType saved = types.save(type);
         changes.created(PrintRuleHistory.Subject.productType(saved.id()), PrintRuleRows.of(saved));
@@ -157,6 +161,7 @@ public class PrintProductTypeService {
         PrintRuleHistory.ChangeSet changes = history.open(actor, note);
         PrintProductType type = locked(id);
         Map<String, Object> before = PrintRuleRows.of(type);
+        Set<String> hadMaterials = type.materials();
         String oldName = type.name();
         String newName = Objects.requireNonNullElse(name, oldName);
         type.update(version, newName, Objects.requireNonNullElse(sortOrder, type.sortOrder()),
@@ -164,6 +169,7 @@ public class PrintProductTypeService {
         if (!newName.equalsIgnoreCase(oldName)) {
             requireNameFree(newName, id);
         }
+        requireMaterialsKnown(type, hadMaterials);
         if (type.isActive()) {
             requireMaterialsFree(type);
         }
@@ -376,6 +382,19 @@ public class PrintProductTypeService {
             throw new BusinessException(ErrorCode.PRINT_PRODUCT_TYPE_NAME_TAKEN,
                     "Another print product type is named " + name,
                     List.of(new FieldError("name", "Another print product type is named " + name, "Taken")));
+        }
+    }
+
+    /**
+     * Each material is a print material of the type's shape (data, product owner 2026-12-20), ACTIVE unless the type
+     * already took it before it went INACTIVE.
+     */
+    private void requireMaterialsKnown(PrintProductType type, Set<String> had) {
+        List<String> materials = type.materials().stream().sorted().toList();
+        for (int i = 0; i < materials.size(); i++) {
+            String material = materials.get(i);
+            printMaterials.requireUsable(type.shape(), material, had.contains(material), "materials[" + i + "]",
+                    ErrorCode.PRINT_RULE_INVALID);
         }
     }
 

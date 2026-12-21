@@ -4,6 +4,7 @@ import com.stockflow.product.internal.controller.dto.EffectivePrintRulesResponse
 import com.stockflow.product.internal.controller.dto.PrintCellRequest;
 import com.stockflow.product.internal.controller.dto.PrintMethodRequest;
 import com.stockflow.product.internal.controller.dto.PrintMethodResponse;
+import com.stockflow.product.internal.controller.dto.PrintMaterialResponse;
 import com.stockflow.product.internal.controller.dto.PrintProductTypeResponse;
 import com.stockflow.product.internal.controller.dto.PrintRuleChangeResponse;
 import com.stockflow.product.internal.controller.dto.PrintTypeMemberResponse;
@@ -18,6 +19,7 @@ import com.stockflow.product.internal.domain.PrintInkMode;
 import com.stockflow.product.internal.domain.PrintLayout;
 import com.stockflow.product.internal.domain.PrintMethod;
 import com.stockflow.product.internal.domain.PrintMethodSpec;
+import com.stockflow.product.internal.domain.PrintMaterial;
 import com.stockflow.product.internal.domain.PrintProductType;
 import com.stockflow.product.internal.domain.PrintRuleResolver;
 import com.stockflow.product.internal.domain.PrintRules;
@@ -27,6 +29,7 @@ import com.stockflow.product.internal.domain.SeamMode;
 import com.stockflow.product.internal.domain.TaperedCupArtwork;
 import com.stockflow.product.internal.service.PrintMethodService;
 import com.stockflow.product.internal.service.PrintOptionService;
+import com.stockflow.product.internal.service.PrintMaterialService;
 import com.stockflow.product.internal.service.PrintProductTypeService;
 import com.stockflow.product.internal.service.PrintRuleChangeService;
 import com.stockflow.product.internal.service.PrintVariantRuleService;
@@ -126,7 +129,14 @@ class PrintRuleWebMapper {
         return new PrintRuleChangeResponse(c.id(), c.changeSetId(), c.tier().name(), c.action(), c.printMethodId(),
                 c.printMethodCode(), c.printProductTypeId(), c.printProductTypeCode(), c.variantId(),
                 c.variantSku(), name(c.layout()), c.before(), c.after(), c.reason(), c.changedAt(),
-                c.changedById(), c.changedByName());
+                c.changedById(), c.changedByName(), c.printMaterialId(), c.printMaterialCode());
+    }
+
+    PrintMaterialResponse toResponse(PrintMaterialService.View view) {
+        PrintMaterial m = view.material();
+        return new PrintMaterialResponse(m.id(), m.code(), m.shape().name(), m.name(), m.tone().name(),
+                m.customerNote(), m.sortOrder(), m.status().name(), m.version(), view.templateCount(),
+                view.typeCodes());
     }
 
     PrintProductTypeResponse toResponse(PrintProductTypeService.View view) {

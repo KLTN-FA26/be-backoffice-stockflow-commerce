@@ -1,7 +1,7 @@
 package com.stockflow.product.internal.domain;
 
 /**
- * Which of the five tiers of the print configuration a history row is about
+ * Which tier of the print configuration a history row is about
  * ({@code ck_print_rule_changes_tier}).
  */
 public enum PrintRuleTier {
@@ -9,5 +9,7 @@ public enum PrintRuleTier {
     PRODUCT_TYPE,
     MATRIX_CELL,
     VARIANT_RULE,
-    VARIANT_TYPE
+    VARIANT_TYPE,
+    /** A print material (product owner, 2026-12-20: materials are data). */
+    MATERIAL
 }

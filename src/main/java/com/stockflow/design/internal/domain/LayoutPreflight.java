@@ -1,5 +1,7 @@
 package com.stockflow.design.internal.domain;
 
+import com.stockflow.design.internal.typesetting.TextMetrics;
+import com.stockflow.product.api.CupModel;
 import com.stockflow.product.api.PrintArea;
 import com.stockflow.product.api.PrintConfig;
 import com.stockflow.product.api.PrintOption;
@@ -33,7 +35,7 @@ import java.util.Set;
  *       a number);</li>
  *   <li>{@code OUTSIDE_PRINT_AREA} - an image or a drawing reaches past the print area - or, under a print method, past
  *       its frames and the bleed beyond them - or covers none of it, unless it covers the whole area: that is a
- *       background, cut to the area; text anchored outside the area or the frames;</li>
+ *       background, cut to the area; a text whose lines (or, unmeasured, whose anchor) leave the area or the frames;</li>
  *   <li>{@code DPI_BELOW_MIN} - an image placed so large that it falls under the template's minimum resolution,
  *       counted from the pixel size the server measured, not the one the browser sent;</li>
  *   <li>{@code ASSET_INVALID} - an image that is not one of this design's, or no longer of a type or size the
@@ -52,6 +54,9 @@ import java.util.Set;
  *       REVIEW), or cannot be told (UNSURE: REVIEW when the estimate reaches the limit, else a NOTE);
  *       {@code IMAGES_NOT_ANALYSED} (REVIEW) - images past the number the server reads per submission;</li>
  *   <li>{@code SURFACE_NOT_IN_LAYOUT} - a bag face the layout does not print carries something;
+ *       {@code BACKGROUND_IN_FRAMES} (BLOCK) - a background on a cup printed in frames (one or two sides): the print
+ *       file is the whole band, so the background would run round the cup while the method prints only the frames
+ *       (owner decision 2026-12-21: a framed layout takes no background);
  *       {@code ON_SEAM} - an element on the seam of a cup printed all round: BLOCK on a gap or a glue strip, NOTE on an
  *       overlap; {@code CROSSES_SAFE_AREA} (NOTE) - an element past a safe line ({@link PrintFrames}). A background, and
  *       an element covering the whole area, are not checked against frames or the seam (V17);</li>
@@ -61,10 +66,10 @@ import java.util.Set;
  * </ul>
  *
  * <p>The geometry is the studio's own ({@code geometry/element.ts}, {@code preflight/rules/area.ts}), ported so that an
- * element is checked where the customer saw it. What it cannot check: the extent of text. Text is laid out by the
- * browser with its fonts; without their metrics the server cannot know how far a line reaches, so only the point a text
- * element is anchored at is checked, and its extent is left to the studio's own preflight and the coordinator's eye
- * (V13). Hidden elements are not printed and are not checked.</p>
+ * element is checked where the customer saw it. Text is laid out by the browser with its fonts; the server measures it
+ * with the studio's own widths ({@link TextMetrics}), so a line that runs past the area or a frame is caught here too.
+ * A text the table cannot measure (a font or a letter it does not hold) is checked at its anchor only, as before (V13).
+ * Hidden elements are not printed and are not checked.</p>
  *
  * <p>Each finding carries, besides its English message, the numbers behind it ({@code values}), so the studio can word
  * it in the customer's language.</p>
@@ -73,12 +78,21 @@ import java.util.Set;
  */
 public final class LayoutPreflight {
 
+    /** The cup layouts printed in frames, which take no background ({@code BACKGROUND_IN_FRAMES}). */
+    private static final Set<String> FRAMED_LAYOUTS = Set.of("ONE_SIDE", "TWO_SIDES");
+
     /** Outline points are tested this far inside the outline, so an element laid exactly on a boundary is not "over". */
     private static final double EDGE_TOLERANCE_MM = 0.001;
     /** Segments each straight edge is cut into when sampled: even, so every edge's midpoint is tested. */
     private static final int EDGE_SEGMENTS = 10;
     /** Points sampled along each of the top and bottom edges of an element wrapped round a cup. */
     private static final int WRAP_OUTLINE_SAMPLES = 16;
+
+    /** Share of a measured text's width the server lets pass, on top of {@link #TEXT_SLACK_MM}. */
+    private static final double TEXT_SLACK_SHARE = 0.01;
+
+    /** Millimetres of a measured text's width the server lets pass. */
+    private static final double TEXT_SLACK_MM = 0.2;
     private static final double MM_PER_INCH = 25.4;
 
     private LayoutPreflight() {
@@ -184,7 +198,7 @@ public final class LayoutPreflight {
         List<PlacedImage> images = placedImages(document);
         if (block != null) {
             boolean continuous = images.stream().anyMatch(image -> image.tone() == ImageTone.CONTINUOUS);
-            count = PrintColours.count(block, rule, template.model(), continuous, designIssues);
+            count = PrintColours.count(block, rule, template.material(), continuous, designIssues);
             if (readings.skipped() > 0) {
                 designIssues.add(new Issue("IMAGES_NOT_ANALYSED", Level.REVIEW, null, null, readings.skipped()
                         + " images were not read by the server: the coordinator checks their colours",
@@ -199,7 +213,10 @@ public final class LayoutPreflight {
             if (!(surfaces.get(area.code()) instanceof Map<?, ?> surface)) {
                 continue;
             }
-            PrintSurface flat = PrintSurface.of(template.model(), area);
+            // Measured on the surface of the method's artwork form, as the studio draws it (owner decision N1): under
+            // RECT_MEDIAN a tapered wall is the rectangle over the same u and v, not the sector.
+            PrintSurface flat = rule == null ? PrintSurface.of(template.model(), area)
+                    : PrintSurface.of(template.model(), area, rule.taperedCupArtwork());
             PrintFrames frames = block == null ? null : PrintFrames.of(rule, template.model(), area, flat);
             boolean painted = false;
             boolean background = false;
@@ -220,6 +237,12 @@ public final class LayoutPreflight {
                 issues.add(new Issue("SURFACE_NOT_IN_LAYOUT", Level.BLOCK, area.code(), null,
                         "The print layout does not print this face; move its content to a printed face",
                         PrintColours.values("printLayout", rule.printLayout())));
+            }
+            if (background && frames != null && frames.printed() && FRAMED_LAYOUTS.contains(rule.printLayout())
+                    && template.model() instanceof CupModel) {
+                issues.add(new Issue("BACKGROUND_IN_FRAMES", Level.BLOCK, area.code(), null,
+                        "This layout prints only its frames; a background would cover the whole body - remove it or "
+                                + "print all round", PrintColours.values("printLayout", rule.printLayout())));
             }
             issues.addAll(found);
             content |= painted;
@@ -243,7 +266,7 @@ public final class LayoutPreflight {
             return 0;
         }
         boolean continuous = placedImages(document).stream().anyMatch(image -> image.tone() == ImageTone.CONTINUOUS);
-        PrintColours.Count count = PrintColours.count(block, rule, template.model(), continuous,
+        PrintColours.Count count = PrintColours.count(block, rule, template.material(), continuous,
                 new ArrayList<>());
         return Math.max(count.plates() - count.colours(), 0);
     }
@@ -346,7 +369,7 @@ public final class LayoutPreflight {
                     Flip flip = new Flip(Boolean.TRUE.equals(element.get("flipX")),
                             Boolean.TRUE.equals(element.get("flipY")));
                     issues.addAll(areaIssues(code, id, surface, frames, placement, box, flip,
-                            Boolean.TRUE.equals(element.get("wrap"))));
+                            Boolean.TRUE.equals(element.get("wrap")), false));
                     if (context.printRules()) {
                         toneIssue(code, id, element, context).ifPresent(issues::add);
                         readingIssue(code, id, assetId, context).ifPresent(issues::add);
@@ -354,7 +377,7 @@ public final class LayoutPreflight {
                 }
                 case "drawing" -> {
                     issues.addAll(areaIssues(code, id, surface, frames, placement, strokeBox(element.get("strokes")),
-                            new Flip(false, false), false));
+                            new Flip(false, false), false, false));
                     if (context.printRules()) {
                         strokeIssue(code, id, element.get("strokes"), placement, background, context)
                                 .ifPresent(issues::add);
@@ -369,7 +392,10 @@ public final class LayoutPreflight {
                     if (allowed != null && !allowed.isEmpty() && !allowed.contains(fontCode)) {
                         issues.add(new Issue("FONT_NOT_ALLOWED", code, id, "The template does not allow this font"));
                     }
-                    issues.addAll(anchorIssues(code, id, surface, frames, placement));
+                    Box box = textBox(fontCode, element);
+                    issues.addAll(box == null ? anchorIssues(code, id, surface, frames, placement)
+                            : areaIssues(code, id, surface, frames, placement, box, new Flip(false, false),
+                                    Boolean.TRUE.equals(element.get("wrap")), true));
                     if (context.printRules()) {
                         issues.addAll(textIssues(code, id, element, placement, background, context));
                     }
@@ -529,10 +555,11 @@ public final class LayoutPreflight {
      * Where an element sits. {@code OUTSIDE_PRINT_AREA} when it covers none of the print area, or reaches past it
      * without covering all of it (an element covering the whole area is a background, cut to the area, and nothing more
      * is asked of it - V17). Under a print method the frames replace the area's edge: past them by more than the bleed
-     * is outside; then the seam, then the safe lines.
+     * is outside; then the seam, then the safe lines. A text, as the studio has it, is never a background, and its
+     * anchor is held to the area as well as its lines (C11).
      */
     private static List<Issue> areaIssues(String code, String id, PrintSurface surface, PrintFrames frames,
-                                          Placement placement, Box box, Flip flip, boolean wrap) {
+                                          Placement placement, Box box, Flip flip, boolean wrap, boolean text) {
         boolean wrapped = wrap && surface.sector();
         List<PrintSurface.Point> outline = pulledIn(outline(surface, placement, box, flip, wrapped));
         // On a sector the inner arc is concave: the middle of a straight edge leaves the area before its corners do.
@@ -542,10 +569,15 @@ public final class LayoutPreflight {
                     "The element lies outside the print area and would be cut off"));
         }
         // A background covers all of the area: what reaches past it is cut to the area, on purpose.
-        if (surface.areaSamples().stream().allMatch(p -> inPolygon(p, outline))) {
+        if (!text && surface.areaSamples().stream().allMatch(p -> inPolygon(p, outline))) {
             return List.of();
         }
+        PrintSurface.Placed at = surface.toFlat(placement.u(), placement.v());
+        PrintSurface.Point anchor = new PrintSurface.Point(at.x(), at.y());
         if (frames == null) {
+            if (text && !surface.contains(anchor)) {
+                return List.of(new Issue("OUTSIDE_PRINT_AREA", code, id, "The text is anchored outside the print area"));
+            }
             return points.stream().anyMatch(p -> !surface.contains(p))
                     ? List.of(new Issue("OUTSIDE_PRINT_AREA", code, id,
                             "The element reaches past the print area and would be cut off"))
@@ -555,13 +587,40 @@ public final class LayoutPreflight {
             return List.of();
         }
         // Sampled along every edge here, also on a rectangle: a frame or a seam may cut an edge between its corners.
-        List<PrintSurface.Uv> uv = alongEdges(outline).stream().map(surface::toSurface).toList();
-        return frameIssues(code, id, frames, uv, "The element");
+        List<PrintSurface.Uv> uv = new ArrayList<>(alongEdges(outline).stream().map(surface::toSurface).toList());
+        if (text) {
+            uv.add(0, surface.toSurface(anchor));
+        }
+        return frameIssues(code, id, frames, uv, text ? "The text" : "The element");
     }
 
     /**
-     * Where a text element is anchored: on the print area, and under a print method in a frame and off the seam. How
-     * far the text then reaches is the studio's to check - it has the fonts (V13).
+     * A text's box as the studio lays it out ({@link TextMetrics}), narrowed by {@value #TEXT_SLACK_SHARE} of its width
+     * and {@value #TEXT_SLACK_MM} mm: the table is the studio's canvas measured letter by letter and pair by pair, and a
+     * longer run of letters (a ligature, a contextual form) comes out up to about 0.3 % off. The slack keeps a text the
+     * studio passed right at an edge from being refused here. Null when the text cannot be measured.
+     */
+    private static Box textBox(String fontCode, Map<?, ?> element) {
+        if (!(element.get("content") instanceof String content) || !(element.get("sizePt") instanceof Number size)
+                || !(element.get("lineHeight") instanceof Number lineHeight)) {
+            return null;
+        }
+        double spacing = element.get("letterSpacingEm") instanceof Number em ? em.doubleValue() : 0;
+        return TextMetrics.measure(fontCode, Boolean.TRUE.equals(element.get("bold")),
+                        Boolean.TRUE.equals(element.get("italic")), size.doubleValue(), lineHeight.doubleValue(),
+                        spacing, content)
+                .map(measured -> {
+                    double width = Math.max(0, measured.widthMm()
+                            - measured.widthMm() * TEXT_SLACK_SHARE - TEXT_SLACK_MM);
+                    return new Box(-width / 2, -measured.heightMm() / 2, width, measured.heightMm());
+                })
+                .orElse(null);
+    }
+
+    /**
+     * Where a text element is anchored, when its lines cannot be measured (a font or a letter {@link TextMetrics} does
+     * not hold): on the print area, and under a print method in a frame and off the seam. How far it then reaches is
+     * left to the studio's own preflight.
      */
     private static List<Issue> anchorIssues(String code, String id, PrintSurface surface, PrintFrames frames,
                                             Placement placement) {

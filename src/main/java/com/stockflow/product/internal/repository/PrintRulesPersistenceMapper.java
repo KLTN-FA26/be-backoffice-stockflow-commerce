@@ -159,7 +159,8 @@ public final class PrintRulesPersistenceMapper {
     static PrintRuleChangeJpaEntity newEntity(PrintRuleChange change) {
         return new PrintRuleChangeJpaEntity(change.id(), change.changeSetId(), change.tier(), change.action(),
                 change.printMethodId(), change.printProductTypeId(), change.variantId(), change.layout(),
-                change.before(), change.after(), change.reason(), change.changedBy(), change.changedAt());
+                change.before(), change.after(), change.reason(), change.changedBy(), change.changedAt(),
+                change.printMaterialId());
     }
 
     static List<PrintRuleChangeJpaEntity> newEntities(List<PrintRuleChange> changes) {

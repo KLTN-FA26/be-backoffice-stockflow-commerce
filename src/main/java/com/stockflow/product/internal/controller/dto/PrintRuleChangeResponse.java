@@ -25,6 +25,8 @@ public record PrintRuleChangeResponse(
         String reason,
         Instant changedAt,
         UUID changedById,
-        String changedByName
+        String changedByName,
+        UUID printMaterialId,
+        String printMaterialCode
 ) {
 }

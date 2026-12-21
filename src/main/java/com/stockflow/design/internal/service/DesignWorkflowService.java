@@ -86,11 +86,12 @@ public class DesignWorkflowService {
      * How a design prints (design-3d-print plan §4.3, §10.1 V6): the method and layout chosen; what the machine counted
      * at submission - the colours and the "needs checking" flags, null before submission -; and the method's colour
      * limit and over-limit policy ({@code REVIEW}, {@code BLOCK}) as they are now, null when it is no longer offered on
-     * the template.
+     * the template; {@code artworkForm} of a tapered cup's wall under that method ({@code RECT_MEDIAN},
+     * {@code FLAT_DEVELOPED}), null for a bag, a straight cup or a method no longer offered.
      */
     public record PrintView(String methodCode, String methodName, String layout, Integer countedColours,
                             List<Map<String, Object>> reviewFlags, Integer maxColours, String overLimitPolicy,
-                            ConfirmedPrintView confirmed) { }
+                            ConfirmedPrintView confirmed, String artworkForm) { }
 
     /**
      * What an approved design is printed with, as its snapshot froze it (owner item 8; {@link ConfirmedPrints}): the

@@ -79,7 +79,8 @@ class PrintVariantRuleIntegrationTest {
         assertThat(screen.maxColours()).isEqualTo(3);
         assertThat(screen.frameWidthMm()).isEqualByComparingTo("60");
         assertThat(screen.safeTopMm()).isEqualByComparingTo("3");
-        assertThat(screen.bleedMm()).isEqualByComparingTo("3");
+        // No bleed for a screen print (V20270421000200: set on the admin screen 2026-12-17, kept as the starting data).
+        assertThat(screen.bleedMm()).isEqualByComparingTo("0");
         assertThat(screen.fingerprint()).isEqualTo(PrintRuleFingerprint.of(screen));
         PrintOption offset = options.get(1);
         assertThat(offset.seamMode()).isEqualTo("GLUE");

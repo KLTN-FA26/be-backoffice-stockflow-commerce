@@ -31,18 +31,45 @@ import java.util.UUID;
  *                           active or not, nor the reference die-line, which only sits beside the design for comparison
  *                           and goes into no exported file. A design's files are current while the print version they
  *                           were drawn on is the template's
+ * @param material           the material the model is made of: its base decides how white is counted and whether light
+ *                           colours are warned about; never null (a code the catalogue does not know reads as
+ *                           {@link PrintMaterialFacts#unknown})
  */
 public record PrintConfig(UUID templateId, UUID productId, UUID variantId, String sku, String code, String name,
                           int minDpi, List<String> allowedFileFormats, int maxFileSizeMb,
                           List<String> allowedFontCodes, boolean active, ProductModel model,
                           List<PrintArea> printAreas, String referenceFileKey, String referenceFileName,
-                          long version, TemplateModel3d model3d, long printVersion) {
+                          long version, TemplateModel3d model3d, long printVersion, PrintMaterialFacts material) {
 
     public PrintConfig {
         allowedFileFormats = List.copyOf(allowedFileFormats);
         allowedFontCodes = allowedFontCodes == null ? null : List.copyOf(allowedFontCodes);
         printAreas = List.copyOf(printAreas);
         model3d = model3d == null ? TemplateModel3d.NONE : model3d;
+        material = material != null ? material : PrintMaterialFacts.unknown(switch (model) {
+            case CupModel cup -> cup.material();
+            case BagModel bag -> bag.material();
+            case null -> null;
+        });
+    }
+
+    /** A template whose material is read later (the persistence mapper's callers fill it in). */
+    @SuppressWarnings("java:S107") // one argument per component
+    public PrintConfig(UUID templateId, UUID productId, UUID variantId, String sku, String code, String name,
+                       int minDpi, List<String> allowedFileFormats, int maxFileSizeMb,
+                       List<String> allowedFontCodes, boolean active, ProductModel model,
+                       List<PrintArea> printAreas, String referenceFileKey, String referenceFileName,
+                       long version, TemplateModel3d model3d, long printVersion) {
+        this(templateId, productId, variantId, sku, code, name, minDpi, allowedFileFormats, maxFileSizeMb,
+                allowedFontCodes, active, model, printAreas, referenceFileKey, referenceFileName, version, model3d,
+                printVersion, null);
+    }
+
+    /** The same template, with the catalogue's facts of its material. */
+    public PrintConfig withMaterial(PrintMaterialFacts facts) {
+        return new PrintConfig(templateId, productId, variantId, sku, code, name, minDpi, allowedFileFormats,
+                maxFileSizeMb, allowedFontCodes, active, model, printAreas, referenceFileKey, referenceFileName,
+                version, model3d, printVersion, facts);
     }
 
     /** A template with no 3D model, its print version its version (as every template was until decision 1). */
@@ -52,7 +79,7 @@ public record PrintConfig(UUID templateId, UUID productId, UUID variantId, Strin
                        List<PrintArea> printAreas, String referenceFileKey, String referenceFileName, long version) {
         this(templateId, productId, variantId, sku, code, name, minDpi, allowedFileFormats, maxFileSizeMb,
                 allowedFontCodes, active, model, printAreas, referenceFileKey, referenceFileName, version,
-                TemplateModel3d.NONE, version);
+                TemplateModel3d.NONE, version, null);
     }
 
     /** The print area with {@code code}, or null when the template has none. */

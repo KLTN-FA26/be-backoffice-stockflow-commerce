@@ -13,6 +13,7 @@ import com.stockflow.common.storage.FileTransfers;
 import com.stockflow.common.storage.UploadInspection;
 import com.stockflow.design.api.ConfirmedSourceFile;
 import com.stockflow.design.api.DesignService;
+import com.stockflow.design.internal.domain.PrintArtwork;
 import com.stockflow.design.internal.domain.PrintSurface;
 import com.stockflow.inventory.api.UomConversionDraft;
 import com.stockflow.inventory.api.UomConversionService;
@@ -129,6 +130,12 @@ class DesignSourceFileIntegrationTest {
                     + "WHERE product_id = ?", productId);
         });
         var variant = variants.list(productId, 0, 1).items().getFirst();
+        // Screen printing takes no bleed in the starting matrix (V20270421000200); this variant keeps the 3 mm the tests'
+        // print files are drawn with (task 4.6, N2).
+        tx.executeWithoutResult(s -> jdbc.update("INSERT INTO product.print_variant_rules (id, variant_id, "
+                + "print_method_id, print_layout, allowed, frame_width_mm, safe_top_mm, safe_bottom_mm, safe_side_mm, "
+                + "bleed_mm, reason, created_by) SELECT ?, ?, id, 'ONE_SIDE', TRUE, 60, 3, 3, 3, 3, 'test', 'test' "
+                + "FROM product.print_methods WHERE code = 'SCREEN'", UUID.randomUUID(), variant.id()));
         String sku = variant.sku();
         String base = "/api/v1/products/" + productId + "/variants/" + variant.id() + "/customization-templates";
         JsonNode template = data(mvc.perform(TemplateModelFiles.create(base, TEMPLATE)).andExpect(status().isCreated()));
@@ -136,7 +143,9 @@ class DesignSourceFileIntegrationTest {
         mvc.perform(post(base + "/" + templateId + "/activation").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"version\":" + template.get("version") + "}")).andExpect(status().isOk());
         var config = printConfigs.byId(UUID.fromString(templateId)).orElseThrow();
-        PrintSurface surface = PrintSurface.of(config.model(), config.printAreas().get(0));
+        PrintSurface surface = PrintSurface.of(config.model(), config.printAreas().get(0),
+                // The cup is printed by screen, whose tapered-cup artwork is a rectangle (V20270421000200).
+                PrintArtwork.RECT_MEDIAN);
         units.add(new Sku(sku), new UomConversionDraft("CARTON", 50, new BigDecimal("4.2"), new BigDecimal("60"),
                 new BigDecimal("40"), new BigDecimal("35"), true));
         owner = customerAccount();
