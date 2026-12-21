@@ -21,10 +21,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * A customer's own SKUs as the quote editor lists them (R5-4): each with the pieces in its carton and the VAT rate a
- * quote line drawn up today would copy, so Sales see a line's total before the draft is saved. Read the way the quote
- * reads them - the carton is the SKU's one carton unit ({@link UomConversion#cartonOf}, 01 BR-03), the rate its
- * product's tax class's rate today (14 BR-21) - so the figure shown is the one the saved line gets. A handful of
+ * A customer's own SKUs as the quote editor lists them (R5-4): each with the pieces in its carton and its product's
+ * VAT rate today. The carton is read the way the quote reads it - the SKU's one carton unit
+ * ({@link UomConversion#cartonOf}, 01 BR-03); the rate is only today's (14 BR-21): a saved quote line copies the rate
+ * of the quote's delivery day ({@code QuoteTaxDay}, owner 21/12/2026), which differs when the goods are delivered
+ * after a rate change. A handful of
  * statements whatever the count: the SKUs and their source variants, their tax classes, their units (the source
  * variant's cartons: the SKU needs no inventory item for that, V20270105000100), the rates, and the owners' names
  * and codes ({@code customer :: api}, one read for the page: a product's SKUs belong to many customers), and what

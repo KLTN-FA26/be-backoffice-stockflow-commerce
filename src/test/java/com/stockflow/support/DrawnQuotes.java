@@ -65,6 +65,15 @@ public class DrawnQuotes {
      * others at two thirds of their price, as there).
      */
     public PricingRequest costedRequest(UUID customerId, Quotes.Draft draft, Map<String, Long> unitCosts) {
+        return costedRequest(customerId, draft, unitCosts, List.of());
+    }
+
+    /**
+     * {@link #costedRequest(UUID, Quotes.Draft, Map)} whose customer named {@code deliveryDates}, one per batch at
+     * most, ascending.
+     */
+    public PricingRequest costedRequest(UUID customerId, Quotes.Draft draft, Map<String, Long> unitCosts,
+                                        List<LocalDate> deliveryDates) {
         int batches = draft.plannedDeliveryBatches() == null ? 1 : draft.plannedDeliveryBatches();
         List<PricingRequests.Line> lines = new ArrayList<>();
         Map<String, Long> costs = new LinkedHashMap<>();
@@ -80,8 +89,17 @@ public class DrawnQuotes {
         }
         costs.putAll(unitCosts);
         UUID project = QuoteProjects.ofSku(jdbc, customerId, draft.lines().getFirst().sku());
-        PricingRequest confirmed = requests.confirmed(customerId, project, lines, batches, addressOf(customerId));
+        PricingRequest confirmed = requests.confirmed(customerId, project, lines, batches, addressOf(customerId),
+                deliveryDates);
         return requests.costed(requests.feasible(confirmed), costs, LocalDate.now(BusinessCalendar.ZONE).plusYears(1));
+    }
+
+    /** The quote of {@code draft} from a request delivering on {@code deliveryDates}, drawn and priced: a DRAFT. */
+    public Quotes.QuoteView create(CurrentUser sales, UUID customerId, Quotes.Draft draft,
+                                   List<LocalDate> deliveryDates) {
+        PricingRequest request = costedRequest(customerId, draft, Map.of(), deliveryDates);
+        Quotes.QuoteView drawn = drawing.draw(sales, request.id(), draft.validUntil()).quote();
+        return price(sales, drawn, draft);
     }
 
     /** The quote of {@code draft}, drawn and priced: a DRAFT, its version the one returned. */

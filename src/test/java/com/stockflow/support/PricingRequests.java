@@ -102,7 +102,17 @@ public final class PricingRequests {
     /** {@link #confirmed(UUID, List, int, PricingDeliveryAddress)} for the design project {@code projectId}. */
     public PricingRequest confirmed(UUID customerId, UUID projectId, List<Line> lines, int batches,
                                     PricingDeliveryAddress address) {
-        return confirmed(customerId, projectId, PricingRequestSource.REORDER, null, lines, batches, address);
+        return confirmed(customerId, projectId, PricingRequestSource.REORDER, null, lines, batches, address, List.of());
+    }
+
+    /**
+     * {@link #confirmed(UUID, UUID, List, int, PricingDeliveryAddress)} with the delivery date of each batch the
+     * customer named, ascending (the first is the requested delivery date, as {@code ck_pricing_request_dates} wants).
+     */
+    public PricingRequest confirmed(UUID customerId, UUID projectId, List<Line> lines, int batches,
+                                    PricingDeliveryAddress address, List<LocalDate> deliveryDates) {
+        return confirmed(customerId, projectId, PricingRequestSource.REORDER, null, lines, batches, address,
+                deliveryDates);
     }
 
     /**
@@ -111,11 +121,13 @@ public final class PricingRequests {
      */
     public PricingRequest supplementConfirmed(UUID customerId, UUID orderId, List<Line> lines, int batches,
                                               PricingDeliveryAddress address) {
-        return confirmed(customerId, null, PricingRequestSource.SUPPLEMENT, orderId, lines, batches, address);
+        return confirmed(customerId, null, PricingRequestSource.SUPPLEMENT, orderId, lines, batches, address,
+                List.of());
     }
 
     private PricingRequest confirmed(UUID customerId, UUID projectId, PricingRequestSource source, UUID amendsOrderId,
-                                     List<Line> lines, int batches, PricingDeliveryAddress address) {
+                                     List<Line> lines, int batches, PricingDeliveryAddress address,
+                                     List<LocalDate> deliveryDates) {
         return tx.execute(s -> {
             UUID by = ReferenceRows.user(em);
             List<PricingRequest.LineDraft> drafts = new ArrayList<>();
@@ -132,7 +144,8 @@ public final class PricingRequests {
                         ((Number) sku.get("factor")).intValue(), line.cartons(), line.batchCartons(), line.amendsOrderLineId()));
             }
             PricingRequest.Draft draft = new PricingRequest.Draft(customerId, projectId, source, null,
-                    null, null, amendsOrderId, batches, null, List.of(), address, null, drafts, by);
+                    null, null, amendsOrderId, batches, deliveryDates.isEmpty() ? null : deliveryDates.getFirst(),
+                    deliveryDates, address, null, drafts, by);
             Instant now = Instant.now();
             String number = PricingRequest.number(BusinessCalendar.date(now), requests.nextNumberSequence());
             PricingRequest request = PricingRequest.create(Identifiers.newId(), number, draft, BusinessHours.standard(),

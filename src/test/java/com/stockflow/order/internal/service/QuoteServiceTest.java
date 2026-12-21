@@ -785,9 +785,9 @@ class QuoteServiceTest {
     }
 
     @Test
-    @org.junit.jupiter.api.DisplayName("HĐ-7: a drawn quote takes the rates in force on the day it is drawn up, not the "
-            + "classes' own")
-    void aDrawnQuoteTakesTheRatesInForceOnItsDay() {
+    @org.junit.jupiter.api.DisplayName("A request naming no delivery day: the quote takes the rates in force today, not "
+            + "the classes' own")
+    void aDrawnQuoteWithoutADeliveryDayTakesTodaysRates() {
         when(taxRates.onDay(java.time.LocalDate.of(2026, 10, 14))).thenReturn(Map.of("STANDARD",
                 new BigDecimal("8.00"), "REDUCED", new BigDecimal("5.00"), "EXEMPT", new BigDecimal("0.00")));
         plateSets(production, 400_000L);
@@ -800,5 +800,59 @@ class QuoteServiceTest {
         // 2,000 of goods + 400,000 of plates at 8%: 160 + 32,000.
         assertThat(view.proposed().tax()).isEqualByComparingTo("32160");
         verify(taxRates).onDay(java.time.LocalDate.of(2026, 10, 14));
+    }
+
+    @Test
+    @org.junit.jupiter.api.DisplayName("Owner 21/12/2026: drawn in the 8% reduction for goods delivered after it, the "
+            + "quote takes the rates of its delivery day on lines and fees")
+    void aDrawnQuoteTakesTheRatesOfItsDeliveryDay() {
+        java.time.LocalDate march = java.time.LocalDate.of(2027, 3, 10);
+        when(taxRates.onDay(java.time.LocalDate.of(2026, 10, 14))).thenReturn(Map.of("STANDARD",
+                new BigDecimal("8.00"), "REDUCED", new BigDecimal("5.00"), "EXEMPT", new BigDecimal("0.00")));
+        when(taxRates.onDay(march)).thenReturn(Map.of("STANDARD",
+                new BigDecimal("10.00"), "REDUCED", new BigDecimal("5.00"), "EXEMPT", new BigDecimal("0.00")));
+        plateSets(production, 400_000L);
+        com.stockflow.order.internal.domain.PricingRequest request = costedRequest(20, SKU);
+        when(request.requestedDeliveryDate()).thenReturn(march);
+        when(request.deliveryDates()).thenReturn(List.of(march));
+
+        Quotes.QuoteView view = drawUp(request);
+
+        assertThat(view.lines().getFirst().taxRate()).isEqualByComparingTo("10");
+        assertThat(view.fees()).extracting(Quotes.FeeView::taxRate).allSatisfy(rate ->
+                assertThat(rate).isEqualByComparingTo("10"));
+        // 2,000 of goods + 400,000 of plates at 10%: 200 + 40,000.
+        assertThat(view.proposed().tax()).isEqualByComparingTo("40200");
+        verify(taxRates).onDay(march);
+        verify(taxRates, org.mockito.Mockito.never()).onDay(java.time.LocalDate.of(2026, 10, 14));
+    }
+
+    @Test
+    @org.junit.jupiter.api.DisplayName("Batches either side of the rate change: one rate, the last batch's (accepted "
+            + "limitation; the earlier batch's invoice is flagged)")
+    void batchesEitherSideOfARateChangeTakeTheLastBatchsRate() {
+        java.time.LocalDate december = java.time.LocalDate.of(2026, 12, 20);
+        java.time.LocalDate march = java.time.LocalDate.of(2027, 3, 10);
+        when(taxRates.onDay(december)).thenReturn(Map.of("STANDARD",
+                new BigDecimal("8.00"), "REDUCED", new BigDecimal("5.00"), "EXEMPT", new BigDecimal("0.00")));
+        when(taxRates.onDay(march)).thenReturn(Map.of("STANDARD",
+                new BigDecimal("10.00"), "REDUCED", new BigDecimal("5.00"), "EXEMPT", new BigDecimal("0.00")));
+        plateSets(production, 400_000L);
+        com.stockflow.order.internal.domain.PricingRequest request = costedRequest(20, SKU);
+        when(request.batchCount()).thenReturn(2);
+        com.stockflow.order.internal.domain.PricingRequestLine asked = request.lines().getFirst();
+        when(request.lines()).thenReturn(List.of(new com.stockflow.order.internal.domain.PricingRequestLine(
+                asked.id(), 1, UUID.randomUUID(), SKU, UUID.randomUUID(), null, CARTON, 50, 20, List.of(10, 10),
+                null)));
+        when(request.requestedDeliveryDate()).thenReturn(december);
+        when(request.deliveryDates()).thenReturn(List.of(december, march));
+
+        Quotes.QuoteView view = drawUp(request);
+
+        assertThat(view.lines().getFirst().taxRate()).isEqualByComparingTo("10");
+        assertThat(view.fees()).extracting(Quotes.FeeView::taxRate).allSatisfy(rate ->
+                assertThat(rate).isEqualByComparingTo("10"));
+        verify(taxRates).onDay(march);
+        verify(taxRates, org.mockito.Mockito.never()).onDay(december);
     }
 }

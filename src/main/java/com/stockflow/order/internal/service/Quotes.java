@@ -162,7 +162,7 @@ public interface Quotes {
      *               plates' cost and follows it while left so (SOAT-CODE-8 #2); a typed amount is kept, and below the
      *               cost waits for the Sales Manager
      * @param taxRate a plate fee only: its own VAT percent, which Sales may set; null takes the STANDARD rate of the
-     *               day (the default plate fees went with B2.5)
+     *               quote's tax day, {@code QuoteTaxDay} (the default plate fees went with B2.5)
      */
     record Fee(com.stockflow.order.api.FeeKind kind, String sku, BigDecimal amount, BigDecimal taxRate) {
 

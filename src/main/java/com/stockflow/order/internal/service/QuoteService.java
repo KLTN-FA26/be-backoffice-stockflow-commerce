@@ -1506,12 +1506,14 @@ class QuoteService implements Quotes {
         Map<String, UomConversion> cartonUnits = cartonUnits(skus);
         // 14 BR-21: each line's VAT follows its product's tax class, copied with the price; a product without one
         // leaves the line without a rate, and the quote is not sent until it has one. The rate is the one in force on
-        // the day the offer is drawn up (HĐ-7: a VAT reduction such as NĐ 174/2025's 8% through 2026), not the class's
-        // own: a contract of 2026 then says 8%, and its 2026 invoices - which take the rate of the day of delivery -
-        // agree with it. Goods of that contract delivered after the reduction ends are invoiced at the rate of their
-        // day and flagged (TAX_RATE_DIFFERS_FROM_CONTRACT) for the accountant: the law's rate wins over the contract's.
+        // the quote's delivery day (QuoteTaxDay: the last batch the request asks for; owner 21/12/2026), not on the day
+        // the offer is drawn up: the invoices take the rate of the day of delivery, so a quote of December 2026 for
+        // March 2027 says the 10% its invoices will, not the 8% of NĐ 174/2025's reduction. One day for lines, carton
+        // surcharges and fees alike. Batches either side of a rate change share the last one's rate; the earlier
+        // batch's invoice takes its own day's and is flagged (TAX_RATE_DIFFERS_FROM_CONTRACT) for the accountant.
         Map<String, com.stockflow.product.api.TaxClass> classes = products.taxClassesOf(skus);
-        Map<String, BigDecimal> rates = taxRates.onDay(today());
+        Map<String, BigDecimal> rates = taxRates.onDay(
+                com.stockflow.order.internal.domain.QuoteTaxDay.of(request, today()));
         // VC-1: once a line carries its surcharge, the shipping fee is theirs and never typed beside them.
         boolean surcharged = draft.lines().stream().anyMatch(line -> line.shippingSurchargePerCarton() != null);
         if (surcharged && draft.fees().stream().anyMatch(fee -> fee != null
@@ -1896,8 +1898,8 @@ class QuoteService implements Quotes {
             if (prefilled) {
                 amount = new com.stockflow.common.domain.Money(verdict.prefill(), com.stockflow.common.domain.Money.VND);
             }
-            // Pricing round 2 item 3: Sales typed -> the STANDARD rate of the day (the default plate fees and their
-            // own rates are gone with B2.5). Never the SKU's goods class: a plate is a service, not the cups.
+            // Pricing round 2 item 3: Sales typed -> the STANDARD rate of the quote's tax day (the default plate
+            // fees and their own rates are gone with B2.5). Never the SKU's goods class: a plate is a service, not the cups.
             if (rate == null || taxClass == null) {
                 taxClass = com.stockflow.order.internal.domain.TaxRates.STANDARD;
             }

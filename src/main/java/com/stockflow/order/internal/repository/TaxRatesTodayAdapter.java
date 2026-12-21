@@ -10,8 +10,8 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * The order module's answer to {@link TaxRatesToday}: {@link TaxRates#onDay} of today's business day, the day a quote
- * drawn up now reads its rates on.
+ * The order module's answer to {@link TaxRatesToday}: {@link TaxRates#onDay} of today's business day. A quote reads its
+ * rates on its delivery day instead ({@code QuoteTaxDay}); this is the general listing of today's.
  */
 @Component
 class TaxRatesTodayAdapter implements TaxRatesToday {
