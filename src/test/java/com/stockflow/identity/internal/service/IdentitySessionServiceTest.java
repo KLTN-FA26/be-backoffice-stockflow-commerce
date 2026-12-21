@@ -77,7 +77,8 @@ class IdentitySessionServiceTest {
                 () -> java.util.Optional.of("test"), userRows, mock(PrivilegeGuard.class),
                 loginAttempts, mock(UserWarehouseJpaRepository.class),
                 mock(com.stockflow.warehouse.api.WarehouseService.class),
-                mock(com.stockflow.identity.internal.repository.UserStatusChangeJpaRepository.class), events, TTL);
+                mock(com.stockflow.identity.internal.repository.UserStatusChangeJpaRepository.class), events,
+                mock(com.stockflow.identity.internal.domain.PasswordResetLinkRepository.class), TTL);
     }
 
     private User user(UserStatus status) {
@@ -375,7 +376,8 @@ class IdentitySessionServiceTest {
                 () -> java.util.Optional.of("test"), userRows, mock(PrivilegeGuard.class),
                 loginAttempts, mock(UserWarehouseJpaRepository.class),
                 mock(com.stockflow.warehouse.api.WarehouseService.class),
-                mock(com.stockflow.identity.internal.repository.UserStatusChangeJpaRepository.class), events, lifetime);
+                mock(com.stockflow.identity.internal.repository.UserStatusChangeJpaRepository.class), events,
+                mock(com.stockflow.identity.internal.domain.PasswordResetLinkRepository.class), lifetime);
     }
 
     private UserJpaEntity staffRow() {
