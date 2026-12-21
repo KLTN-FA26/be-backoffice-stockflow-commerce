@@ -167,6 +167,8 @@ class PermissionMatrixTest {
             Map.entry("POST /api/v1/bank-transactions/webhooks/{provider}",
                     "public: the bank feed's webhook (SePay); its HMAC signature or API key is the authorisation (permitAll for POST, credit plan part C)"),
             Map.entry("GET /api/v1/public/products/{productId}/gallery", "public: published product images (permitAll)"),
+            Map.entry("GET /api/v1/public/seller", "public: the seller's legal identity, no bank account (permitAll)"),
+            Map.entry("GET /api/v1/public/print-facts", "public: active print methods' facts, no cost (permitAll)"),
             Map.entry("POST /api/v1/public/leads", "public: the open-a-business-account form (sales-owner plan 10.7); "
                     + "rate-limited per address, a honeypot, one answer for every outcome; it reads nobody's data "
                     + "(permitAll for POST)"),

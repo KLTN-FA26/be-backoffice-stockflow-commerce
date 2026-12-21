@@ -214,6 +214,10 @@ public class ResourceServerSecurityConfig {
                         // per address, and the same 404 for every code that is not one.
                         .requestMatchers(HttpMethod.GET, "/api/v1/public/contract-verifications/*").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/public/contract-verifications/*/check").permitAll()
+                        // The storefront's guest pages: the seller's legal identity as contracts print it (no bank
+                        // account) and the active print methods' public facts (nothing about cost). Read only,
+                        // rate-limited per address, cacheable.
+                        .requestMatchers(HttpMethod.GET, "/api/v1/public/seller", "/api/v1/public/print-facts").permitAll()
                         // The mail provider's delivery reports (SCRUM-352): it cannot hold a token, so its Svix
                         // signature is the credential, checked by the endpoint. POST only.
                         .requestMatchers(HttpMethod.POST, "/api/v1/notifications/webhooks/resend").permitAll()

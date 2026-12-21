@@ -505,6 +505,12 @@ stockflow:
         info: ${DESIGN_PRINT_OUTPUT_INFO:}
 
   catalog:
+    # How customers reach support, shown on the storefront's guest pages next to the seller's legal identity
+    # (GET /api/v1/public/seller). Blank by default: a blank one is left out of the answer, never made up.
+    support:
+      hotline: ${STOREFRONT_SUPPORT_HOTLINE:}
+      zalo: ${STOREFRONT_SUPPORT_ZALO:}
+      email: ${STOREFRONT_SUPPORT_EMAIL:}
     availability:
       # At or under this many cartons a customer's own SKU shows "low stock" (kltn-docs 13 §4.4 step 4,
       # open-questions D28: 5 cartons). 0 never warns.
