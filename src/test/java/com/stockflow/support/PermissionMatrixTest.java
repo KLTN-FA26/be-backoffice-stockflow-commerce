@@ -93,6 +93,8 @@ class PermissionMatrixTest {
                     + "the caller picked - no customer data, no id of ours taken from the request"),
             Map.entry("GET /api/v1/customers/me", "the caller's own profile (resolved from the token, no id taken from the request)"),
             Map.entry("PUT /api/v1/customers/me", "edits the caller's own profile (resolved from the token)"),
+            Map.entry("GET /api/v1/customers/me/contacts", "the caller's own company's contact people (customer "
+                    + "resolved from the token, no id taken from the request)"),
             Map.entry("GET /api/v1/customers/me/addresses", "the caller's own addresses (customer resolved from the "
                     + "token, no id taken from the request)"),
             Map.entry("GET /api/v1/customers/me/legal-profile", "R5-10: the caller's own legal profile, read-only (the "
@@ -839,6 +841,11 @@ class PermissionMatrixTest {
                 Map.entry("POST /api/v1/quotes/price-check", "{\"pricingRequestId\":\"" + UUID.randomUUID()
                         + "\",\"lines\":[{\"lineId\":\"" + UUID.randomUUID() + "\",\"cartonPrice\":1000}]}"),
                 Map.entry("PUT /api/v1/customers/me", "{\"fullName\":\"Attacker renamed\",\"version\":0}"),
+                // Customer contacts: well-formed writes, so the back-office-only guard refuses them, not the body.
+                Map.entry("POST /api/v1/customers/{customerId}/contacts",
+                        "{\"fullName\":\"Mallory\",\"phone\":\"0901234567\",\"primary\":true}"),
+                Map.entry("PUT /api/v1/customers/{customerId}/contacts/{contactId}",
+                        "{\"fullName\":\"Mallory\",\"phone\":\"0901234567\",\"primary\":true,\"version\":0}"),
                 // Customer designs (2F-3): well-formed writes, so only the owner check can refuse the victim's design;
                 // a design is started in the victim's project (BR-23.2), which only the project's owner check refuses.
                 Map.entry("POST /api/v1/designs/mine", "{\"productId\":\"" + DemoData.PRODUCT_CUP

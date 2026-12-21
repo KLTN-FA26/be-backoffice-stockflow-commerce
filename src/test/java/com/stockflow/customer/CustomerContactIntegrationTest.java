@@ -31,6 +31,7 @@ class CustomerContactIntegrationTest {
 
     @Autowired CustomerContactService contacts;
     @Autowired JdbcTemplate jdbc;
+    @Autowired org.springframework.transaction.support.TransactionTemplate tx;
 
     @Test
     void theDemoCustomerStartsWithOnePrimaryContact() {
@@ -83,7 +84,7 @@ class CustomerContactIntegrationTest {
 
     private UUID customer(UUID userId) {
         UUID id = Identifiers.newId();
-        jdbc.update("""
+        write("""
                 INSERT INTO customer.customer(id, user_id, full_name, email, status, version, created_at)
                 VALUES (?, ?, 'Contact Co', ?, 'ACTIVE', 0, now())""", id, userId, "co-" + id + "@example.test");
         return id;
@@ -91,9 +92,14 @@ class CustomerContactIntegrationTest {
 
     private UUID account() {
         UUID id = Identifiers.newId();
-        jdbc.update("""
+        write("""
                 INSERT INTO identity.app_user(id, username, email, password_hash, full_name, status, version, created_at)
                 VALUES (?, ?, ?, NULL, 'Contact owner', 'ACTIVE', 0, now())""", id, "u-" + id, "u-" + id + "@example.test");
         return id;
+    }
+
+    /** The test's own rows, committed: outside a transaction the connection (auto-commit off) would discard them. */
+    private void write(String sql, Object... args) {
+        tx.executeWithoutResult(status -> jdbc.update(sql, args));
     }
 }
