@@ -17,8 +17,8 @@ import java.util.regex.Pattern;
  * model is of the type's shape and one of its materials belongs to it, unless its variant was put in a type by hand.
  *
  * <p>Stated here a second time (CLAUDE.md §7): code and shape never change ({@code tg_print_product_types_frozen} -
- * every cell declared for a cup is cup geometry), a material is a code of the model's ({@code ..._material}'s format,
- * and {@link PrintShape#materials} for which codes a shape has). One ACTIVE type per (shape, material)
+ * every cell declared for a cup is cup geometry), a material is a code of the model's ({@code ..._material}'s format;
+ * which codes exist for a shape is data, {@code product.print_materials}, checked by the service). One ACTIVE type per (shape, material)
  * ({@code uk_print_product_type_materials_active}) spans types: the service asks the repository before it saves, the
  * index is the net. Never deleted: {@link #deactivate}; an INACTIVE type gives no print option, even to a variant put
  * in it by hand.</p>
@@ -102,10 +102,6 @@ public final class PrintProductType extends AggregateRoot {
             if (material == null || !MATERIAL.matcher(material).matches()) {
                 throw PrintRules.invalid(field, "Pattern",
                         "A material is a model's code: lower-case letters and digits joined by hyphens");
-            }
-            if (!shape.materials().contains(material)) {
-                throw PrintRules.invalid(field, "OneOf", "A %s model has no material %s; it has %s"
-                        .formatted(shape, material, new TreeSet<>(shape.materials())));
             }
             if (!checked.add(material)) {
                 throw PrintRules.invalid(field, "Duplicate", "Material " + material + " is listed twice");

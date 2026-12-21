@@ -1,7 +1,6 @@
 package com.stockflow.product.internal.domain;
 
 import java.util.Optional;
-import java.util.Set;
 
 /**
  * The shape of product a print product type is about ({@code ck_print_product_types_shape}). A cup prints in frames
@@ -23,10 +22,5 @@ public enum PrintShape {
             return Optional.of(BAG);
         }
         return Optional.empty();
-    }
-
-    /** The model materials of this shape: the code's list, which the database only checks the format of. */
-    public Set<String> materials() {
-        return this == CUP ? PrintConfigRules.CUP_MATERIALS : PrintConfigRules.BAG_MATERIALS;
     }
 }

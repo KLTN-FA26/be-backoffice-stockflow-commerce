@@ -42,6 +42,7 @@ public class PrintRuleChangeJpaEntity implements Persistable<UUID> {
     @Column(name = "print_method_id", updatable = false) private UUID printMethodId;
     @Column(name = "print_product_type_id", updatable = false) private UUID printProductTypeId;
     @Column(name = "variant_id", updatable = false) private UUID variantId;
+    @Column(name = "print_material_id", updatable = false) private UUID printMaterialId;
     @Enumerated(EnumType.STRING)
     @Column(name = "print_layout", updatable = false, length = 16) private PrintLayout layout;
     @JdbcTypeCode(SqlTypes.JSON)
@@ -63,8 +64,9 @@ public class PrintRuleChangeJpaEntity implements Persistable<UUID> {
     public PrintRuleChangeJpaEntity(UUID id, UUID changeSetId, PrintRuleTier tier, PrintRuleChangeAction action,
                                     UUID printMethodId, UUID printProductTypeId, UUID variantId, PrintLayout layout,
                                     Map<String, Object> before, Map<String, Object> after, String reason,
-                                    UUID changedBy, Instant changedAt) {
+                                    UUID changedBy, Instant changedAt, UUID printMaterialId) {
         this.id = id;
+        this.printMaterialId = printMaterialId;
         this.changeSetId = changeSetId;
         this.tier = tier;
         this.action = action;
@@ -99,6 +101,7 @@ public class PrintRuleChangeJpaEntity implements Persistable<UUID> {
     public UUID getPrintMethodId() { return printMethodId; }
     public UUID getPrintProductTypeId() { return printProductTypeId; }
     public UUID getVariantId() { return variantId; }
+    public UUID getPrintMaterialId() { return printMaterialId; }
     public PrintLayout getLayout() { return layout; }
     public Map<String, Object> getBefore() { return before; }
     public Map<String, Object> getAfter() { return after; }

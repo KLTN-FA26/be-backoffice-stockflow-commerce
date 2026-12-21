@@ -2,14 +2,11 @@ package com.stockflow.design.internal.domain;
 
 import com.stockflow.design.internal.domain.LayoutPreflight.Issue;
 import com.stockflow.design.internal.domain.LayoutPreflight.Level;
-import com.stockflow.product.api.BagModel;
-import com.stockflow.product.api.CupModel;
+import com.stockflow.product.api.PrintMaterialFacts;
 import com.stockflow.product.api.PrintOption;
-import com.stockflow.product.api.ProductModel;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * The colours a design counts under its print method, and the inks the method refuses (design-3d-print plan §4.2,
@@ -43,9 +40,6 @@ final class PrintColours {
     /** The most colours any design is printed in: a method's limit is 1-12, and a snapshot records at most 12. */
     static final int MOST_COLOURS = 12;
 
-    /** The materials white is left bare on (§4.2): it is no ink there. */
-    static final Set<String> WHITE_MATERIALS = Set.of("paper-white", "kraft-white");
-
     private PrintColours() {
     }
 
@@ -64,9 +58,11 @@ final class PrintColours {
      *
      * @param continuousImage whether a visible image is declared continuous
      */
-    static Count count(DesignDocumentRules.PrintBlock block, PrintOption rule, ProductModel model,
+    static Count count(DesignDocumentRules.PrintBlock block, PrintOption rule, PrintMaterialFacts material,
                        boolean continuousImage, List<Issue> issues) {
-        boolean whiteMaterial = WHITE_MATERIALS.contains(material(model));
+        // White is left bare on a material whose base is white (§4.2): it is no ink there. The base is data
+        // (product.print_materials, product owner 2026-12-20), never a list of codes here.
+        boolean whiteMaterial = material.white();
         boolean whiteInk = rule.whiteInk();
         int limit = rule.maxColours();
         int solid = 0;
@@ -141,13 +137,6 @@ final class PrintColours {
         }
         return block != null && block.inks().stream()
                 .anyMatch(ink -> ink.white() && ink.hex().equalsIgnoreCase(colour));
-    }
-
-    private static String material(ProductModel model) {
-        return switch (model) {
-            case CupModel cup -> cup.material();
-            case BagModel bag -> bag.material();
-        };
     }
 
     private static Map<String, Object> hex(DesignDocumentRules.Ink ink) {

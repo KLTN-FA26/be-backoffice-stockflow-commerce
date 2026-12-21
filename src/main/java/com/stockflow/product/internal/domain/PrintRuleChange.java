@@ -20,11 +20,22 @@ import java.util.UUID;
  * @param before the row before the change, null on a create
  * @param after  the row after the change, null on a removal
  * @param reason the editor's note, or null
+ * @param printMaterialId tier {@code MATERIAL}: the material changed; null for every other tier
  */
 public record PrintRuleChange(UUID id, UUID changeSetId, PrintRuleTier tier, PrintRuleChangeAction action,
                               UUID printMethodId, UUID printProductTypeId, UUID variantId, PrintLayout layout,
                               Map<String, Object> before, Map<String, Object> after, String reason, UUID changedBy,
-                              Instant changedAt) {
+                              Instant changedAt, UUID printMaterialId) {
+
+    /** A change of any tier but {@code MATERIAL}. */
+    @SuppressWarnings("java:S107") // one argument per column of the log row
+    public PrintRuleChange(UUID id, UUID changeSetId, PrintRuleTier tier, PrintRuleChangeAction action,
+                           UUID printMethodId, UUID printProductTypeId, UUID variantId, PrintLayout layout,
+                           Map<String, Object> before, Map<String, Object> after, String reason, UUID changedBy,
+                           Instant changedAt) {
+        this(id, changeSetId, tier, action, printMethodId, printProductTypeId, variantId, layout, before, after,
+                reason, changedBy, changedAt, null);
+    }
 
     public PrintRuleChange {
         Objects.requireNonNull(id, "id");
@@ -37,13 +48,15 @@ public record PrintRuleChange(UUID id, UUID changeSetId, PrintRuleTier tier, Pri
         boolean type = printProductTypeId != null;
         boolean variant = variantId != null;
         boolean placed = layout != null;
-        boolean subjectFits = switch (tier) {
+        boolean material = printMaterialId != null;
+        boolean subjectFits = !material && switch (tier) {
             case METHOD -> method && !type && !variant && !placed;
             case PRODUCT_TYPE -> type && !method && !variant && !placed;
             case MATRIX_CELL -> method && type && placed && !variant;
             case VARIANT_RULE -> variant && method && placed && !type;
             case VARIANT_TYPE -> variant && !method && !type && !placed;
-        };
+            case MATERIAL -> false;
+        } || tier == PrintRuleTier.MATERIAL && material && !method && !type && !variant && !placed;
         if (!subjectFits) {
             throw new IllegalArgumentException("A " + tier + " change names exactly what identifies its row");
         }

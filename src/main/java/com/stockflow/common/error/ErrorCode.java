@@ -86,6 +86,8 @@ public enum ErrorCode {
     PRINT_METHOD_NOT_FOUND("Print method not found", 404),
     /** A print product type that does not exist (design-3d-print plan §3.2). */
     PRINT_PRODUCT_TYPE_NOT_FOUND("Print product type not found", 404),
+    /** A print material that does not exist (product owner, 2026-12-20: materials are data). */
+    PRINT_MATERIAL_NOT_FOUND("Print material not found", 404),
     /** A variant's print exception that does not exist (design-3d-print plan §3.2). */
     PRINT_VARIANT_RULE_NOT_FOUND("Print exception not found", 404),
     /** The variant is not put in a print product type by hand: it takes the automatic match. */
@@ -1557,6 +1559,10 @@ public enum ErrorCode {
      * unambiguous ({@code uk_print_product_type_materials_active}); the field errors name each material.
      */
     PRINT_PRODUCT_TYPE_MATERIAL_TAKEN("An active print product type already takes this material", 409),
+    /** A print material's code is unique and never changes: model files name it ({@code uk_print_materials_code}). */
+    PRINT_MATERIAL_CODE_TAKEN("Another print material already has this code", 409),
+    /** Two print materials never share a name, in any case ({@code uk_print_materials_name}). */
+    PRINT_MATERIAL_NAME_TAKEN("Another print material already has this name", 409),
     /** A variant is put by hand only in an ACTIVE print product type. */
     PRINT_PRODUCT_TYPE_INACTIVE("This print product type is inactive", 409),
     /** An exception is written only for an ACTIVE print method; an INACTIVE one gives no option anyway. */

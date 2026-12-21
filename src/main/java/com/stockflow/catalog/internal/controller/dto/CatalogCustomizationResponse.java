@@ -25,11 +25,19 @@ public record CatalogCustomizationResponse(
      * {@code .glb} and which mesh each print area is drawn on, or null when it has no file - the studio then draws the
      * parametric {@code model}. {@code printOptions}: each print method and layout the customer may choose, with
      * its effective rule and {@code fingerprint} (empty: the variant offers none - the customer chats with Sales).
+     * {@code material}: what the model is made of, from the print materials (product owner, 2026-12-20).
      */
     public record Template(UUID templateId, String code, String name, String sku, int minDpi,
                            List<String> allowedFileFormats, int maxFileSizeMb,
                            List<String> allowedFontCodes, Model model, List<Area> printAreas, boolean hasCartonSpec,
-                           Model3d model3d, List<PrintOption> printOptions) {
+                           Model3d model3d, List<PrintOption> printOptions, Material material) {
+    }
+
+    /**
+     * The model's material: {@code tone} WHITE (white is the stock, white artwork is no ink), DARK (light colours
+     * barely show: the studio warns) or OTHER; {@code customerNote} is shown beside the colour disclaimer, or null.
+     */
+    public record Material(String code, String name, String tone, String customerNote) {
     }
 
     /**

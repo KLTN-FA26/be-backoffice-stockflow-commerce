@@ -45,6 +45,16 @@ final class TemplateShapes {
         }
         shape.put("active", config.active());
         shape.put("model", model(config));
+        // What the model is made of, from the print materials (product owner, 2026-12-20): frozen with a snapshot, so
+        // an approved design reopens with the base and note it was approved on.
+        Map<String, Object> material = new LinkedHashMap<>();
+        material.put("code", config.material().code());
+        material.put("name", config.material().name());
+        material.put("tone", config.material().tone());
+        if (config.material().customerNote() != null) {
+            material.put("customerNote", config.material().customerNote());
+        }
+        shape.put("material", material);
         shape.put("printAreas", config.printAreas().stream().map(TemplateShapes::area).toList());
         if (config.model3d().hasFile()) {
             Map<String, Object> model3d = new LinkedHashMap<>();

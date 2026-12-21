@@ -4,6 +4,8 @@ import com.stockflow.common.persistence.Pages;
 import com.stockflow.common.persistence.Specs;
 import com.stockflow.identity.api.IdentityService;
 import com.stockflow.product.internal.domain.PrintLayout;
+import com.stockflow.product.internal.domain.PrintMaterial;
+import com.stockflow.product.internal.domain.PrintMaterialRepository;
 import com.stockflow.product.internal.domain.PrintMethod;
 import com.stockflow.product.internal.domain.PrintMethodRepository;
 import com.stockflow.product.internal.domain.PrintProductType;
@@ -36,21 +38,29 @@ public class PrintRuleChangeService {
     private final PrintRuleChangeJpaRepository changes;
     private final PrintMethodRepository methods;
     private final PrintProductTypeRepository types;
+    private final PrintMaterialRepository materials;
     private final PrintOptionService options;
     private final IdentityService identity;
 
     PrintRuleChangeService(PrintRuleChangeJpaRepository changes, PrintMethodRepository methods,
-                           PrintProductTypeRepository types, PrintOptionService options, IdentityService identity) {
+                           PrintProductTypeRepository types, PrintMaterialRepository materials,
+                           PrintOptionService options, IdentityService identity) {
         this.changes = changes;
         this.methods = methods;
         this.types = types;
+        this.materials = materials;
         this.options = options;
         this.identity = identity;
     }
 
     /** What to show; every filter optional. */
     public record Filter(UUID printMethodId, UUID printProductTypeId, UUID variantId, PrintRuleTier tier,
-                         PrintLayout layout) {
+                         PrintLayout layout, UUID printMaterialId) {
+
+        public Filter(UUID printMethodId, UUID printProductTypeId, UUID variantId, PrintRuleTier tier,
+                      PrintLayout layout) {
+            this(printMethodId, printProductTypeId, variantId, tier, layout, null);
+        }
     }
 
     /**
@@ -61,7 +71,7 @@ public class PrintRuleChangeService {
                              String printMethodCode, UUID printProductTypeId, String printProductTypeCode,
                              UUID variantId, String variantSku, PrintLayout layout, Map<String, Object> before,
                              Map<String, Object> after, String reason, Instant changedAt, UUID changedById,
-                             String changedByName) {
+                             String changedByName, UUID printMaterialId, String printMaterialCode) {
     }
 
     /** A page of the history, newest first; the names come in one statement per kind. */
@@ -72,7 +82,8 @@ public class PrintRuleChangeService {
                 optional("printProductTypeId", filter.printProductTypeId()),
                 optional("variantId", filter.variantId()),
                 optional("tier", filter.tier()),
-                optional("layout", filter.layout()));
+                optional("layout", filter.layout()),
+                optional("printMaterialId", filter.printMaterialId()));
         Page<PrintRuleChangeJpaEntity> found = changes.findAll(spec, Pages.of(page, size, NEWEST_FIRST));
         Set<UUID> people = found.getContent().stream().map(PrintRuleChangeJpaEntity::getChangedBy)
                 .collect(Collectors.toSet());
@@ -81,6 +92,8 @@ public class PrintRuleChangeService {
                 .collect(Collectors.toMap(PrintMethod::id, PrintMethod::code));
         Map<UUID, String> typeCodes = types.findAll().stream()
                 .collect(Collectors.toMap(PrintProductType::id, PrintProductType::code));
+        Map<UUID, String> materialCodes = materials.findAll().stream()
+                .collect(Collectors.toMap(PrintMaterial::id, PrintMaterial::code));
         Map<UUID, PrintOptionService.VariantInfo> variants = options.variantsById(found.getContent().stream()
                 .map(PrintRuleChangeJpaEntity::getVariantId).filter(Objects::nonNull).collect(Collectors.toSet()));
         return found.map(c -> new ChangeView(c.getId(), c.getChangeSetId(), c.getTier(), c.getAction().name(),
@@ -89,7 +102,7 @@ public class PrintRuleChangeService {
                 c.getVariantId() == null || !variants.containsKey(c.getVariantId()) ? null
                         : variants.get(c.getVariantId()).sku(),
                 c.getLayout(), c.getBefore(), c.getAfter(), c.getReason(), c.getChangedAt(), c.getChangedBy(),
-                names.get(c.getChangedBy())));
+                names.get(c.getChangedBy()), c.getPrintMaterialId(), materialCodes.get(c.getPrintMaterialId())));
     }
 
     /**

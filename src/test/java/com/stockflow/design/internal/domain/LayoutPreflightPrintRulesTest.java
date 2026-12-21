@@ -8,6 +8,7 @@ import com.stockflow.product.api.CupModel;
 import com.stockflow.product.api.PrintArea;
 import com.stockflow.product.api.PrintAreaShape;
 import com.stockflow.product.api.PrintConfig;
+import com.stockflow.product.api.PrintMaterialFacts;
 import com.stockflow.product.api.PrintOption;
 import com.stockflow.product.api.ProductModel;
 import java.math.BigDecimal;
@@ -231,12 +232,20 @@ class LayoutPreflightPrintRulesTest {
         assertThat(rules(assess(cleanCup(print("ONE_SIDE", false, ink("#1A1A1A"), ink("#FEFEFE"))), cup(PET),
                 rule.build()))).containsExactly("WHITE_NOT_AVAILABLE");
 
-        // On white paper white is the paper: not counted, not refused.
-        LayoutPreflight.Result paper = assess(doc(withWhite, "BODY", NONE, logo(mid(PAPER), middleV(PAPER), 30)),
-                cup(PAPER), rule.build());
-        assertThat(paper.issues()).isEmpty();
-        assertThat(paper.countedColours()).isEqualTo(1);
-        assertThat(paper.plates()).isEqualTo(1);
+        // On a white stock white is the stock: not counted, not refused. The base is the print material's tone
+        // (product owner, 2026-12-20: materials are data), never its code - a material added later counts the same.
+        Object onPaper = doc(withWhite, "BODY", NONE, logo(mid(PAPER), middleV(PAPER), 30));
+        for (PrintMaterialFacts white : List.of(new PrintMaterialFacts("paper-white", "Giấy trắng", "WHITE", null),
+                new PrintMaterialFacts("paper-cream", "Giấy kem", "WHITE", null))) {
+            LayoutPreflight.Result paper = assess(onPaper, cup(PAPER).withMaterial(white), rule.build());
+            assertThat(paper.issues()).isEmpty();
+            assertThat(paper.countedColours()).isEqualTo(1);
+            assertThat(paper.plates()).isEqualTo(1);
+        }
+        // The same paper with a base that is not white: white is an ink again.
+        assertThat(rules(assess(onPaper, cup(PAPER).withMaterial(
+                new PrintMaterialFacts("paper-white", "Giấy trắng", "OTHER", null)), rule.build())))
+                .containsExactly("WHITE_NOT_AVAILABLE");
     }
 
     @Test
@@ -481,6 +490,34 @@ class LayoutPreflightPrintRulesTest {
         rule.layout = "TWO_SIDES";
         assertThat(assess(doc(print("TWO_SIDES", false, ink("#1A1A1A")), "BACK", NONE, logo), bag(), rule.build())
                 .issues()).isEmpty();
+    }
+
+    @Test
+    void aCupPrintedInFramesTakesNoBackgroundButAllRoundAndABagFaceDo() {
+        Rule rule = new Rule();
+        String background = "{\"kind\":\"color\",\"color\":\"#1A1A1A\"}";
+
+        Issue oneSide = only(assess(doc(print("ONE_SIDE", false, ink("#1A1A1A")), "BODY", background), cup(PET),
+                rule.build()), "BACKGROUND_IN_FRAMES");
+        assertThat(oneSide.level()).isEqualTo(Level.BLOCK);
+        assertThat(oneSide.surfaceCode()).isEqualTo("BODY");
+        assertThat(oneSide.values()).containsEntry("printLayout", "ONE_SIDE");
+
+        rule.layout = "TWO_SIDES";
+        assertThat(rules(assess(doc(print("TWO_SIDES", false, ink("#1A1A1A")), "BODY", background), cup(PET),
+                rule.build()))).contains("BACKGROUND_IN_FRAMES");
+
+        rule.layout = "FULL_WRAP";
+        rule.frameWidthMm = null;
+        rule.seamMode = "GAP";
+        rule.seamGapMm = "10";
+        assertThat(rules(assess(doc(print("FULL_WRAP", false, ink("#1A1A1A")), "BODY", background), cup(PET),
+                rule.build()))).doesNotContain("BACKGROUND_IN_FRAMES");
+
+        Rule bag = new Rule();
+        bag.frameWidthMm = null;
+        assertThat(rules(assess(doc(print("ONE_SIDE", false, ink("#1A1A1A")), "FRONT", background), bag(),
+                bag.build()))).doesNotContain("BACKGROUND_IN_FRAMES");
     }
 
     @Test

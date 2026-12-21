@@ -1,6 +1,7 @@
 package com.stockflow.design.internal.domain;
 
 import com.stockflow.design.internal.typesetting.TextMetrics;
+import com.stockflow.product.api.CupModel;
 import com.stockflow.product.api.PrintArea;
 import com.stockflow.product.api.PrintConfig;
 import com.stockflow.product.api.PrintOption;
@@ -53,6 +54,9 @@ import java.util.Set;
  *       REVIEW), or cannot be told (UNSURE: REVIEW when the estimate reaches the limit, else a NOTE);
  *       {@code IMAGES_NOT_ANALYSED} (REVIEW) - images past the number the server reads per submission;</li>
  *   <li>{@code SURFACE_NOT_IN_LAYOUT} - a bag face the layout does not print carries something;
+ *       {@code BACKGROUND_IN_FRAMES} (BLOCK) - a background on a cup printed in frames (one or two sides): the print
+ *       file is the whole band, so the background would run round the cup while the method prints only the frames
+ *       (owner decision 2026-12-21: a framed layout takes no background);
  *       {@code ON_SEAM} - an element on the seam of a cup printed all round: BLOCK on a gap or a glue strip, NOTE on an
  *       overlap; {@code CROSSES_SAFE_AREA} (NOTE) - an element past a safe line ({@link PrintFrames}). A background, and
  *       an element covering the whole area, are not checked against frames or the seam (V17);</li>
@@ -73,6 +77,9 @@ import java.util.Set;
  * <p>Works on the plain values {@code CanonicalJson.parse} returns.</p>
  */
 public final class LayoutPreflight {
+
+    /** The cup layouts printed in frames, which take no background ({@code BACKGROUND_IN_FRAMES}). */
+    private static final Set<String> FRAMED_LAYOUTS = Set.of("ONE_SIDE", "TWO_SIDES");
 
     /** Outline points are tested this far inside the outline, so an element laid exactly on a boundary is not "over". */
     private static final double EDGE_TOLERANCE_MM = 0.001;
@@ -191,7 +198,7 @@ public final class LayoutPreflight {
         List<PlacedImage> images = placedImages(document);
         if (block != null) {
             boolean continuous = images.stream().anyMatch(image -> image.tone() == ImageTone.CONTINUOUS);
-            count = PrintColours.count(block, rule, template.model(), continuous, designIssues);
+            count = PrintColours.count(block, rule, template.material(), continuous, designIssues);
             if (readings.skipped() > 0) {
                 designIssues.add(new Issue("IMAGES_NOT_ANALYSED", Level.REVIEW, null, null, readings.skipped()
                         + " images were not read by the server: the coordinator checks their colours",
@@ -231,6 +238,12 @@ public final class LayoutPreflight {
                         "The print layout does not print this face; move its content to a printed face",
                         PrintColours.values("printLayout", rule.printLayout())));
             }
+            if (background && frames != null && frames.printed() && FRAMED_LAYOUTS.contains(rule.printLayout())
+                    && template.model() instanceof CupModel) {
+                issues.add(new Issue("BACKGROUND_IN_FRAMES", Level.BLOCK, area.code(), null,
+                        "This layout prints only its frames; a background would cover the whole body - remove it or "
+                                + "print all round", PrintColours.values("printLayout", rule.printLayout())));
+            }
             issues.addAll(found);
             content |= painted;
         }
@@ -253,7 +266,7 @@ public final class LayoutPreflight {
             return 0;
         }
         boolean continuous = placedImages(document).stream().anyMatch(image -> image.tone() == ImageTone.CONTINUOUS);
-        PrintColours.Count count = PrintColours.count(block, rule, template.model(), continuous,
+        PrintColours.Count count = PrintColours.count(block, rule, template.material(), continuous,
                 new ArrayList<>());
         return Math.max(count.plates() - count.colours(), 0);
     }

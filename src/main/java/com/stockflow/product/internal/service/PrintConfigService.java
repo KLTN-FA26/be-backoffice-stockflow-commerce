@@ -7,12 +7,16 @@ import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.id.Identifiers;
 import com.stockflow.product.api.PrintArea;
+import com.stockflow.product.api.BagModel;
+import com.stockflow.product.api.CupModel;
 import com.stockflow.product.api.PrintConfig;
+import com.stockflow.product.api.PrintMaterialFacts;
 import com.stockflow.product.api.PrintConfigs;
 import com.stockflow.product.api.ProductKind;
 import com.stockflow.product.api.ProductModel;
 import com.stockflow.product.api.ProductStatus;
 import com.stockflow.product.api.TemplateModel3d;
+import com.stockflow.product.internal.domain.PrintShape;
 import com.stockflow.product.internal.domain.ModelFileRules;
 import com.stockflow.product.internal.domain.PrintConfigRules;
 import com.stockflow.product.internal.domain.PrintFacts;
@@ -43,6 +47,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -85,10 +90,12 @@ public class PrintConfigService implements PrintConfigs {
     private final FileTransfers files;
     private final TransactionOperations tx;
     private final EntityManager entityManager;
+    private final PrintMaterialService printMaterials;
 
     public PrintConfigService(CustomizationTemplateJpaRepository templates, PrintAreaJpaRepository areas,
                               VariantJpaRepository variants, ProductJpaRepository products, FileTransfers files,
-                              TransactionOperations tx, EntityManager entityManager) {
+                              TransactionOperations tx, EntityManager entityManager,
+                              PrintMaterialService printMaterials) {
         this.templates = templates;
         this.areas = areas;
         this.variants = variants;
@@ -96,6 +103,7 @@ public class PrintConfigService implements PrintConfigs {
         this.files = files;
         this.tx = tx;
         this.entityManager = entityManager;
+        this.printMaterials = printMaterials;
     }
 
     /** The longest mesh name a 3D surface may give. */
@@ -423,10 +431,31 @@ public class PrintConfigService implements PrintConfigs {
             throw PrintConfigRules.invalid("model", "NotNull", "A template needs the product model");
         }
         PrintConfigRules.Limits limits = PrintConfigRules.requireValid(draft.limits());
+        requireMaterial(template, draft.model());
         template.describe(draft.name().trim(), limits.minDpi(),
                 limits.allowedFileFormats().toArray(String[]::new), limits.maxFileSizeMb(),
                 limits.allowedFontCodes() == null ? null : limits.allowedFontCodes().toArray(String[]::new),
                 PrintConfigPersistenceMapper.modelParams(draft.model()));
+    }
+
+    /**
+     * The model's material is a print material of its shape (data, product owner 2026-12-20), ACTIVE unless the
+     * template was already made of it. Its form was checked with the model ({@link PrintConfigRules#areas}).
+     */
+    private void requireMaterial(CustomizationTemplateJpaEntity template, ProductModel model) {
+        String material = materialOf(model);
+        PrintShape shape = model instanceof CupModel ? PrintShape.CUP : PrintShape.BAG;
+        Map<String, Object> stored = template.getModelParams();
+        boolean had = stored != null && material.equals(stored.get("material"))
+                && PrintShape.ofKind(String.valueOf(stored.get("kind"))).orElse(null) == shape;
+        printMaterials.requireUsable(shape, material, had, "model.material", ErrorCode.PRINT_CONFIG_INVALID);
+    }
+
+    private static String materialOf(ProductModel model) {
+        return switch (model) {
+            case CupModel cup -> cup.material();
+            case BagModel bag -> bag.material();
+        };
     }
 
     /** The print areas of {@code draft}'s model, checked before anything is written. */
@@ -517,11 +546,14 @@ public class PrintConfigService implements PrintConfigs {
                 .findByTemplateIdInOrderByTemplateIdAscSortOrderAsc(found.stream().map(t -> t.getId()).toList())
                 .stream()
                 .collect(Collectors.groupingBy(PrintAreaJpaEntity::getTemplateId));
+        Map<String, PrintMaterialFacts> materialFacts = new HashMap<>();
         return found.stream()
                 .map(t -> {
                     VariantJpaEntity variant = variantsById.get(t.getVariantId());
-                    return PrintConfigPersistenceMapper.toConfig(t, variant.getProductId(), variant.getSku(),
-                            areasByTemplate.getOrDefault(t.getId(), List.of()));
+                    PrintConfig config = PrintConfigPersistenceMapper.toConfig(t, variant.getProductId(),
+                            variant.getSku(), areasByTemplate.getOrDefault(t.getId(), List.of()));
+                    return config.withMaterial(materialFacts.computeIfAbsent(materialOf(config.model()),
+                            printMaterials::facts));
                 })
                 .toList();
     }

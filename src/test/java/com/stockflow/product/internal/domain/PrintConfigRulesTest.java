@@ -98,7 +98,8 @@ class PrintConfigRulesTest {
         refused(() -> PrintConfigRules.areas(new CupModel(60, 90, 110, 3, 6, 8, "kraft"), WALL),
                 "base cannot be wider");
         refused(() -> PrintConfigRules.areas(new CupModel(90, 60, 10, 3, 10, 10, "kraft"), WALL), "no band");
-        refused(() -> PrintConfigRules.areas(new CupModel(90, 60, 110, 3, 6, 8, "glass"), WALL), "material");
+        // Which material codes exist is data (print materials, 2026-12-20): only the form is the rules' own.
+        refused(() -> PrintConfigRules.areas(new CupModel(90, 60, 110, 3, 6, 8, "Glass Cup"), WALL), "material");
         refused(() -> PrintConfigRules.areas(new CupModel(0, 60, 110, 3, 6, 8, "kraft"), WALL), "top diameter");
         refused(() -> PrintConfigRules.areas(new CupModel(Double.NaN, 60, 110, 3, 6, 8, "kraft"), WALL),
                 "top diameter");
@@ -149,7 +150,8 @@ class PrintConfigRulesTest {
         refusedAt(() -> PrintConfigRules.areas(new CupModel(90, 60, 110, -1, 6, 8, "kraft"), WALL), "model.rimMm");
         refusedAt(() -> PrintConfigRules.areas(new CupModel(60, 90, 110, 3, 6, 8, "kraft"), WALL),
                 "model.bottomDiameterMm");
-        refusedAt(() -> PrintConfigRules.areas(new CupModel(90, 60, 110, 3, 6, 8, "glass"), WALL), "model.material");
+        refusedAt(() -> PrintConfigRules.areas(new CupModel(90, 60, 110, 3, 6, 8, "Glass Cup"), WALL),
+                "model.material");
         refusedAt(() -> PrintConfigRules.areas(new CupModel(90, 60, 10, 3, 10, 10, "kraft"), WALL),
                 "model.bandTopOffsetMm", "model.bandBottomOffsetMm");
         refusedAt(() -> PrintConfigRules.areas(new BagModel(260, 120, 40, 40, 0, "kraft-brown"), SIDES),

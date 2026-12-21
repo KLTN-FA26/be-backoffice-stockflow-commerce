@@ -30,7 +30,9 @@ class CatalogCustomizationWebMapper {
                 config.sku(), config.minDpi(), config.allowedFileFormats(), config.maxFileSizeMb(),
                 config.allowedFontCodes(), toModel(config.model()),
                 config.printAreas().stream().map(CatalogCustomizationWebMapper::toArea).toList(),
-                template.hasCartonSpec(), model3d, template.printOptions());
+                template.hasCartonSpec(), model3d, template.printOptions(),
+                new CatalogCustomizationResponse.Material(config.material().code(), config.material().name(),
+                        config.material().tone(), config.material().customerNote()));
     }
 
     private static CatalogCustomizationResponse.Model toModel(ProductModel model) {
