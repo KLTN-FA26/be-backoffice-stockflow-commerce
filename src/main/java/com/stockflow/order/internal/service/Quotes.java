@@ -162,7 +162,7 @@ public interface Quotes {
      *               plates' cost and follows it while left so (SOAT-CODE-8 #2); a typed amount is kept, and below the
      *               cost waits for the Sales Manager
      * @param taxRate a plate fee only: its own VAT percent, which Sales may set; null takes the STANDARD rate of the
-     *               day (the default plate fees went with B2.5)
+     *               quote's tax day, {@code QuoteTaxDay} (the default plate fees went with B2.5)
      */
     record Fee(com.stockflow.order.api.FeeKind kind, String sku, BigDecimal amount, BigDecimal taxRate) {
 
@@ -202,10 +202,26 @@ public interface Quotes {
     }
 
     /**
-     * @param projectId the customer's design project the quote is drawn up for (flow audit 2026-12-03 §2): required,
-     *                  QUOTE_PROJECT_REQUIRED; every line's SKU must be of a design in it
+     * One line priced (HOP-DONG-API 6.2).
+     *
+     * @param lineId                   the quote line, or the pricing request line it prices
+     * @param cartonPrice              VND per carton, whole, divisible by the carton's pieces
+     * @param cartonSurchargePerCarton "Phụ phí", 0..10 000 000; null for none
+     * @param cartonSurchargeReason    required with a surcharge, at most 200 characters
      */
-    record Create(UUID requestId, UUID customerId, UUID projectId, Draft draft) {
+    record PricedLine(UUID lineId, BigDecimal cartonPrice, BigDecimal cartonSurchargePerCarton,
+                      String cartonSurchargeReason) {
+    }
+
+    /**
+     * What Sales edit on a quote drawn from a pricing request (HOP-DONG-API 6.2): the prices, the plate fees, the
+     * validity and the terms; the lines, cartons, batches, address and project are the request's.
+     *
+     * @param fees                PLATE_FEE only
+     * @param removedOrderLineIds a supplementary quote only, as before
+     */
+    record PricedEdit(Instant validUntil, String terms, List<PricedLine> lines, List<Fee> fees,
+                      List<UUID> removedOrderLineIds) {
     }
 
     /**
@@ -465,305 +481,50 @@ public interface Quotes {
                      String sentByName, String respondedByName, boolean priceReviewPending,
                      PriceReviewView priceReview, PriceCheckView priceCheck, Integer plannedDeliveryBatches,
                      String deliveryProvinceCode, String deliveryProvinceName, UUID deliveryAddressId,
-                     DeliveryAddressView deliveryAddress, UUID originWarehouseId, String originWarehouseName,
-                     boolean shippingFeeDerived, FreightView freight, UUID projectId, String projectName,
+                     DeliveryAddressView deliveryAddress, UUID projectId, String projectName,
                      boolean noProject, boolean revising, String revisionCause, String revisionNote,
-                     List<PendingMergeAsk> pendingMergeAsks, SupplementView supplement,
-                     ShippingFeeDetail shippingFeeDetail, int pendingMergeAskCount,
-                     List<BaseQuotePendingMergeAsk> baseQuotePendingMergeAsks, RequotedFromView requotedFrom) {
+                     List<PendingMergeAsk> pendingMergeAsks, SupplementView supplement, int pendingMergeAskCount,
+                     List<BaseQuotePendingMergeAsk> baseQuotePendingMergeAsks, RequotedFromView requotedFrom,
+                     PricingRequestRef pricingRequest, List<BatchAmount> batchAmounts, boolean batchesFixed) {
 
         public QuoteView {
             pendingMergeAsks = pendingMergeAsks == null ? List.of() : List.copyOf(pendingMergeAsks);
             baseQuotePendingMergeAsks = baseQuotePendingMergeAsks == null ? List.of()
                     : List.copyOf(baseQuotePendingMergeAsks);
-        }
-
-        /** Without where it was drawn up again from (B3.1): a quote drawn up afresh, or a test. */
-        public QuoteView(UUID id, String quoteNumber, UUID customerId, QuoteStatus status, int revision,
-                         Instant validUntil, String terms, java.time.LocalDate requestedDeliveryDate, boolean legacy,
-                         List<LineView> lines, List<FeeView> fees, boolean priced, Totals proposed, Totals accepted,
-                         BigDecimal proposedTotal, BigDecimal acceptedTotal, Instant sentAt, UUID sentBy,
-                         Instant respondedAt, UUID respondedBy, String customerFeedback, String cancellationReason,
-                         ConvertedOrder convertedOrder, Instant convertedAt, List<Transition> history,
-                         Instant createdAt, String createdBy, long version, String customerName, String customerCode,
-                         String sentByName, String respondedByName, boolean priceReviewPending,
-                         PriceReviewView priceReview, PriceCheckView priceCheck, Integer plannedDeliveryBatches,
-                         String deliveryProvinceCode, String deliveryProvinceName, UUID deliveryAddressId,
-                         DeliveryAddressView deliveryAddress, UUID originWarehouseId, String originWarehouseName,
-                         boolean shippingFeeDerived, FreightView freight, UUID projectId, String projectName,
-                         boolean noProject, boolean revising, String revisionCause, String revisionNote,
-                         List<PendingMergeAsk> pendingMergeAsks, SupplementView supplement,
-                         ShippingFeeDetail shippingFeeDetail, int pendingMergeAskCount,
-                         List<BaseQuotePendingMergeAsk> baseQuotePendingMergeAsks) {
-            this(id, quoteNumber, customerId, status, revision, validUntil, terms, requestedDeliveryDate, legacy, lines,
-                    fees, priced, proposed, accepted, proposedTotal, acceptedTotal, sentAt, sentBy, respondedAt,
-                    respondedBy, customerFeedback, cancellationReason, convertedOrder, convertedAt, history, createdAt,
-                    createdBy, version, customerName, customerCode, sentByName, respondedByName, priceReviewPending,
-                    priceReview, priceCheck, plannedDeliveryBatches, deliveryProvinceCode, deliveryProvinceName,
-                    deliveryAddressId, deliveryAddress, originWarehouseId, originWarehouseName, shippingFeeDerived,
-                    freight, projectId, projectName, noProject, revising, revisionCause, revisionNote,
-                    pendingMergeAsks, supplement, shippingFeeDetail, pendingMergeAskCount, baseQuotePendingMergeAsks,
-                    null);
-        }
-
-        /** Without the asks waiting on a supplement's base quote (audit Q2): a standard quote, or a test. */
-        public QuoteView(UUID id, String quoteNumber, UUID customerId, QuoteStatus status, int revision,
-                         Instant validUntil, String terms, java.time.LocalDate requestedDeliveryDate, boolean legacy,
-                         List<LineView> lines, List<FeeView> fees, boolean priced, Totals proposed, Totals accepted,
-                         BigDecimal proposedTotal, BigDecimal acceptedTotal, Instant sentAt, UUID sentBy,
-                         Instant respondedAt, UUID respondedBy, String customerFeedback, String cancellationReason,
-                         ConvertedOrder convertedOrder, Instant convertedAt, List<Transition> history,
-                         Instant createdAt, String createdBy, long version, String customerName, String customerCode,
-                         String sentByName, String respondedByName, boolean priceReviewPending,
-                         PriceReviewView priceReview, PriceCheckView priceCheck, Integer plannedDeliveryBatches,
-                         String deliveryProvinceCode, String deliveryProvinceName, UUID deliveryAddressId,
-                         DeliveryAddressView deliveryAddress, UUID originWarehouseId, String originWarehouseName,
-                         boolean shippingFeeDerived, FreightView freight, UUID projectId, String projectName,
-                         boolean noProject, boolean revising, String revisionCause, String revisionNote,
-                         List<PendingMergeAsk> pendingMergeAsks, SupplementView supplement,
-                         ShippingFeeDetail shippingFeeDetail, int pendingMergeAskCount) {
-            this(id, quoteNumber, customerId, status, revision, validUntil, terms, requestedDeliveryDate, legacy, lines,
-                    fees, priced, proposed, accepted, proposedTotal, acceptedTotal, sentAt, sentBy, respondedAt,
-                    respondedBy, customerFeedback, cancellationReason, convertedOrder, convertedAt, history, createdAt,
-                    createdBy, version, customerName, customerCode, sentByName, respondedByName, priceReviewPending,
-                    priceReview, priceCheck, plannedDeliveryBatches, deliveryProvinceCode, deliveryProvinceName,
-                    deliveryAddressId, deliveryAddress, originWarehouseId, originWarehouseName, shippingFeeDerived,
-                    freight, projectId, projectName, noProject, revising, revisionCause, revisionNote,
-                    pendingMergeAsks, supplement, shippingFeeDetail, pendingMergeAskCount, List.of());
-        }
-
-        /** With the count of merge asks waiting read off the list shown (owner decision 2026-12-04, Q7). */
-        public QuoteView(UUID id, String quoteNumber, UUID customerId, QuoteStatus status, int revision,
-                         Instant validUntil, String terms, java.time.LocalDate requestedDeliveryDate, boolean legacy,
-                         List<LineView> lines, List<FeeView> fees, boolean priced, Totals proposed, Totals accepted,
-                         BigDecimal proposedTotal, BigDecimal acceptedTotal, Instant sentAt, UUID sentBy,
-                         Instant respondedAt, UUID respondedBy, String customerFeedback, String cancellationReason,
-                         ConvertedOrder convertedOrder, Instant convertedAt, List<Transition> history,
-                         Instant createdAt, String createdBy, long version, String customerName, String customerCode,
-                         String sentByName, String respondedByName, boolean priceReviewPending,
-                         PriceReviewView priceReview, PriceCheckView priceCheck, Integer plannedDeliveryBatches,
-                         String deliveryProvinceCode, String deliveryProvinceName, UUID deliveryAddressId,
-                         DeliveryAddressView deliveryAddress, UUID originWarehouseId, String originWarehouseName,
-                         boolean shippingFeeDerived, FreightView freight, UUID projectId, String projectName,
-                         boolean noProject, boolean revising, String revisionCause, String revisionNote,
-                         List<PendingMergeAsk> pendingMergeAsks, SupplementView supplement,
-                         ShippingFeeDetail shippingFeeDetail) {
-            this(id, quoteNumber, customerId, status, revision, validUntil, terms, requestedDeliveryDate, legacy, lines,
-                    fees, priced, proposed, accepted, proposedTotal, acceptedTotal, sentAt, sentBy, respondedAt,
-                    respondedBy, customerFeedback, cancellationReason, convertedOrder, convertedAt, history, createdAt,
-                    createdBy, version, customerName, customerCode, sentByName, respondedByName, priceReviewPending,
-                    priceReview, priceCheck, plannedDeliveryBatches, deliveryProvinceCode, deliveryProvinceName,
-                    deliveryAddressId, deliveryAddress, originWarehouseId, originWarehouseName, shippingFeeDerived,
-                    freight, projectId, projectName, noProject, revising, revisionCause, revisionNote,
-                    pendingMergeAsks, supplement, shippingFeeDetail, pendingMergeAsks == null ? 0 : pendingMergeAsks.size());
-        }
-
-        /** Without the shipping fee detail (pricing plan 2026-12-03 section 2). */
-        public QuoteView(UUID id, String quoteNumber, UUID customerId, QuoteStatus status, int revision,
-                         Instant validUntil, String terms, java.time.LocalDate requestedDeliveryDate, boolean legacy,
-                         List<LineView> lines, List<FeeView> fees, boolean priced, Totals proposed, Totals accepted,
-                         BigDecimal proposedTotal, BigDecimal acceptedTotal, Instant sentAt, UUID sentBy,
-                         Instant respondedAt, UUID respondedBy, String customerFeedback, String cancellationReason,
-                         ConvertedOrder convertedOrder, Instant convertedAt, List<Transition> history,
-                         Instant createdAt, String createdBy, long version, String customerName, String customerCode,
-                         String sentByName, String respondedByName, boolean priceReviewPending,
-                         PriceReviewView priceReview, PriceCheckView priceCheck, Integer plannedDeliveryBatches,
-                         String deliveryProvinceCode, String deliveryProvinceName, UUID deliveryAddressId,
-                         DeliveryAddressView deliveryAddress, UUID originWarehouseId, String originWarehouseName,
-                         boolean shippingFeeDerived, FreightView freight, UUID projectId, String projectName,
-                         boolean noProject, boolean revising, String revisionCause, String revisionNote,
-                         List<PendingMergeAsk> pendingMergeAsks, SupplementView supplement) {
-            this(id, quoteNumber, customerId, status, revision, validUntil, terms, requestedDeliveryDate, legacy, lines,
-                    fees, priced, proposed, accepted, proposedTotal, acceptedTotal, sentAt, sentBy, respondedAt,
-                    respondedBy, customerFeedback, cancellationReason, convertedOrder, convertedAt, history, createdAt,
-                    createdBy, version, customerName, customerCode, sentByName, respondedByName, priceReviewPending,
-                    priceReview, priceCheck, plannedDeliveryBatches, deliveryProvinceCode, deliveryProvinceName,
-                    deliveryAddressId, deliveryAddress, originWarehouseId, originWarehouseName, shippingFeeDerived,
-                    freight, projectId, projectName, noProject, revising, revisionCause, revisionNote,
-                    pendingMergeAsks, supplement, null);
-        }
-
-        /** A standard quote's view: no supplement facts (flow audit 2026-12-03 §6). */
-        public QuoteView(UUID id, String quoteNumber, UUID customerId, QuoteStatus status, int revision,
-                         Instant validUntil, String terms, java.time.LocalDate requestedDeliveryDate, boolean legacy,
-                         List<LineView> lines, List<FeeView> fees, boolean priced, Totals proposed, Totals accepted,
-                         BigDecimal proposedTotal, BigDecimal acceptedTotal, Instant sentAt, UUID sentBy,
-                         Instant respondedAt, UUID respondedBy, String customerFeedback, String cancellationReason,
-                         ConvertedOrder convertedOrder, Instant convertedAt, List<Transition> history,
-                         Instant createdAt, String createdBy, long version, String customerName, String customerCode,
-                         String sentByName, String respondedByName, boolean priceReviewPending,
-                         PriceReviewView priceReview, PriceCheckView priceCheck, Integer plannedDeliveryBatches,
-                         String deliveryProvinceCode, String deliveryProvinceName, UUID deliveryAddressId,
-                         DeliveryAddressView deliveryAddress, UUID originWarehouseId, String originWarehouseName,
-                         boolean shippingFeeDerived, FreightView freight, UUID projectId, String projectName,
-                         boolean noProject, boolean revising, String revisionCause, String revisionNote,
-                         List<PendingMergeAsk> pendingMergeAsks) {
-            this(id, quoteNumber, customerId, status, revision, validUntil, terms, requestedDeliveryDate, legacy, lines,
-                    fees, priced, proposed, accepted, proposedTotal, acceptedTotal, sentAt, sentBy, respondedAt,
-                    respondedBy, customerFeedback, cancellationReason, convertedOrder, convertedAt, history, createdAt,
-                    createdBy, version, customerName, customerCode, sentByName, respondedByName, priceReviewPending,
-                    priceReview, priceCheck, plannedDeliveryBatches, deliveryProvinceCode, deliveryProvinceName,
-                    deliveryAddressId, deliveryAddress, originWarehouseId, originWarehouseName, shippingFeeDerived,
-                    freight, projectId, projectName, noProject, revising, revisionCause, revisionNote, pendingMergeAsks, null);
-        }
-
-        /** Without the merge asks waiting on it (flow audit 2026-12-03 §4.4). */
-        public QuoteView(UUID id, String quoteNumber, UUID customerId, QuoteStatus status, int revision,
-                         Instant validUntil, String terms, java.time.LocalDate requestedDeliveryDate, boolean legacy,
-                         List<LineView> lines, List<FeeView> fees, boolean priced, Totals proposed, Totals accepted,
-                         BigDecimal proposedTotal, BigDecimal acceptedTotal, Instant sentAt, UUID sentBy,
-                         Instant respondedAt, UUID respondedBy, String customerFeedback, String cancellationReason,
-                         ConvertedOrder convertedOrder, Instant convertedAt, List<Transition> history,
-                         Instant createdAt, String createdBy, long version, String customerName, String customerCode,
-                         String sentByName, String respondedByName, boolean priceReviewPending,
-                         PriceReviewView priceReview, PriceCheckView priceCheck, Integer plannedDeliveryBatches,
-                         String deliveryProvinceCode, String deliveryProvinceName, UUID deliveryAddressId,
-                         DeliveryAddressView deliveryAddress, UUID originWarehouseId, String originWarehouseName,
-                         boolean shippingFeeDerived, FreightView freight, UUID projectId, String projectName,
-                         boolean noProject, boolean revising, String revisionCause, String revisionNote) {
-            this(id, quoteNumber, customerId, status, revision, validUntil, terms, requestedDeliveryDate, legacy, lines,
-                    fees, priced, proposed, accepted, proposedTotal, acceptedTotal, sentAt, sentBy, respondedAt,
-                    respondedBy, customerFeedback, cancellationReason, convertedOrder, convertedAt, history, createdAt,
-                    createdBy, version, customerName, customerCode, sentByName, respondedByName, priceReviewPending,
-                    priceReview, priceCheck, plannedDeliveryBatches, deliveryProvinceCode, deliveryProvinceName,
-                    deliveryAddressId, deliveryAddress, originWarehouseId, originWarehouseName, shippingFeeDerived,
-                    freight, projectId, projectName, noProject, revising, revisionCause, revisionNote, List.of());
-        }
-
-        /** Without the project and the revision (flow audit 2026-12-03 §2, §5). */
-        public QuoteView(UUID id, String quoteNumber, UUID customerId, QuoteStatus status, int revision,
-                         Instant validUntil, String terms, java.time.LocalDate requestedDeliveryDate, boolean legacy,
-                         List<LineView> lines, List<FeeView> fees, boolean priced, Totals proposed, Totals accepted,
-                         BigDecimal proposedTotal, BigDecimal acceptedTotal, Instant sentAt, UUID sentBy,
-                         Instant respondedAt, UUID respondedBy, String customerFeedback, String cancellationReason,
-                         ConvertedOrder convertedOrder, Instant convertedAt, List<Transition> history,
-                         Instant createdAt, String createdBy, long version, String customerName, String customerCode,
-                         String sentByName, String respondedByName, boolean priceReviewPending,
-                         PriceReviewView priceReview, PriceCheckView priceCheck, Integer plannedDeliveryBatches,
-                         String deliveryProvinceCode, String deliveryProvinceName, UUID deliveryAddressId,
-                         DeliveryAddressView deliveryAddress, UUID originWarehouseId, String originWarehouseName,
-                         boolean shippingFeeDerived, FreightView freight) {
-            this(id, quoteNumber, customerId, status, revision, validUntil, terms, requestedDeliveryDate, legacy, lines,
-                    fees, priced, proposed, accepted, proposedTotal, acceptedTotal, sentAt, sentBy, respondedAt,
-                    respondedBy, customerFeedback, cancellationReason, convertedOrder, convertedAt, history, createdAt,
-                    createdBy, version, customerName, customerCode, sentByName, respondedByName, priceReviewPending,
-                    priceReview, priceCheck, plannedDeliveryBatches, deliveryProvinceCode, deliveryProvinceName,
-                    deliveryAddressId, deliveryAddress, originWarehouseId, originWarehouseName, shippingFeeDerived,
-                    freight, null, null, false, false, null, null);
-        }
-
-        /** Without the delivery address, the origin warehouse and the freight (VC-7, VC-9). */
-        public QuoteView(UUID id, String quoteNumber, UUID customerId, QuoteStatus status, int revision,
-                         Instant validUntil, String terms, java.time.LocalDate requestedDeliveryDate, boolean legacy,
-                         List<LineView> lines, List<FeeView> fees, boolean priced, Totals proposed, Totals accepted,
-                         BigDecimal proposedTotal, BigDecimal acceptedTotal, Instant sentAt, UUID sentBy,
-                         Instant respondedAt, UUID respondedBy, String customerFeedback, String cancellationReason,
-                         ConvertedOrder convertedOrder, Instant convertedAt, List<Transition> history,
-                         Instant createdAt, String createdBy, long version, String customerName, String customerCode,
-                         String sentByName, String respondedByName, boolean priceReviewPending,
-                         PriceReviewView priceReview, PriceCheckView priceCheck, Integer plannedDeliveryBatches,
-                         String deliveryProvinceCode, String deliveryProvinceName) {
-            this(id, quoteNumber, customerId, status, revision, validUntil, terms, requestedDeliveryDate, legacy, lines,
-                    fees, priced, proposed, accepted, proposedTotal, acceptedTotal, sentAt, sentBy, respondedAt,
-                    respondedBy, customerFeedback, cancellationReason, convertedOrder, convertedAt, history, createdAt,
-                    createdBy, version, customerName, customerCode, sentByName, respondedByName, priceReviewPending,
-                    priceReview, priceCheck, plannedDeliveryBatches, deliveryProvinceCode, deliveryProvinceName, null,
-                    null, null, null, false, null);
-        }
-
-        /** Without the delivery plan (QF). */
-        public QuoteView(UUID id, String quoteNumber, UUID customerId, QuoteStatus status, int revision,
-                         Instant validUntil, String terms, java.time.LocalDate requestedDeliveryDate, boolean legacy,
-                         List<LineView> lines, List<FeeView> fees, boolean priced, Totals proposed, Totals accepted,
-                         BigDecimal proposedTotal, BigDecimal acceptedTotal, Instant sentAt, UUID sentBy,
-                         Instant respondedAt, UUID respondedBy, String customerFeedback, String cancellationReason,
-                         ConvertedOrder convertedOrder, Instant convertedAt, List<Transition> history,
-                         Instant createdAt, String createdBy, long version, String customerName, String customerCode,
-                         String sentByName, String respondedByName, boolean priceReviewPending,
-                         PriceReviewView priceReview, PriceCheckView priceCheck) {
-            this(id, quoteNumber, customerId, status, revision, validUntil, terms, requestedDeliveryDate, legacy, lines,
-                    fees, priced, proposed, accepted, proposedTotal, acceptedTotal, sentAt, sentBy, respondedAt,
-                    respondedBy, customerFeedback, cancellationReason, convertedOrder, convertedAt, history, createdAt,
-                    createdBy, version, customerName, customerCode, sentByName, respondedByName, priceReviewPending,
-                    priceReview, priceCheck, null, null, null);
-        }
-
-        /** Without the price review (14 BR-10). */
-        public QuoteView(UUID id, String quoteNumber, UUID customerId, QuoteStatus status, int revision,
-                         Instant validUntil, String terms, java.time.LocalDate requestedDeliveryDate, boolean legacy,
-                         List<LineView> lines, List<FeeView> fees, boolean priced, Totals proposed, Totals accepted,
-                         BigDecimal proposedTotal, BigDecimal acceptedTotal, Instant sentAt, UUID sentBy,
-                         Instant respondedAt, UUID respondedBy, String customerFeedback, String cancellationReason,
-                         ConvertedOrder convertedOrder, Instant convertedAt, List<Transition> history,
-                         Instant createdAt, String createdBy, long version, String customerName, String customerCode,
-                         String sentByName, String respondedByName) {
-            this(id, quoteNumber, customerId, status, revision, validUntil, terms, requestedDeliveryDate, legacy, lines,
-                    fees, priced, proposed, accepted, proposedTotal, acceptedTotal, sentAt, sentBy, respondedAt,
-                    respondedBy, customerFeedback, cancellationReason, convertedOrder, convertedAt, history, createdAt,
-                    createdBy, version, customerName, customerCode, sentByName, respondedByName, false, null, null);
-        }
-
-        /** Without the names beside the ids: a view drawn for a paper, or a test. */
-        public QuoteView(UUID id, String quoteNumber, UUID customerId, QuoteStatus status, int revision,
-                         Instant validUntil, String terms, java.time.LocalDate requestedDeliveryDate, boolean legacy,
-                         List<LineView> lines, List<FeeView> fees, boolean priced, Totals proposed, Totals accepted,
-                         BigDecimal proposedTotal, BigDecimal acceptedTotal, Instant sentAt, UUID sentBy,
-                         Instant respondedAt, UUID respondedBy, String customerFeedback, String cancellationReason,
-                         ConvertedOrder convertedOrder, Instant convertedAt, List<Transition> history,
-                         Instant createdAt, String createdBy, long version) {
-            this(id, quoteNumber, customerId, status, revision, validUntil, terms, requestedDeliveryDate, legacy, lines,
-                    fees, priced, proposed, accepted, proposedTotal, acceptedTotal, sentAt, sentBy, respondedAt,
-                    respondedBy, customerFeedback, cancellationReason, convertedOrder, convertedAt, history, createdAt,
-                    createdBy, version, null, null, null, null, false, null, null);
+            batchAmounts = batchAmounts == null ? List.of() : List.copyOf(batchAmounts);
         }
     }
 
     /** VC-7: the delivery address snapshot of a quote, as the customer sees and accepts it. */
+    /**
+     * Quote rework 18/12 (HOP-DONG-API 6.7): the pricing request a quote was drawn from - staff only, null on a quote of
+     * before - and its newer revision while the quote waits to be rebased on it (a merge ask absorbed, changes asked).
+     */
+    record PricingRequestRef(UUID id, String requestNumber, int revisionNo, String status,
+                             PendingRevision pendingRevision) {
+    }
+
+    /** A newer revision of the quote's pricing request, not yet taken by the quote. */
+    record PendingRevision(UUID id, int revisionNo, String status) {
+    }
+
+    /**
+     * "Giá trị dự kiến theo đợt" (HOP-DONG-API 6.7): what each delivery batch of a quote drawn from a request comes to
+     * at its prices - indicative, the payment plan is the contract's. Plate fees fall in batch 1. Shown to the customer
+     * too; empty while a line is unpriced.
+     */
+    record BatchAmount(int batchNo, java.time.LocalDate deliveryDate, int cartons, int units, BigDecimal goods,
+                       BigDecimal surcharge, BigDecimal plateFees, BigDecimal tax, BigDecimal total,
+                       List<BatchLine> lines) {
+    }
+
+    /** One line's share of a batch: its cartons there, its carton price and their amount. */
+    record BatchLine(int lineNo, String sku, int cartons, BigDecimal cartonPrice, BigDecimal amount) {
+    }
+
     record DeliveryAddressView(String recipientName, String phone, String line1, String line2, String wardCode,
                                String wardName, String provinceCode, String provinceName, String countryCode,
                                String postalCode, BigDecimal latitude, BigDecimal longitude, String geoSource) {
-    }
-
-    /**
-     * VC-2, HOP-DONG-API §3.3 Q2: the newest shipping estimate of the quote beside its fee - staff only.
-     *
-     * @param matchesOffer whether it was estimated for exactly the offer as it stands (a send needs one that is)
-     * @param suggestedFee what the fee by distance suggests; null when not priced
-     * @param fee          the SHIPPING_FEE amount of the offer now, 0 for none
-     */
-    record FreightView(UUID estimateId, boolean matchesOffer, BigDecimal suggestedFee, BigDecimal fee,
-                       Instant computedAt, String computedByName) {
-    }
-
-    /**
-     * The shipping fee by distance band x m3 (pricing plan 2026-12-03 section 2.1; owner decision Q3: the customer sees
-     * it): per delivery batch the m3, the band and the fee, under the policy version it was priced with. Sales see the
-     * newest estimate; the customer the one kept when the offer was last sent. Never the vehicle budget (Q2).
-     *
-     * @param status       {@code ROAD}, {@code BAND_BY_HAND} (priced), or why not: {@code NO_ORIGIN},
-     *                     {@code NO_DESTINATION}, {@code UNAVAILABLE}, {@code NOTHING_ESTIMABLE}
-     * @param km           the road distance priced, one decimal; null unless {@code ROAD}
-     * @param distanceFee  the sum of the batches' fees, excl. VAT: what the shipping fee is suggested to be (Sales may
-     *                     change it, 14 BR-20); null when nothing was priced
-     * @param shippingFee  the quote's SHIPPING_FEE now (for the customer, as last sent); 0 for none
-     * @param sent         whether this is the figure kept when the offer was sent (false: Sales' newest estimate)
-     * @param unmeasuredSkus SKUs whose carton cannot be measured (status {@code INCOMPLETE}, item 5)
-     * @param roundingDifference {@code shippingFee - distanceFee}: what the per-carton surcharges, rounded up, charge
-     *                     above the fee computed (item 11); null when nothing was priced
-     */
-    record ShippingFeeDetail(int revision, boolean sent, UUID policyId, int policyVersionNo,
-                             String status, BigDecimal km, String bandCode, boolean bandChosenByHand,
-                             List<ShippingFeeBatch> batches, BigDecimal distanceFee, BigDecimal shippingFee,
-                             Instant computedAt, List<String> unmeasuredSkus, BigDecimal roundingDifference) {
-    }
-
-    /**
-     * One delivery batch priced: its m3, the band's drop fee, the m3 part, the extra-km part, and its fee; {@code
-     * chargedFee} what the offer's surcharges charge for it (item 11), null when the fee was not derived from them.
-     */
-    record ShippingFeeBatch(int batchNo, BigDecimal volumeM3, BigDecimal dropFee, BigDecimal volumeFee,
-                            BigDecimal extraKmFee, BigDecimal subtotal, boolean minimumApplied, BigDecimal fee,
-                            BigDecimal chargedFee) {
     }
 
     /**
@@ -810,7 +571,8 @@ public interface Quotes {
      * @param amount        the fee on the quote; null when none
      * @param verdict       {@code AT_OR_ABOVE_SUGGESTED} or {@code BELOW_FLOOR}; null with no fee to measure
      * @param plateStatus   the set's status ({@code NOT_MADE}, {@code IN_USE}, {@code RETIRED}); null when sent
-     * @param keepUntil     the last day the set is kept; null when nothing limits it by days, or when sent
+     * @param keepUntil     the day the SKU's plates are kept until, as the customer's portal says it
+     *                      ({@code PlateFeeRule.keptUntil}); null when there is no day to show, or when sent
      */
     record PlateFeeCheck(String sku, String decision, String reason, BigDecimal floorAmount, BigDecimal prefillAmount,
                          BigDecimal amount, String verdict, boolean needsApproval, String cause, String plateStatus,
@@ -1047,8 +809,13 @@ public interface Quotes {
     record Conversion(long version, UUID shippingAddressId, UUID billingAddressId) {
     }
 
-    /** Idempotent on {@code requestId}: a retry returns the quote the first call created. */
-    QuoteView create(CurrentUser user, Create command);
+    /**
+     * HOP-DONG-API 6.2: the prices of a quote drawn from a pricing request - nothing else of it changes.
+     */
+    QuoteView edit(CurrentUser user, UUID quoteId, long version, PricedEdit edit);
+
+    /** HOP-DONG-API 6.3 (D12): a DRAFT taken onto a newer COSTED revision of its own pricing request. */
+    QuoteView rebase(CurrentUser user, UUID quoteId, long version, UUID pricingRequestId);
 
     PageResponse<Row> list(CurrentUser user, Criteria criteria);
 

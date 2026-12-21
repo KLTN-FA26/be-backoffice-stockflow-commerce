@@ -49,7 +49,8 @@ public interface AfterSalesCards {
      * @param status                {@code OPEN}, {@code REDELIVERY}, {@code REDELIVERED}, {@code CANCELLED}
      * @param redeliveryMode        {@code ALONE} (a trip of its own) or {@code WITH_BATCH}; null until decided
      * @param travelsWithBatchSeq   the batch the goods ride with, {@code WITH_BATCH} only
-     * @param feeGross              the redelivery fee with VAT; null until decided
+     * @param feeGross              the redelivery fee with VAT; null until decided - on a GT case until the Accountant
+     *                              entered it above 0, and once Sales' withdrawal cancelled it
      * @param shipmentId            the shipment that came back
      * @param redeliveredShipmentId the shipment that carried the goods again; null until then
      * @param awaitingReceipt       audit D3: the goods are still on their way back - no return receipt yet - on a case

@@ -2,16 +2,13 @@ package com.stockflow.order.internal.service;
 
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
-import com.stockflow.common.error.NotFoundException;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.design.api.DesignPrint;
 import com.stockflow.design.api.DesignPrints;
 import com.stockflow.order.internal.domain.CostSheet;
 import com.stockflow.order.internal.domain.PlateSetStatus;
 import com.stockflow.order.internal.domain.PrintComparison;
-import com.stockflow.order.internal.entity.CostRequestJpaEntity;
 import com.stockflow.order.internal.entity.SkuCostSheetJpaEntity;
-import com.stockflow.order.internal.repository.CostRequestJpaRepository;
 import com.stockflow.order.internal.repository.CostSheetPersistenceMapper;
 import com.stockflow.order.internal.repository.PlateUsageQuery;
 import com.stockflow.order.internal.repository.SkuCostSheetJpaRepository;
@@ -96,30 +93,20 @@ public class SkuComparisonService {
     private final SkuRevisions revisions;
     private final DesignPrints prints;
     private final SkuCostSheetJpaRepository sheets;
-    private final CostRequestJpaRepository requests;
     private final CustomerOwnership ownership;
     private final PlateSetService plateSets;
     private final PlateUsageQuery plateUsage;
 
     SkuComparisonService(CustomerSkus customerSkus, SkuRevisions revisions, DesignPrints prints,
-                         SkuCostSheetJpaRepository sheets, CostRequestJpaRepository requests,
+                         SkuCostSheetJpaRepository sheets,
                          CustomerOwnership ownership, PlateSetService plateSets, PlateUsageQuery plateUsage) {
         this.customerSkus = customerSkus;
         this.revisions = revisions;
         this.prints = prints;
         this.sheets = sheets;
-        this.requests = requests;
         this.ownership = ownership;
         this.plateSets = plateSets;
         this.plateUsage = plateUsage;
-    }
-
-    /** The block of a pricing request's SKU. 404 for no such request. */
-    @Transactional(readOnly = true)
-    public CostComparison ofRequest(UUID requestId) {
-        CostRequestJpaEntity request = requests.findById(requestId)
-                .orElseThrow(() -> new NotFoundException("cost-request", requestId));
-        return withCost(sku(request.getSku()));
     }
 
     /** The block of a cost sheet's SKU. 404 {@code COST_SHEET_NOT_FOUND}. */

@@ -3,7 +3,6 @@ package com.stockflow.order;
 import com.stockflow.common.domain.BusinessCalendar;
 import com.stockflow.common.domain.BusinessHours;
 import com.stockflow.contracts.CostSheetDigestDue;
-import com.stockflow.order.internal.domain.CostBreak;
 import com.stockflow.order.internal.service.CostSheetNotices;
 import com.stockflow.order.internal.service.CostSheetService;
 import com.stockflow.order.internal.service.MarginPolicyService;
@@ -85,12 +84,12 @@ class CostSheetDigestJobIntegrationTest {
         String plain = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 10).sku();
         UUID bandedFirst = withBand(banded, accountant, manager, today);
         UUID extendedFirst = withBand(extended, accountant, manager, today);
-        UUID bandedSecond = costSheets.enter(new CostSheetService.EnterCostSheetCommand(banded, null, null,
-                List.of(new CostBreak(1, BigDecimal.valueOf(1100))), null, null), accountant).id();
+        UUID bandedSecond = CostSheetRows.sheet(jdbc, tx, banded, accountant, LocalDate.now(BusinessCalendar.ZONE),
+                LocalDate.now(BusinessCalendar.ZONE).plusDays(20), new long[][] {{1, 1100}});
         UUID extendedSecond = costSheets.extend(extendedFirst, jdbc.queryForObject(
                 "SELECT version FROM ordering.sku_cost_sheet WHERE id = ?", Long.class, extendedFirst), accountant).id();
-        UUID plainSheet = costSheets.enter(new CostSheetService.EnterCostSheetCommand(plain, null, null,
-                List.of(new CostBreak(1, BigDecimal.valueOf(900))), null, null), accountant).id();
+        UUID plainSheet = CostSheetRows.sheet(jdbc, tx, plain, accountant, LocalDate.now(BusinessCalendar.ZONE),
+                LocalDate.now(BusinessCalendar.ZONE).plusDays(20), new long[][] {{1, 900}});
 
         LocalDate day = BusinessHours.standard().isWorkingDay(today.plusDays(1)) ? today.plusDays(1)
                 : today.plusDays(2);
@@ -161,16 +160,16 @@ class CostSheetDigestJobIntegrationTest {
 
         String committedSku = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 10).sku();
         String lateSku = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 10).sku();
-        UUID committed = costSheets.enter(new CostSheetService.EnterCostSheetCommand(committedSku, null, null,
-                List.of(new CostBreak(1, BigDecimal.valueOf(800))), null, null), accountant).id();
+        UUID committed = CostSheetRows.sheet(jdbc, tx, committedSku, accountant, LocalDate.now(BusinessCalendar.ZONE),
+                LocalDate.now(BusinessCalendar.ZONE).plusDays(20), new long[][] {{1, 800}});
 
         CountDownLatch saved = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         ExecutorService pool = Executors.newSingleThreadExecutor();
         try {
             Future<UUID> late = pool.submit(() -> tx.execute(s -> {
-                UUID id = costSheets.enter(new CostSheetService.EnterCostSheetCommand(lateSku, null, null,
-                        List.of(new CostBreak(1, BigDecimal.valueOf(850))), null, null), accountant).id();
+                UUID id = CostSheetRows.sheet(jdbc, tx, lateSku, accountant, LocalDate.now(BusinessCalendar.ZONE),
+                LocalDate.now(BusinessCalendar.ZONE).plusDays(20), new long[][] {{1, 850}});
                 saved.countDown();
                 try {
                     release.await(30, TimeUnit.SECONDS);

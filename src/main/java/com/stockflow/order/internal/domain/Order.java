@@ -124,6 +124,12 @@ public final class Order extends AggregateRoot {
     private Instant contractSignedAt;
     /** 4B-7 (17 BR-22): the one warehouse an order of a contract ships from, chosen by Sales once it is CONFIRMED. */
     private UUID shippingWarehouseId;
+    /**
+     * Quote rework 18/12 (D6): the pricing request its quote came from, written once
+     * ({@code tg_customer_order_pricing_request_once}); its current route is the order's warehouse and producers, read
+     * live from the request, never copied. Null for an order of before (D7).
+     */
+    private UUID pricingRequestId;
     private Instant shippingWarehouseChosenAt;
     private UUID shippingWarehouseChosenBy;
     private UUID warehouseId;
@@ -1952,8 +1958,7 @@ public final class Order extends AggregateRoot {
     /**
      * What closing one shipment's units settled (WF-05 Q-2, Q-7, Q-12): the closure's id - the key payment settles it
      * under and {@code ShipmentReturnSettled.closureId} - and the value of the units closed with their VAT, worked out
-     * with {@code OrderLine.grossBetween} so that every unit of a line closed adds up to the line. The share of the
-     * shipping fee waived with them (Q-19) is payment's to work out from that value and the order's goods.
+     * with {@code OrderLine.grossBetween} so that every unit of a line closed adds up to the line.
      */
     public record ShipmentClosure(UUID closureId, UUID shipmentId, UUID deliveryBatchId, BigDecimal goodsValue,
                                   Instant goodsBackAt) {
@@ -2216,25 +2221,6 @@ public final class Order extends AggregateRoot {
     }
 
     /**
-     * What the units the given shipments carried are worth with their VAT, at the order's prices: the goods value a
-     * shipping fee share is measured by (Q-19), for shipments whose units are owed again and are about to be closed
-     * with the rest.
-     */
-    public BigDecimal goodsValueOf(java.util.Collection<UUID> shipmentIds) {
-        Money value = Money.zero(total().currency());
-        for (UUID shipmentId : shipmentIds) {
-            OrderShipment shipment = requireShipment(shipmentId);
-            for (OrderLine line : lines) {
-                int units = shipment.quantityOf(line.id());
-                if (units > 0) {
-                    value = value.plus(line.grossOf(units));
-                }
-            }
-        }
-        return value.amount();
-    }
-
-    /**
      * Sales close a shipment the carrier lost (WF-05 decision Q-12; 09 line 613): it failed with reason LOST and will
      * never come back, so its units are closed on their lines now and the caller has payment settle them as a carrier
      * return (Q-2), at this moment (no goods come back to be counted). The shipment stays DELIVERY_FAILED with its
@@ -2286,23 +2272,12 @@ public final class Order extends AggregateRoot {
         // the same key, and payment's idempotency on it holds whatever happened in between.
         this.lastClosureId = shipmentClosureId(shipment.id());
         followShipments(ShipmentChange.CLOSED, settledAt, by, reason);
-        // The one definition of "nothing delivered" (deliveredSomething): what liquidates the contract (Q-6) and what
-        // payment waives the whole shipping fee by (Q-19).
+        // The one definition of "nothing delivered" (deliveredSomething): what liquidates the contract (Q-6).
         boolean nothingDelivered = !deliveredSomething();
         registerEvent(new OrderEvent.ShipmentSettled(new com.stockflow.contracts.ShipmentReturnSettled(id.value(),
                 orderNumber.value(), customerId, shipment.id(), shipment.deliveryBatchId(), lastClosureId, cause,
                 settledAt, goodsBackAt, nothingDelivered, deliveriesOver())));
         return new ShipmentClosure(lastClosureId, shipment.id(), shipment.deliveryBatchId(), value, goodsBackAt);
-    }
-
-    /**
-     * What payment waived of the order's shipping fee with a shipment it just settled (WF-05 Q-19): kept on the shipment,
-     * once, in the transaction that closed its units - payment works the share out; invoicing reads it here.
-     */
-    public void recordShippingFeeWaived(UUID shipmentId, BigDecimal waived) {
-        if (waived != null && waived.signum() > 0) {
-            requireShipment(shipmentId).recordShippingFeeWaived(waived);
-        }
     }
 
     /** The id of the one closure of a shipment's units: what payment settles it under. */
@@ -2430,8 +2405,7 @@ public final class Order extends AggregateRoot {
      * complete from one to liquidate; {@code ordering.order_delivered_something} answers the same in the database.
      * A shipment DELIVERED_WITH_EXCEPTIONS counts (P5; the SQL function was widened by V20270331000500).
      * The one definition of "nothing delivered" in the order module: its negation is published as
-     * {@code ShipmentReturnSettled.nothingDelivered} and is what payment waives the whole shipping fee by (Q-19, owner
-     * 23/11: no shipment delivered, even with the rest closed before it shipped).
+     * {@code ShipmentReturnSettled.nothingDelivered}.
      */
     public boolean deliveredSomething() {
         // P5: a shipment delivered with exceptions handed the customer its received cartons (at least one).
@@ -3432,6 +3406,25 @@ public final class Order extends AggregateRoot {
         this.contractSignedAt = at;
     }
 
+    /**
+     * The pricing request the order comes from: named when it is placed, never changed.
+     *
+     * @throws IllegalStateException when it already names another one
+     */
+    public void comeFromPricingRequest(UUID requestId) {
+        if (pricingRequestId != null && !pricingRequestId.equals(requestId)) {
+            throw new IllegalStateException("Order " + orderNumber + " comes from pricing request " + pricingRequestId);
+        }
+        this.pricingRequestId = requestId;
+    }
+
+    public void restorePricingRequest(UUID requestId) {
+        this.pricingRequestId = requestId;
+    }
+
+    /** The pricing request the order's quote came from; null for an order of before. */
+    public UUID pricingRequestId() { return pricingRequestId; }
+
     public void restoreShippingWarehouse(UUID warehouse, Instant chosenAt, UUID chosenBy) {
         this.shippingWarehouseId = warehouse;
         this.shippingWarehouseChosenAt = chosenAt;
@@ -3460,14 +3453,27 @@ public final class Order extends AggregateRoot {
         if (warehouse.equals(shippingWarehouseId)) {
             return false;
         }
-        if (shippingWarehouseId != null && holdsStock) {
-            throw new BusinessException(ErrorCode.ORDER_SHIPPING_WAREHOUSE_LOCKED, ("Order %s holds stock at its "
-                    + "shipping warehouse; release those holds before choosing another").formatted(orderNumber));
-        }
+        requireShippingWarehouseMovable(warehouse, holdsStock);
         this.shippingWarehouseId = warehouse;
         this.shippingWarehouseChosenAt = java.util.Objects.requireNonNull(at, "at");
         this.shippingWarehouseChosenBy = java.util.Objects.requireNonNull(by, "by");
         return true;
+    }
+
+    /**
+     * BR-22: the order may leave its shipping warehouse for {@code warehouse} only while nothing is held for it there -
+     * the refusal {@link #chooseShippingWarehouse} gives, asked also before a route change moving the warehouse is
+     * asked (decision of 19/12/2026), so the coordinator is told at the ask, not only when it would apply. The same
+     * warehouse, or none chosen yet, is never refused here.
+     *
+     * @param holdsStock whether any stock is held for the order now
+     * @throws BusinessException {@code ORDER_SHIPPING_WAREHOUSE_LOCKED}
+     */
+    public void requireShippingWarehouseMovable(UUID warehouse, boolean holdsStock) {
+        if (shippingWarehouseId != null && !shippingWarehouseId.equals(warehouse) && holdsStock) {
+            throw new BusinessException(ErrorCode.ORDER_SHIPPING_WAREHOUSE_LOCKED, ("Order %s holds stock at its "
+                    + "shipping warehouse; release those holds before choosing another").formatted(orderNumber));
+        }
     }
 
     /** 4B-7: more cartons held for a line at the shipping warehouse - stock that arrived after the first holds. */

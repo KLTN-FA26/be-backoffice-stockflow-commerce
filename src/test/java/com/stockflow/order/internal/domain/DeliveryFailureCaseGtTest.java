@@ -202,6 +202,58 @@ class DeliveryFailureCaseGtTest {
         assertThat(failure.decisions().getFirst().redeliveryShipmentId()).isEqualTo(trip);
     }
 
+    /** A redelivery decision of the customer's fault under the clause: it expects the Accountant's fee. */
+    private static DeliveryFailureDecision expectingFee(DeliveryFailureCase failure, DeliveryFailureDecision.Kind kind,
+                                                        UUID travelsWith) {
+        return new DeliveryFailureDecision(UUID.randomUUID(), failure.nextDecisionSeq(), kind, CUSTOMER, "basis", null,
+                travelsWith, null, null, null, BigDecimal.ZERO, null, BigDecimal.ZERO, null, null, SALES, FAILED, false,
+                null, null, null, true, null, null);
+    }
+
+    @Test
+    @DisplayName("Owner decision 18/12/2026: the fee the customer owes is the one the Accountant entered on the latest "
+            + "redelivery decision - none before the entry, none for 0, none once Sales' withdrawal cancelled it (GT-44)")
+    void owedRedeliveryFee() {
+        UUID accountant = UUID.randomUUID();
+        var failure = goodsBack(opened());
+        var first = expectingFee(failure, DeliveryFailureDecision.Kind.REDELIVER_SEPARATE, null);
+        failure.decideRedelivery(first, ownTrip());
+        assertThat(failure.owedRedeliveryFee()).as("expected, not entered yet").isEmpty();
+
+        failure.enterFee(first.id(), new BigDecimal("300000"), new BigDecimal("8.00"), new BigDecimal("24000"),
+                UUID.randomUUID(), accountant, FAILED.plusSeconds(60));
+        assertThat(failure.owedRedeliveryFee()).hasValueSatisfying(d ->
+                assertThat(d.feeGross()).isEqualByComparingTo("324000"));
+
+        failure.withdrawDecision(first.id(), "customer asked for another day", SALES, FAILED.plusSeconds(120));
+        assertThat(failure.owedRedeliveryFee()).as("cancelled with Sales' withdrawal").isEmpty();
+
+        var second = expectingFee(failure, DeliveryFailureDecision.Kind.REDELIVER_SEPARATE, null);
+        failure.decideRedelivery(second, ownTrip());
+        failure.enterFee(second.id(), BigDecimal.ZERO, null, BigDecimal.ZERO, null, accountant,
+                FAILED.plusSeconds(180));
+        assertThat(failure.owedRedeliveryFee()).as("a fee of 0 is no fee").isEmpty();
+    }
+
+    @Test
+    @DisplayName("A fee entered on a decision the system withdrew (its ride left without the goods) is still owed")
+    void aMissedRideKeepsTheEnteredFee() {
+        UUID next = UUID.randomUUID();
+        var failure = goodsBack(opened());
+        var ride = expectingFee(failure, DeliveryFailureDecision.Kind.REDELIVER_WITH_NEXT_BATCH, next);
+        failure.decideRedelivery(ride, new DeliveryFailureCase.Redelivery(RedeliveryMode.WITH_NEXT_BATCH, next,
+                BigDecimal.ZERO, new BigDecimal("8.00"), BigDecimal.ZERO));
+        failure.enterFee(ride.id(), new BigDecimal("100000"), new BigDecimal("8.00"), new BigDecimal("8000"),
+                UUID.randomUUID(), UUID.randomUUID(), FAILED.plusSeconds(60));
+        failure.release(UUID.randomUUID(), FAILED.plusSeconds(3600));
+
+        failure.missedTheRide(FAILED.plusSeconds(7200));
+
+        assertThat(failure.status()).isEqualTo(DeliveryFailureCase.Status.OPEN);
+        assertThat(failure.owedRedeliveryFee()).hasValueSatisfying(d ->
+                assertThat(d.feeGross()).isEqualByComparingTo("108000"));
+    }
+
     @Test
     @DisplayName("A failure corrected away closes an undecided case OUTCOME_CORRECTED")
     void correctedAway() {
@@ -218,6 +270,7 @@ class DeliveryFailureCaseGtTest {
                 UUID.randomUUID(), "RR-9", UUID.randomUUID(), DeliveryFailureReason.OTHER, null, Map.of(line, 4),
                 List.of(), FAILED);
         assertThat(legacy.legacy()).isTrue();
+        assertThat(legacy.owedRedeliveryFee()).as("a legacy case's fee is its own terms").isEmpty();
         assertThatThrownBy(() -> legacy.decideHold(decision(legacy, DeliveryFailureDecision.Kind.HOLD_FOR_CUSTOMER,
                 CUSTOMER, null, FAILED))).isInstanceOf(BusinessException.class)
                 .extracting(e -> ((BusinessException) e).errorCode())

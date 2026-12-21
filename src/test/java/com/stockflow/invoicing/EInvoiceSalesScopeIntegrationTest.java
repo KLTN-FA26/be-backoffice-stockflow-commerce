@@ -3,7 +3,6 @@ package com.stockflow.invoicing;
 import com.stockflow.common.domain.BusinessCalendar;
 import com.stockflow.common.security.DataScope;
 import com.stockflow.common.security.Role;
-import com.stockflow.common.storage.DownloadDisposition;
 import com.stockflow.common.storage.FileStorage;
 import com.stockflow.invoicing.api.EInvoiceListing;
 import com.stockflow.invoicing.internal.domain.EInvoice;
@@ -27,6 +26,7 @@ import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.SalesOwners;
 import com.stockflow.support.SecuredMvc;
 import com.stockflow.support.ShipmentRows;
+import com.stockflow.support.SignedDownloadUrls;
 import com.stockflow.support.StaffFixtures;
 import com.stockflow.support.VatOfTheDay;
 import jakarta.persistence.EntityManager;
@@ -46,7 +46,6 @@ import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -62,10 +61,6 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.nullable;
-import static org.mockito.Mockito.doAnswer;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -85,7 +80,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * reads them, except the reassignment, which makes its own.</p>
  */
 @IntegrationTest
-@Import({PostgresContainer.class, RedisContainer.class})
+@Import({PostgresContainer.class, RedisContainer.class, SignedDownloadUrls.class})
 @AutoConfigureMockMvc
 @TestPropertySource(properties = {"stockflow.security.enabled=true", "stockflow.catalog.projection-retry-ms=3600000",
         "stockflow.upload-inspection.enabled=false", "stockflow.notification.email.customer.enabled=false"})
@@ -97,8 +92,8 @@ class EInvoiceSalesScopeIntegrationTest {
     @Autowired MockMvc mvc;
     @Autowired EInvoiceDirectory directory;
     @MockitoBean JwtDecoder decoder;
-    /** The test profile's local store signs no browser URL; the spy answers an https one, as MinIO would. */
-    @MockitoSpyBean FileStorage presigner;
+    /** Answers an https link for a download, as MinIO would ({@link SignedDownloadUrls}); its calls are recorded. */
+    @Autowired FileStorage presigner;
     @Autowired OrderService orders;
     @Autowired EInvoiceIssuance issuance;
     @Autowired EInvoiceQueryService queries;
@@ -130,12 +125,6 @@ class EInvoiceSalesScopeIntegrationTest {
     private SalesOwners people;
     private ConfirmedOrders confirmedOrders;
     private UUID staff;
-
-    @BeforeEach
-    void presignedUrls() {
-        doAnswer(call -> "https://minio.test/" + call.getArgument(0) + "?X-Amz-Signature=test").when(presigner)
-                .presignedDownloadUrl(anyString(), any(Duration.class), nullable(DownloadDisposition.class));
-    }
 
     @BeforeEach
     void setUp() {
@@ -427,7 +416,7 @@ class EInvoiceSalesScopeIntegrationTest {
     private boolean signedKeysMention(UUID invoiceId) {
         return org.mockito.Mockito.mockingDetails(presigner).getInvocations().stream()
                 .filter(call -> call.getMethod().getName().equals("presignedDownloadUrl"))
-                .anyMatch(call -> String.valueOf(call.getArgument(0)).contains(invoiceId.toString()));
+                .anyMatch(call -> String.valueOf((Object) call.getArgument(0)).contains(invoiceId.toString()));
     }
 
     /** Runs {@code call} with {@code user} in the security context, holding exactly {@code permissions}. */

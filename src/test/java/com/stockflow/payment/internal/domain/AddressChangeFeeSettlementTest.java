@@ -157,7 +157,7 @@ class AddressChangeFeeSettlementTest {
         Installment fee = surcharge(ofOrder, 300_000);
 
         OrderSettlement.Outcome outcome = OrderSettlement.closeRemainder(ofOrder, UUID.randomUUID(),
-                dong(1_100_000), OrderSettlement.Fee.none(), STAFF, AT, DAY, Set.of(), BigDecimal.ZERO, Set.of());
+                dong(1_100_000), OrderSettlement.Fee.none(), STAFF, AT, DAY, Set.of(), Set.of());
 
         assertThat(fee.status()).isEqualTo(InstallmentStatus.PARTIALLY_PAID);
         assertThat(fee.reducedAmount()).isZero();
@@ -174,7 +174,7 @@ class AddressChangeFeeSettlementTest {
         Installment fee = surcharge(ofOrder, 0);
 
         OrderSettlement.Outcome outcome = OrderSettlement.shipmentReturned(ofOrder, UUID.randomUUID(),
-                UUID.randomUUID(), null, dong(1_100_000), BigDecimal.ZERO, Set.of(), BigDecimal.ZERO, STAFF, AT, DAY);
+                UUID.randomUUID(), null, dong(1_100_000), Set.of(), BigDecimal.ZERO, STAFF, AT, DAY);
 
         assertThat(fee.status()).isEqualTo(InstallmentStatus.DUE);
         assertThat(fee.outstanding()).isEqualByComparingTo("1100000");

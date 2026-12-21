@@ -34,10 +34,13 @@ class ProjectDealsAdapter implements ProjectDeals {
 
     private final QuoteSearch quotes;
     private final QuoteService quoteService;
+    private final com.stockflow.order.internal.repository.PricingRequestQueries pricing;
 
     private final java.time.Clock clock;
 
-    ProjectDealsAdapter(QuoteSearch quotes, QuoteService quoteService, java.time.Clock clock) {
+    ProjectDealsAdapter(QuoteSearch quotes, QuoteService quoteService,
+                        com.stockflow.order.internal.repository.PricingRequestQueries pricing, java.time.Clock clock) {
+        this.pricing = pricing;
         this.quotes = quotes;
         this.quoteService = quoteService;
         this.clock = clock;
@@ -70,6 +73,18 @@ class ProjectDealsAdapter implements ProjectDeals {
                             first.orderStatus(), first.contractStatus())),
                     first.status() == QuoteStatus.CONVERTED ? first.supplementQuoteId() : null,
                     first.status() == QuoteStatus.CONVERTED ? first.supplementNumber() : null));
+        });
+        // Quote rework 18/12: a pricing request not quoted yet is a deal at stage PRICING, which takes no merge ask.
+        Map<UUID, List<com.stockflow.order.internal.repository.PricingRequestQueries.PricingDealLine>> byRequest =
+                new LinkedHashMap<>();
+        pricing.pricingDealLines(projectIds).forEach(line ->
+                byRequest.computeIfAbsent(line.pricingRequestId(), id -> new ArrayList<>()).add(line));
+        byRequest.values().forEach(rows -> {
+            var first = rows.getFirst();
+            deals.computeIfAbsent(first.projectId(), id -> new ArrayList<>()).add(new Deal(Stage.PRICING,
+                    first.pricingRequestId(), first.requestNumber(), first.version(), first.status(), false, null,
+                    first.deliveryAddressId(), first.deliveryLabel(), null, null, null,
+                    rows.stream().map(r -> new DealLine(r.sku(), r.cartons())).toList(), "PRICING", null, null));
         });
         return deals;
     }

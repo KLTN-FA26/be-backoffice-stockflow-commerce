@@ -70,6 +70,65 @@ public final class ContractTerms {
     }
 
     /**
+     * Owner decision 21/12/2026 (replacing C1 of 29/11): the schedule a new contract of an order drawn from a pricing
+     * request starts from - the request's batches, each line's cartons in each, and the day the customer asked for each
+     * batch as its window ({@code deliveryDates}; the first batch, when none was listed, the requested delivery date or
+     * else the day the order's lines asked, as {@link #defaultSchedule}; a later batch with no day has no window yet,
+     * Sales enter it before sending). Sales edit it freely afterwards. A one-batch request gives the default schedule.
+     *
+     * <p>Empty - and the contract starts from {@link #defaultSchedule} as before - unless the request still describes the
+     * order exactly: every order line names a line of {@code request}, each request line once, and its cartons over the
+     * request's batches are the order line's. An order changed since its quote (a supplement applied) or a quote of
+     * before is never guessed at. The batches are checked by {@link #schedule}, the rule an edit keeps; one it would
+     * refuse is not offered either.</p>
+     */
+    public static java.util.Optional<List<DeliveryBatch>> requestedSchedule(Order order, PricingRequest request) {
+        if (request == null || !request.id().equals(order.pricingRequestId())) {
+            return java.util.Optional.empty();
+        }
+        Map<UUID, PricingRequestLine> asked = new HashMap<>();
+        request.lines().forEach(line -> asked.put(line.id(), line));
+        int batches = request.batchCount();
+        Set<UUID> used = new HashSet<>();
+        List<List<LineEntry>> perBatch = new ArrayList<>();
+        for (int k = 0; k < batches; k++) {
+            perBatch.add(new ArrayList<>());
+        }
+        for (OrderLine line : order.lines()) {
+            PricingRequestLine from = line.pricingRequestLineId() == null ? null : asked.get(line.pricingRequestLineId());
+            List<Integer> split = from == null ? null : from.batchCartons();
+            if (from == null || !used.add(from.id()) || line.cartons() == null || split == null
+                    || split.size() != batches || split.stream().anyMatch(c -> c == null || c < 0)
+                    || split.stream().mapToLong(Integer::longValue).sum() != line.cartons()) {
+                return java.util.Optional.empty();
+            }
+            for (int k = 0; k < batches; k++) {
+                if (split.get(k) > 0) {
+                    perBatch.get(k).add(new LineEntry(line.id(), split.get(k)));
+                }
+            }
+        }
+        if (used.size() != asked.size()) {
+            return java.util.Optional.empty();
+        }
+        List<LocalDate> dates = request.deliveryDates();
+        // The first batch without a day listed takes the day asked, as the default schedule's one batch does.
+        LocalDate firstDay = request.requestedDeliveryDate() != null ? request.requestedDeliveryDate()
+                : order.lines().stream().map(OrderLine::requestedDeliveryDate).filter(Objects::nonNull)
+                .min(LocalDate::compareTo).orElse(null);
+        List<BatchEntry> entries = new ArrayList<>();
+        for (int k = 0; k < batches; k++) {
+            LocalDate day = k < dates.size() ? dates.get(k) : k == 0 ? firstDay : null;
+            entries.add(new BatchEntry(day, day, perBatch.get(k)));
+        }
+        try {
+            return java.util.Optional.of(schedule(order, entries));
+        } catch (BusinessException refused) {
+            return java.util.Optional.empty();
+        }
+    }
+
+    /**
      * The batches Sales entered, numbered 1..n in the order given (BR-23): at least one; each with at least one carton,
      * of lines of this order, each line once; for every line the cartons over the batches make the line's; a window has
      * both its days, the first no later than the last; a batch starts no earlier than the one before.

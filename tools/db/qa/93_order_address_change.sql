@@ -93,10 +93,14 @@ CREATE FUNCTION pg_temp.consent(key TEXT, signed BOOLEAN, note TEXT, file_key TE
         INSERT INTO ordering.order_address_change (id, order_id, order_status, new_recipient_name, new_phone, new_line1,
             new_ward_code, new_ward_name, new_province_code, new_province_name, new_country_code, changed_by, changed_at,
             contract_signed, note, evidence_file_key, evidence_file_name, evidence_message_id, surcharge,
-            surcharge_tax_rate, surcharge_tax_amount, fee_installment_id)
+            surcharge_tax_rate, surcharge_tax_amount, fee_installment_id, surcharge_entered_at, surcharge_entered_by)
         VALUES (md5(%L)::uuid, md5('qa93:o')::uuid, 'PICKING', 'Kho C', '0901111222', '5 Pasteur', '26737', 'Da Kao',
-                '79', 'Ho Chi Minh', 'VN', md5('demo:user:editor')::uuid, NOW(), %L, %L, %L, %L, %L, %L, %L, %L, %L)$f$,
-        key, signed, note, file_key, file_name, message, surcharge, rate, tax, fee)
+                '79', 'Ho Chi Minh', 'VN', md5('demo:user:editor')::uuid, NOW(), %L, %L, %L, %L, %L, %L, %L, %L, %L,
+                %L, %L)$f$,
+        key, signed, note, file_key, file_name, message, surcharge, rate, tax, fee,
+        -- V20270421006200: a surcharge is always one the Accountant entered (who and when).
+        CASE WHEN surcharge IS NOT NULL THEN NOW() END,
+        CASE WHEN surcharge IS NOT NULL THEN md5('demo:user:editor')::uuid END)
 $$;
 -- A message of the demo chat: the FK to chat.message holds; whose it is, the service checks.
 CREATE FUNCTION pg_temp.message() RETURNS UUID LANGUAGE sql AS $$
@@ -115,7 +119,8 @@ SELECT pg_temp.expect_fail('AC13 signed without evidence',
 SELECT pg_temp.expect_fail('AC14 signed with a file and a message both',
     pg_temp.consent('qa93:x14', TRUE, 'Khach dong y', 'evidence/x.pdf', 'x.pdf', pg_temp.message(), 0, NULL, NULL,
                     NULL));
-SELECT pg_temp.expect_fail('AC15 signed without the surcharge (0 is a surcharge, absent is not)',
+-- V20270421006200 (owner 18/12/2026): a change after signing is recorded with its surcharge still to enter.
+SELECT pg_temp.expect_ok('AC15 signed, its surcharge still for the Accountant to enter',
     pg_temp.consent('qa93:x15', TRUE, 'Khach dong y', NULL, NULL, pg_temp.message(), NULL, NULL, NULL, NULL));
 SELECT pg_temp.expect_fail('AC16 before signing with evidence',
     pg_temp.consent('qa93:x16', FALSE, NULL, NULL, NULL, pg_temp.message(), NULL, NULL, NULL, NULL));
@@ -191,10 +196,10 @@ CREATE FUNCTION pg_temp.fee_and_change(amount TEXT, change_order UUID) RETURNS T
         INSERT INTO ordering.order_address_change (id, order_id, order_status, new_recipient_name, new_phone,
             new_line1, new_ward_code, new_ward_name, new_province_code, new_province_name, new_country_code,
             changed_by, changed_at, contract_signed, note, evidence_message_id, surcharge, surcharge_tax_rate,
-            surcharge_tax_amount, fee_installment_id)
+            surcharge_tax_amount, fee_installment_id, surcharge_entered_at, surcharge_entered_by)
         VALUES (md5('qa93:feechange')::uuid, %L, 'CONFIRMED', 'Kho C', '0901111222', '5 Pasteur', '26737', 'Da Kao',
                 '79', 'Ho Chi Minh', 'VN', md5('demo:user:editor')::uuid, NOW(), TRUE, 'Khach dong y', %L, 1000000,
-                10, 100000, md5('qa93:fee')::uuid)$f$, change_order, pg_temp.message()) END
+                10, 100000, md5('qa93:fee')::uuid, NOW(), md5('demo:user:editor')::uuid)$f$, change_order, pg_temp.message()) END
 $$;
 
 SELECT pg_temp.expect_fail('AC35 a fee item no address change names',

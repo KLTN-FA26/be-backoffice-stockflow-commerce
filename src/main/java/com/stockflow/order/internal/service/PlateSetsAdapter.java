@@ -13,11 +13,9 @@ import java.util.UUID;
 class PlateSetsAdapter implements PlateSets {
 
     private final PlateSetService plateSets;
-    private final ParentCostSheetCopier parentCostSheets;
 
-    PlateSetsAdapter(PlateSetService plateSets, ParentCostSheetCopier parentCostSheets) {
+    PlateSetsAdapter(PlateSetService plateSets) {
         this.plateSets = plateSets;
-        this.parentCostSheets = parentCostSheets;
     }
 
     @Override
@@ -27,8 +25,7 @@ class PlateSetsAdapter implements PlateSets {
 
     @Override
     public UUID record(RecordPlates command) {
-        UUID set = plateSets.recordAtApproval(command);
-        parentCostSheets.copyFor(command, set); // B2.8 T2: REUSE_PARENT copies the parent SKU's cost sheet in force
-        return set;
+        // The parent SKU's cost sheet is no longer copied (THIET-KE-BE D17): a cost is entered on a pricing request.
+        return plateSets.recordAtApproval(command);
     }
 }

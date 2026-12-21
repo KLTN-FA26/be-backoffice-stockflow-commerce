@@ -201,9 +201,14 @@ class FailedTripFeeIntegrationTest {
                 .andExpect(status().isOk());
         Map<String, Object> first = feeOf(caseId, 1);
         assertThat(first).containsEntry("status", "DUE");
+        // The customer reads the fee the Accountant entered - on the chat card and on their order - with its VAT.
+        assertThat(cardFee(caseId)).isEqualByComparingTo((BigDecimal) first.get("amount"));
+        assertThat(customerFee(orderId).redeliveryFeeNet()).isEqualByComparingTo("300000");
         withdraw(failures(orderId) + "/" + caseId + "/decisions/" + first.get("decision_id") + "/withdrawal", orderId,
                 "Khách hẹn lại ngày nhận").andExpect(status().isOk());
         assertThat(feeOf(caseId, 1)).as("unpaid: no longer owed").containsEntry("status", "CANCELLED");
+        assertThat(cardFee(caseId)).as("cancelled: the card shows no fee").isNull();
+        assertThat(customerFee(orderId).redeliveryFeeNet()).isNull();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM payment.customer_payable WHERE order_id = ? "
                 + "AND source_kind = 'FEE_CANCELLED'", Long.class, orderId)).as("nothing was paid").isZero();
 
@@ -241,6 +246,28 @@ class FailedTripFeeIntegrationTest {
                 SELECT count(*) FROM invoicing.einvoice_line l JOIN invoicing.einvoice e ON e.id = l.einvoice_id
                  WHERE e.order_id = ? AND l.fee_kind = 'REDELIVERY_FEE'""", Long.class, orderId))
                 .as("GT-44: a fee cancelled with its decision is never invoiced").isZero();
+
+        // Owner decision 18/12/2026: the third decision expects a fee nobody entered before its trip delivered - the
+        // trip never waited for it. Entered late, it opens its item now and that trip's invoice stays without it.
+        JsonNode third = onlyCase(orderId).path("decisions").get(2);
+        assertThat(third.path("feeExpected").asBoolean()).isTrue();
+        assertThat(third.path("feePending").asBoolean()).isTrue();
+        assertThat(cardFee(caseId)).as("not entered yet: no fee, never 0").isNull();
+        assertThat(customerFee(orderId).redeliveryFeeNet()).isNull();
+        JsonNode worklist = data(as(accountant, "ACCOUNTANT", get(ORDERS + "/delivery-failures/fees-pending"))
+                .andExpect(status().isOk()));
+        assertThat(worklist.findValuesAsText("caseId")).as("on Accounting's worklist").contains(caseId.toString());
+        enterFee(orderId, caseId, third.path("decisionId").asText(), "150000").andExpect(status().isOk());
+        assertThat(feeOf(caseId, 3)).containsEntry("status", "DUE");
+        assertThat(cardFee(caseId)).isEqualByComparingTo((BigDecimal) feeOf(caseId, 3).get("amount"));
+        assertThat(customerFee(orderId).redeliveryFeeTax()).isEqualByComparingTo(
+                (BigDecimal) feeOf(caseId, 3).get("fee_tax"));
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM invoicing.einvoice_line l JOIN invoicing.einvoice e ON e.id = l.einvoice_id
+                 WHERE e.shipment_id = ? AND l.fee_kind = 'REDELIVERY_FEE'""", Long.class, last.shipment()))
+                .as("its trip's invoice went without it").isZero();
+        assertThat(data(as(accountant, "ACCOUNTANT", get(ORDERS + "/delivery-failures/fees-pending"))
+                .andExpect(status().isOk())).findValuesAsText("caseId")).doesNotContain(caseId.toString());
     }
 
     @Test
@@ -311,11 +338,44 @@ class FailedTripFeeIntegrationTest {
                 + kind + "\"" + more;
     }
 
-    /** Sales decide {@code caseId} on the version they just read. */
+    private static final java.util.regex.Pattern FEE = java.util.regex.Pattern.compile(",\"redeliveryFee\":(\\d+)");
+
+    /**
+     * Sales decide {@code caseId} on the version they just read. A {@code "redeliveryFee"} among the fields is no part
+     * of the decision since the owner decision of 18/12/2026: the Accountant enters it on the decision right after,
+     * and the entry's answer is returned.
+     */
     private ResultActions decide(UUID orderId, UUID caseId, String fields) throws Exception {
+        java.util.regex.Matcher fee = FEE.matcher(fields);
+        String amount = fee.find() ? fee.group(1) : null;
         long version = onlyCase(orderId).path("version").asLong();
-        return sales(body(post(failures(orderId) + "/" + caseId + "/decisions"), "{\"version\":" + version + ","
-                + fields + "}"));
+        ResultActions decided = sales(body(post(failures(orderId) + "/" + caseId + "/decisions"), "{\"version\":"
+                + version + "," + FEE.matcher(fields).replaceAll("") + "}"));
+        if (amount == null || decided.andReturn().getResponse().getStatus() != 200) {
+            return decided;
+        }
+        JsonNode recorded = data(decided).path("decisions");
+        return enterFee(orderId, caseId, recorded.get(recorded.size() - 1).path("decisionId").asText(), amount);
+    }
+
+    /** The redelivery fee with VAT the customer's chat card "Giao không thành công" shows; null when it shows none. */
+    private BigDecimal cardFee(UUID caseId) {
+        return context.getBean(com.stockflow.order.api.AfterSalesCards.class).deliveryFailure(caseId).orElseThrow()
+                .feeGross();
+    }
+
+    /** The order's only delivery failure as the customer's order page reads it. */
+    private com.stockflow.order.internal.service.CustomerOrders.DeliveryFailure customerFee(UUID orderId) {
+        return WithCurrentUser.call(confirmedOrders.sales(), DataScope.ALL, () -> context.getBean(
+                com.stockflow.order.internal.service.CustomerOrders.class).myOrder(DemoData.CUSTOMER_ID, orderId))
+                .deliveryFailures().getFirst();
+    }
+
+    /** The Accountant enters a decision's redelivery fee on the version just read. */
+    private ResultActions enterFee(UUID orderId, UUID caseId, String decisionId, String amount) throws Exception {
+        long version = onlyCase(orderId).path("version").asLong();
+        return as(accountant, "ACCOUNTANT", body(post(failures(orderId) + "/" + caseId + "/decisions/" + decisionId
+                + "/fee"), "{\"amount\":" + amount + ",\"version\":" + version + "}"));
     }
 
     private ResultActions withdraw(String path, UUID orderId, String reason) throws Exception {

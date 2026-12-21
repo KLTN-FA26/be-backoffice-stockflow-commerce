@@ -228,7 +228,8 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
         Map<UUID, Object[]> stored = new LinkedHashMap<>();
         @SuppressWarnings("unchecked")
         List<Object[]> rows = entityManager.createNativeQuery("""
-                        SELECT id, withdrawn_at, redelivery_shipment_id FROM ordering.delivery_failure_decision
+                        SELECT id, withdrawn_at, redelivery_shipment_id, fee_entered_at
+                          FROM ordering.delivery_failure_decision
                          WHERE case_id = :case""").setParameter("case", c.id()).getResultList();
         rows.forEach(r -> stored.put((UUID) r[0], r));
         for (com.stockflow.order.internal.domain.DeliveryFailureDecision d : c.decisions()) {
@@ -238,11 +239,14 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                                 INSERT INTO ordering.delivery_failure_decision (id, case_id, seq, decision, fault_group,
                                     basis_note, termination_basis, travels_with_batch_id, address_amendment_id,
                                     cancellation_fee, cancellation_fee_bearer, fee_net, fee_tax_rate, fee_tax,
-                                    fee_installment_id, decided_by, decided_at, on_behalf, created_by)
+                                    fee_installment_id, decided_by, decided_at, on_behalf, fee_expected,
+                                    fee_entered_at, fee_entered_by, created_by)
                                 VALUES (:id, :case, :seq, :decision, :fault, :note, CAST(:basis AS VARCHAR),
                                     CAST(:batch AS UUID), CAST(:amendment AS UUID), CAST(:cancelFee AS NUMERIC),
                                     CAST(:bearer AS VARCHAR), :feeNet, CAST(:feeRate AS NUMERIC), :feeTax,
-                                    CAST(:feeItem AS UUID), :by, :at, :onBehalf, CAST(:auditor AS VARCHAR))""")
+                                    CAST(:feeItem AS UUID), :by, :at, :onBehalf, :feeExpected,
+                                    CAST(:enteredAt AS TIMESTAMPTZ), CAST(:enteredBy AS UUID),
+                                    CAST(:auditor AS VARCHAR))""")
                         .setParameter("id", d.id()).setParameter("case", c.id()).setParameter("seq", d.seq())
                         .setParameter("decision", d.kind().name()).setParameter("fault", d.faultGroup().name())
                         .setParameter("note", d.basisNote().strip())
@@ -255,13 +259,23 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                         .setParameter("feeTax", d.feeTax()).setParameter("feeItem", d.feeInstallmentId())
                         .setParameter("by", d.decidedBy()).setParameter("at", Timestamp.from(d.decidedAt()))
                         .setParameter("onBehalf", d.onBehalf())
+                        .setParameter("feeExpected", d.feeExpected())
+                        .setParameter("enteredAt", timestamp(d.feeEnteredAt()))
+                        .setParameter("enteredBy", d.feeEnteredBy())
                         .setParameter("auditor", auditor.getCurrentAuditor().orElse(null))
                         .executeUpdate();
             } else if ((row[1] == null && d.withdrawnAt() != null)
-                    || (row[2] == null && d.redeliveryShipmentId() != null)) {
+                    || (row[2] == null && d.redeliveryShipmentId() != null)
+                    || (row[3] == null && d.feeEnteredAt() != null)) {
+                // The fee columns move once, from not entered to entered (tg_delivery_failure_decision); written as
+                // they stand otherwise, which the trigger takes as unchanged.
                 entityManager.createNativeQuery("""
                                 UPDATE ordering.delivery_failure_decision
-                                   SET withdrawn_at = CAST(:withdrawnAt AS TIMESTAMPTZ),
+                                   SET fee_net = :feeNet, fee_tax_rate = CAST(:feeRate AS NUMERIC), fee_tax = :feeTax,
+                                       fee_installment_id = CAST(:feeItem AS UUID),
+                                       fee_entered_at = CAST(:enteredAt AS TIMESTAMPTZ),
+                                       fee_entered_by = CAST(:enteredBy AS UUID),
+                                       withdrawn_at = CAST(:withdrawnAt AS TIMESTAMPTZ),
                                        withdrawn_by = CAST(:withdrawnBy AS UUID),
                                        withdrawn_reason = CAST(:reason AS VARCHAR),
                                        redelivery_shipment_id = CAST(:shipment AS UUID),
@@ -271,6 +285,10 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                         .setParameter("withdrawnAt", timestamp(d.withdrawnAt()))
                         .setParameter("withdrawnBy", d.withdrawnBy()).setParameter("reason", d.withdrawnReason())
                         .setParameter("shipment", d.redeliveryShipmentId())
+                        .setParameter("feeNet", d.feeNet()).setParameter("feeRate", d.feeTaxRate())
+                        .setParameter("feeTax", d.feeTax()).setParameter("feeItem", d.feeInstallmentId())
+                        .setParameter("enteredAt", timestamp(d.feeEnteredAt()))
+                        .setParameter("enteredBy", d.feeEnteredBy())
                         .setParameter("auditor", auditor.getCurrentAuditor().orElse(null))
                         .setParameter("id", d.id()).executeUpdate();
             }
@@ -284,7 +302,8 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                         SELECT case_id, id, seq, decision, fault_group, basis_note, termination_basis,
                                travels_with_batch_id, address_amendment_id, cancellation_fee, cancellation_fee_bearer,
                                fee_net, fee_tax_rate, fee_tax, fee_installment_id, redelivery_shipment_id, decided_by,
-                               decided_at, on_behalf, withdrawn_at, withdrawn_by, withdrawn_reason
+                               decided_at, on_behalf, withdrawn_at, withdrawn_by, withdrawn_reason, fee_expected,
+                               fee_entered_at, fee_entered_by
                           FROM ordering.delivery_failure_decision WHERE case_id IN (:ids) ORDER BY case_id, seq""")
                 .setParameter("ids", ids).getResultList();
         Map<UUID, List<com.stockflow.order.internal.domain.DeliveryFailureDecision>> decisions = new LinkedHashMap<>();
@@ -299,7 +318,7 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                             (UUID) r[7], (UUID) r[8], (BigDecimal) r[9], (String) r[10], (BigDecimal) r[11],
                             (BigDecimal) r[12], (BigDecimal) r[13], (UUID) r[14], (UUID) r[15], (UUID) r[16],
                             instant(r[17]), Boolean.TRUE.equals(r[18]), instant(r[19]), (UUID) r[20],
-                            (String) r[21]));
+                            (String) r[21], Boolean.TRUE.equals(r[22]), instant(r[23]), (UUID) r[24]));
         }
         return decisions;
     }
@@ -403,6 +422,27 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
             parameters.put("customers", customers);
         }
         return query(where + " ORDER BY c.redelivered_at DESC, c.id DESC", parameters, limit);
+    }
+
+    @Override
+    public List<DeliveryFailureCase> withFeePending(Collection<UUID> warehouses, int limit) {
+        if (warehouses != null && warehouses.isEmpty()) {
+            return List.of();
+        }
+        Map<String, Object> parameters = new LinkedHashMap<>();
+        // ix_delivery_failure_decision_fee_pending: the partial index of exactly these decisions. A case may hold two
+        // (one carried out and failed again, then the next, GT-30): EXISTS keeps it once.
+        String pending = "FROM ordering.delivery_failure_decision d WHERE d.case_id = c.id AND d.fee_expected"
+                + " AND d.fee_entered_at IS NULL AND d.withdrawn_at IS NULL";
+        // Decision of 19/12/2026: a cancelled order takes no fee, so its decisions leave the list.
+        StringBuilder where = new StringBuilder("WHERE NOT c.legacy AND EXISTS (SELECT 1 " + pending + ")"
+                + " AND NOT EXISTS (SELECT 1 FROM ordering.customer_order o WHERE o.id = c.order_id"
+                + " AND o.status = 'CANCELLED')");
+        if (warehouses != null) {
+            where.append(" AND c.warehouse_id IN (:warehouses)");
+            parameters.put("warehouses", warehouses);
+        }
+        return query(where + " ORDER BY (SELECT min(d.decided_at) " + pending + "), c.id", parameters, limit);
     }
 
     @Override

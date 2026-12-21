@@ -29,7 +29,9 @@ public interface SalesContracts {
 
     /**
      * What Sales enters. On drawing up, anything left out starts from the defaults: the configured free sample rounds,
-     * one delivery batch of every carton in the window the customer asked for, the customer's default payment schedule.
+     * the delivery batches of the pricing request the order came from (owner decision 21/12/2026,
+     * {@code ContractTerms.requestedSchedule}) - else one delivery batch of every carton in the window the customer asked
+     * for - and the customer's default payment schedule.
      * On an edit, the schedule and the plan are replaced whole.
      */
     record Draft(Integer freeSampleRounds, List<Batch> deliverySchedule, List<Installment> paymentPlan,
@@ -392,6 +394,11 @@ public interface SalesContracts {
      *                         requests the order's quote answers, not past, ascending - what the form offers as each
      *                         batch's "deliver by" day, a suggestion only. On a DRAFT, for the back office; null when
      *                         none, once sent, and on the customer's copy
+     * @param requestedBatchCount owner decision 21/12/2026: the delivery batches the pricing request the order came from
+     *                         asked for - what a new draft's schedule was filled from - so the back office warns
+     *                         ("Khác yêu cầu") when the schedule has another number; never a refusal. On a DRAFT, for
+     *                         the back office; null for an order from no pricing request, once sent, and on the
+     *                         customer's copy
      */
     record ContractView(UUID id, String contractNumber, UUID orderId, String orderNumber, String status, Party seller,
                         Party buyer, int freeSampleRounds, Totals totals, List<BatchView> deliverySchedule,
@@ -411,7 +418,55 @@ public interface SalesContracts {
                         RevisingFor revisingFor, Instant contentStaleSince, List<String> contentMismatches,
                         boolean mergeAskPending, boolean supplementInPreparation,
                         List<LocalDate> suggestedDeliveryDates,
-                        @com.fasterxml.jackson.annotation.JsonUnwrapped ShortfallTerms shortfallTerms) {
+                        @com.fasterxml.jackson.annotation.JsonUnwrapped ShortfallTerms shortfallTerms,
+                        Integer requestedBatchCount) {
+
+        /** Without the pricing request's batch count (owner decision 21/12/2026): a view drawn for a paper, or a test. */
+        public ContractView(UUID id, String contractNumber, UUID orderId, String orderNumber, String status,
+                            Party seller, Party buyer, int freeSampleRounds, Totals totals,
+                            List<BatchView> deliverySchedule, List<InstallmentView> paymentPlan, Instant sentAt,
+                            UUID sentBy, LocalDate signedOn, String signedFileName, Instant signedAt, UUID signedBy,
+                            Instant cancelledAt, UUID cancelledBy, String cancellationReason, Instant completedAt,
+                            long version, CreditWarning creditWarning, Integer returnWindowDays,
+                            boolean appendixAvailable, String creditReview, CreditReviewView latestCreditReview,
+                            int revision, LocalDate signBy, boolean overdueToSign, String specialTerms,
+                            Integer penaltyPercent, Integer quantityTolerancePercent, Integer warrantyMonths,
+                            SellerSigner sellerSigner, BuyerSigner buyerSigner, StandardTermsView standardTerms,
+                            boolean nonStandardTerms, String termsReview, TermsReviewView termsReviewDetail,
+                            Instant customerSignedAt, boolean canSign, boolean canRequestChanges,
+                            CustomerSignatureView customerSignature, CompanySignatureView companySignature,
+                            String verificationCode, Integer plannedDeliveryBatches,
+                            ScheduleWarning scheduleWarning, boolean signingPending,
+                            List<SignerWarning> signerWarnings, OpenSupplement openSupplement,
+                            RevisingFor revisingFor, Instant contentStaleSince, List<String> contentMismatches,
+                            boolean mergeAskPending, boolean supplementInPreparation,
+                            List<LocalDate> suggestedDeliveryDates, ShortfallTerms shortfallTerms) {
+            this(id, contractNumber, orderId, orderNumber, status, seller, buyer, freeSampleRounds, totals,
+                    deliverySchedule, paymentPlan, sentAt, sentBy, signedOn, signedFileName, signedAt, signedBy,
+                    cancelledAt, cancelledBy, cancellationReason, completedAt, version, creditWarning,
+                    returnWindowDays, appendixAvailable, creditReview, latestCreditReview, revision, signBy,
+                    overdueToSign, specialTerms, penaltyPercent, quantityTolerancePercent, warrantyMonths,
+                    sellerSigner, buyerSigner, standardTerms, nonStandardTerms, termsReview, termsReviewDetail,
+                    customerSignedAt, canSign, canRequestChanges, customerSignature, companySignature,
+                    verificationCode, plannedDeliveryBatches, scheduleWarning, signingPending, signerWarnings,
+                    openSupplement, revisingFor, contentStaleSince, contentMismatches, mergeAskPending,
+                    supplementInPreparation, suggestedDeliveryDates, shortfallTerms, null);
+        }
+
+        /** The same view with the batch count of the pricing request the order came from (owner decision 21/12/2026). */
+        public ContractView withRequestedBatchCount(Integer count) {
+            return new ContractView(
+                    id, contractNumber, orderId, orderNumber, status, seller, buyer, freeSampleRounds, totals,
+                    deliverySchedule, paymentPlan, sentAt, sentBy, signedOn, signedFileName, signedAt, signedBy,
+                    cancelledAt, cancelledBy, cancellationReason, completedAt, version, creditWarning,
+                    returnWindowDays, appendixAvailable, creditReview, latestCreditReview, revision, signBy,
+                    overdueToSign, specialTerms, penaltyPercent, quantityTolerancePercent, warrantyMonths,
+                    sellerSigner, buyerSigner, standardTerms, nonStandardTerms, termsReview, termsReviewDetail,
+                    customerSignedAt, canSign, canRequestChanges, customerSignature, companySignature,
+                    verificationCode, plannedDeliveryBatches, scheduleWarning, signingPending, signerWarnings,
+                    openSupplement, revisingFor, contentStaleSince, contentMismatches, mergeAskPending,
+                    supplementInPreparation, suggestedDeliveryDates, shortfallTerms, count);
+        }
 
         /** Without the shortfall terms (P7b): a view drawn for a paper, or a test. */
         public ContractView(UUID id, String contractNumber, UUID orderId, String orderNumber, String status,
@@ -457,7 +512,7 @@ public interface SalesContracts {
                     customerSignedAt, canSign, canRequestChanges, customerSignature, companySignature,
                     verificationCode, plannedDeliveryBatches, scheduleWarning, signingPending, signerWarnings,
                     openSupplement, revisingFor, contentStaleSince, contentMismatches, mergeAskPending,
-                    supplementInPreparation, suggestedDeliveryDates, terms);
+                    supplementInPreparation, suggestedDeliveryDates, terms, requestedBatchCount);
         }
 
         /** Without the delivery dates the customer suggested (plan 2 of 2026-12-04, section C). */
@@ -504,7 +559,7 @@ public interface SalesContracts {
                     verificationCode, plannedDeliveryBatches, scheduleWarning, signingPending, signerWarnings,
                     openSupplement, revisingFor, contentStaleSince, contentMismatches, mergeAskPending,
                     supplementInPreparation, dates == null || dates.isEmpty() ? null : List.copyOf(dates),
-                    shortfallTerms);
+                    shortfallTerms, requestedBatchCount);
         }
 
         /** Without the supplements (§6): a view drawn for a paper, or a test. */
@@ -551,7 +606,7 @@ public interface SalesContracts {
                     customerSignedAt, canSign && open == null, canRequestChanges, customerSignature,
                     companySignature, verificationCode, plannedDeliveryBatches, scheduleWarning, signingPending,
                     signerWarnings, open, revising, staleSince, mismatches, mergeAskPending, supplementInPreparation,
-                    suggestedDeliveryDates, shortfallTerms);
+                    suggestedDeliveryDates, shortfallTerms, requestedBatchCount);
         }
 
         /**
@@ -571,7 +626,7 @@ public interface SalesContracts {
                     customerSignedAt, canSign && !mergeAsk && !supplementUnsent, canRequestChanges, customerSignature,
                     companySignature, verificationCode, plannedDeliveryBatches, scheduleWarning, signingPending,
                     signerWarnings, openSupplement, revisingFor, contentStaleSince, contentMismatches, mergeAsk,
-                    supplementUnsent, suggestedDeliveryDates, shortfallTerms);
+                    supplementUnsent, suggestedDeliveryDates, shortfallTerms, requestedBatchCount);
         }
 
         /**
@@ -649,7 +704,7 @@ public interface SalesContracts {
                     customerSignedAt, canSign, canRequestChanges, customer, company, code, plannedDeliveryBatches,
                     scheduleWarning, signingPending, signerWarnings, openSupplement, revisingFor, contentStaleSince,
                     contentMismatches, mergeAskPending, supplementInPreparation, suggestedDeliveryDates,
-                    shortfallTerms);
+                    shortfallTerms, requestedBatchCount);
         }
 
         /** Before the contract's content and signing were looked at: a view drawn for a paper, or a test. */

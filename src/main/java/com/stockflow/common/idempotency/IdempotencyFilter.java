@@ -70,7 +70,8 @@ import java.util.Set;
  * <p>Only <i>settled</i> outcomes are stored — see {@link #isStorable(int)}. Anything that means
  * "try again" (5xx, 429, 409, 408) releases the claim instead, so the retry the response asked for
  * is actually possible. Storing one of those and replaying it for the retention window would turn a
- * momentary condition into a permanent one for that key.</p>
+ * momentary condition into a permanent one for that key. Nor is a body that is neither empty nor JSON - a PDF, say:
+ * a replay could not give it back as it was, so its claim is released too ({@link #isReplayableBody}).</p>
  */
 @Component
 @Order(20)
@@ -252,7 +253,7 @@ public final class IdempotencyFilter extends OncePerRequestFilter {
             }
 
             int status = captured.getStatus();
-            if (isStorable(status)) {
+            if (isStorable(status) && isReplayableBody(captured)) {
                 String body = new String(captured.getContentAsByteArray(), StandardCharsets.UTF_8);
                 store.complete(key, caller, status, body, clock.instant());
                 stored = true;
@@ -306,6 +307,37 @@ public final class IdempotencyFilter extends OncePerRequestFilter {
                     -> false;
             default -> true;
         };
+    }
+
+    /**
+     * Whether the response body can be kept and replayed as it was: an empty body, a body declared JSON, or one
+     * declaring no type at all.
+     *
+     * <p>A replay answers {@code application/json} with the stored text, and the store keeps the body as UTF-8 text
+     * in a PostgreSQL {@code text} column. Anything else cannot survive that round trip: a PDF (the load's document
+     * pack, the carton label set) holds NUL bytes PostgreSQL refuses in text, which turned a delivered 200 into a
+     * logged 500 after the file had been sent, and even a body it accepted would come back relabelled as JSON and
+     * mangled by the UTF-8 decoding. So such a response is treated like any other outcome that is not stored: the
+     * claim is released, the client gets the response as produced, and a retry with the same key runs the request
+     * again - for the print endpoints, the same as printing again, which they allow. A file endpoint whose second run
+     * must not do new work has to protect itself in the domain, as it must for a client that sends no key.</p>
+     */
+    private static boolean isReplayableBody(ContentCachingResponseWrapper captured) {
+        if (captured.getContentSize() == 0) {
+            return true;
+        }
+        String contentType = captured.getContentType();
+        if (contentType == null || contentType.isBlank()) {
+            // No type declared: what the replay has always assumed, JSON. The file endpoints declare theirs.
+            return true;
+        }
+        try {
+            MediaType type = MediaType.parseMediaType(contentType);
+            return MediaType.APPLICATION_JSON.equalsTypeAndSubtype(type)
+                    || ("application".equals(type.getType()) && type.getSubtype().endsWith("+json"));
+        } catch (InvalidMediaTypeException unreadable) {
+            return false;
+        }
     }
 
     private void replayOrReject(IdempotencyRecord record, String key, String fingerprint,

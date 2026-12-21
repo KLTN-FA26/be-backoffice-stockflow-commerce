@@ -21,6 +21,8 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.DecimalMax;
+import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
@@ -37,6 +39,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.math.BigDecimal;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -76,6 +79,20 @@ class ProducerController {
             @Min(value = 1, message = "standardLeadDays is 1 to 365") @Max(value = 365, message = "standardLeadDays is 1 to 365")
             Integer standardLeadDays,
             @Size(max = 500, message = "note is at most 500 characters") String note,
+            @Schema(description = "Where goods are collected from the producer; a route names only a producer with one "
+                    + "(quote rework 18/12)")
+            @NotBlank(message = "address is required") @Size(max = 500, message = "address is at most 500 characters")
+            String address,
+            @Schema(description = "Latitude of the address as picked with Goong, decimal degrees", example = "10.957")
+            @NotNull(message = "latitude is required")
+            @DecimalMin(value = "-90", message = "latitude is -90 to 90")
+            @DecimalMax(value = "90", message = "latitude is -90 to 90")
+            BigDecimal latitude,
+            @Schema(description = "Longitude of the address as picked with Goong, decimal degrees", example = "106.874")
+            @NotNull(message = "longitude is required")
+            @DecimalMin(value = "-180", message = "longitude is -180 to 180")
+            @DecimalMax(value = "180", message = "longitude is -180 to 180")
+            BigDecimal longitude,
             @Schema(description = "On update: ACTIVE, or INACTIVE to take no new production order") Producer.Status status,
             @Schema(description = "On update: the version the producer was read at") Long version,
             @Schema(description = "The print methods it can do, by id, each ACTIVE when first declared. Empty: none "
@@ -152,6 +169,12 @@ class ProducerController {
     record ProducerResponse(UUID id, String code, String name, String contactName, String contactPhone, String email,
                             Producer.Channel channel, int standardLeadDays, Producer.Status status, String note,
                             long version,
+                            @Schema(description = "Where goods are collected; null for a producer registered before "
+                                    + "it was asked") String address,
+                            @Schema(description = "Latitude of the address as picked with Goong; absent when not "
+                                    + "kept") BigDecimal latitude,
+                            @Schema(description = "Longitude of the address as picked with Goong; absent when not "
+                                    + "kept") BigDecimal longitude,
                             @Schema(description = "The print methods it declares, in display order; empty when it "
                                     + "takes every method") List<PrintMethodRef> printMethods) {
         static ProducerResponse of(Producer p, Map<UUID, PrintMethodSummary> methods) {
@@ -166,7 +189,7 @@ class ProducerController {
                                 own.leadTimeDays(), effective.minOrderQuantity(), effective.leadTimeDays());
                     }).toList();
             return new ProducerResponse(p.id(), p.code(), p.name(), p.contactName(), p.contactPhone(), p.email(),
-                    p.channel(), p.standardLeadDays(), p.status(), p.note(), p.version(), declared);
+                    p.channel(), p.standardLeadDays(), p.status(), p.note(), p.version(), p.address(), p.latitude(), p.longitude(), declared);
         }
     }
 
@@ -209,7 +232,8 @@ class ProducerController {
                                                   @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
         return ApiResponse.ok(view(producers.register(request.code(), request.details(),
-                request.printMethodIds(), request.printMethodTerms())));
+                request.printMethodIds(), request.printMethodTerms(), request.address(), request.latitude(),
+                request.longitude())));
     }
 
     @PutMapping("/{id}")
@@ -222,7 +246,7 @@ class ProducerController {
         ScopeGuards.requireBackOffice(user);
         return ApiResponse.ok(view(producers.update(id, request.version() == null ? -1
                 : request.version(), request.details(), request.status(), request.printMethodIds(),
-                request.printMethodTerms())));
+                request.printMethodTerms(), request.address(), request.latitude(), request.longitude())));
     }
 
     private ProducerResponse view(Producer producer) {

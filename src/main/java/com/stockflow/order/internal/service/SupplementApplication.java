@@ -161,12 +161,21 @@ class SupplementApplication {
                     + line.id()).getBytes(StandardCharsets.UTF_8));
             OrderLine next = Order.line(id, line.sku(), line.acceptedUnits(), line.acceptedUnitPrice(), null)
                     .withCartons(line.uomConversionId(), line.acceptedQuantity(), line.unitsPerCarton())
-                    .withShippingPlan(line.batchCartons(), line.shippingSurchargePerCarton())
+                    // D8 (ADR-0022): a line drawn from the supplement's pricing request carries no shipping
+                    // surcharge, its cost includes the freight - 0 on the order, as placeQuotedOrder writes it, so the
+                    // order still has its shipping plan for the next supplement and for invoicing until L6.
+                    .withShippingPlan(line.batchCartons(), line.shippingSurchargePerCarton() == null
+                            && supplement.pricingRequestId() != null ? java.math.BigDecimal.ZERO
+                            : line.shippingSurchargePerCarton())
                     // Pricing plan section 4: the surcharge as the supplement accepted it; its fee comes with the fees.
                     .withCartonSurcharge(line.cartonSurcharge());
             if (line.taxRate() != null) {
                 next.withTax(line.taxRate());
             }
+            // D6 (quote rework 18/12): the line is the SUPPLEMENT request's line it was drawn from; a changed line the
+            // request does not name keeps the one it had. Built anew, the line would otherwise lose the link.
+            next.withPricingRequestLine(line.pricingRequestLineId() != null ? line.pricingRequestLineId()
+                    : was != null ? was.pricingRequestLineId() : null);
             next.withRequestedDeliveryDate(was != null ? was.requestedDeliveryDate()
                     : supplement.offer().requestedDeliveryDate());
             lines.add(next);

@@ -38,6 +38,22 @@ public final class ChatRows {
         UUID message = Identifiers.newId();
         UUID sender = "SYSTEM".equals(senderType) ? null : Identifiers.newId();
         openGeneral(jdbc, tx, conversation, customerId, orderId, "Lich giao");
+        // The chat's listeners may still be writing a card into the customer's conversations: a deadlock between them
+        // and this insert loses this transaction, which is written again whole.
+        for (int attempt = 1; ; attempt++) {
+            try {
+                writeMessage(jdbc, tx, conversation, message, sender, senderType, body, sentAt);
+                return message;
+            } catch (org.springframework.dao.PessimisticLockingFailureException deadlock) {
+                if (attempt == 5) {
+                    throw deadlock;
+                }
+            }
+        }
+    }
+
+    private static void writeMessage(JdbcTemplate jdbc, TransactionTemplate tx, UUID conversation, UUID message,
+                                     UUID sender, String senderType, String body, Instant sentAt) {
         tx.executeWithoutResult(s -> {
             if (sender != null) {
                 jdbc.update("""
@@ -53,7 +69,6 @@ public final class ChatRows {
             jdbc.update("UPDATE chat.conversation SET last_message_seq = 1, last_message_at = NOW() WHERE id = ?",
                     conversation);
         });
-        return message;
     }
 
     /**
@@ -64,14 +79,22 @@ public final class ChatRows {
      * conversations, whatever order it was opened about. The chat's own listeners may
      * open one at the same moment (a card of a document of no design project goes to the general conversation), so a
      * clash with one is closed and the conversation written again. The listeners still at work on events naming the
-     * customer are let finish first (for a while, no longer), so none of their cards lands in this conversation.
+     * customer are let finish first (for a while, no longer), so none of their cards lands in this conversation - those
+     * of events naming one of the customer's production orders too: {@code ProductionOrderSent} and the other production
+     * progress events carry no customer id, and their card (ChatCardListener) is written to the customer's conversations.
      */
     public static void openGeneral(JdbcTemplate jdbc, TransactionTemplate tx, UUID conversation, UUID customerId,
                                    UUID orderId, String subject) {
         try {
             Await.until("listeners of events naming the customer", java.time.Duration.ofSeconds(10),
-                    () -> jdbc.queryForObject("SELECT count(*) FROM event_publication WHERE completion_date IS NULL "
-                            + "AND serialized_event LIKE ?", Long.class, "%" + customerId + "%") == 0);
+                    () -> jdbc.queryForObject("""
+                            SELECT count(*) FROM event_publication e
+                             WHERE e.completion_date IS NULL
+                               AND (e.serialized_event LIKE ?
+                                    OR EXISTS (SELECT 1 FROM ordering.production_order p
+                                                WHERE p.customer_id = ?
+                                                  AND e.serialized_event LIKE '%' || p.id::text || '%'))""",
+                            Long.class, "%" + customerId + "%", customerId) == 0);
         } catch (AssertionError stillPending) {
             // A publication left incomplete by a listener that failed: nothing more to wait for.
         }

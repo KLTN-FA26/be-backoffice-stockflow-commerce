@@ -5,10 +5,8 @@ import com.stockflow.design.api.SkuDesign;
 import com.stockflow.order.api.OrderStatus;
 import com.stockflow.order.api.OrderSummary;
 import com.stockflow.order.internal.controller.dto.OrderResponse;
-import com.stockflow.order.internal.controller.dto.QuoteRequests;
 import com.stockflow.order.internal.service.OrderReleases;
 import com.stockflow.order.internal.service.OrderSources;
-import com.stockflow.order.internal.service.Quotes;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -96,14 +94,9 @@ class OrderWebMapperFlowAuditTest {
     }
 
     @Test
-    @DisplayName("F3: the quote request's carton price reaches the service; a quote line answers its carton prices")
+    @DisplayName("F3: a quote line answers its carton prices (the draft body that carried a carton price in went with "
+            + "the quote rework of 18/12: a priced edit names a carton price per line, 6.2)")
     void quoteCartonPrice() {
-        QuoteRequests.Line sent = new QuoteRequests.Line(OWN_SKU, 20, null, null, null, new BigDecimal("2500000"));
-        QuoteRequests.Line old = new QuoteRequests.Line(OWN_SKU, 20, List.of(new QuoteRequests.Tier(1,
-                new BigDecimal("2400"))));
-
-        assertThat(QuoteWebMapper.lines(List.of(sent, old))).extracting(Quotes.Line::cartonPrice)
-                .containsExactly(new BigDecimal("2500000"), null);
         assertThat(QuoteWebMapper.perCarton(new BigDecimal("2500"), 1000)).isEqualByComparingTo("2500000");
         assertThat(QuoteWebMapper.perCarton(null, 1000)).isNull();
         assertThat(QuoteWebMapper.perCarton(new BigDecimal("2500"), null)).isNull();

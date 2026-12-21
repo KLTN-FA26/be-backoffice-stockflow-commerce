@@ -7,12 +7,10 @@ import com.stockflow.common.security.DataScope;
 import com.stockflow.common.security.Role;
 import com.stockflow.customer.api.CustomerService;
 import com.stockflow.order.internal.domain.QuoteStatus;
-import com.stockflow.order.internal.service.QuoteShippingFeeEstimateService;
 import com.stockflow.order.internal.service.Quotes;
 import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
-import com.stockflow.support.QuoteProjects;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.SalesOwners;
 import com.stockflow.support.SendableQuotes;
@@ -45,9 +43,11 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 @IntegrationTest
 @Import(PostgresContainer.class)
 class QuoteWithdrawalIntegrationTest {
+    @Autowired
+    com.stockflow.support.DrawnQuotes drawnQuotes;
+
 
     @Autowired Quotes quotes;
-    @Autowired QuoteShippingFeeEstimateService budgets;
     @Autowired CustomerService customers;
     @Autowired ApplicationContext context;
     @Autowired JdbcTemplate jdbc;
@@ -63,7 +63,7 @@ class QuoteWithdrawalIntegrationTest {
 
     @BeforeEach
     void anOwnedCustomerWithItsSku() {
-        sendable = new SendableQuotes(quotes, budgets, customers, jdbc, tx, entityManager);
+        sendable = new SendableQuotes(quotes);
         SalesOwners owners = new SalesOwners(context);
         owner = SalesOwners.caller(owners.salesperson(), Role.SALES_STAFF);
         other = SalesOwners.caller(owners.salesperson(), Role.SALES_STAFF);
@@ -81,9 +81,9 @@ class QuoteWithdrawalIntegrationTest {
     }
 
     private Quotes.QuoteView sent(int cartons) {
-        Quotes.QuoteView drafted = quotes.create(owner, QuoteProjects.create(jdbc, UUID.randomUUID(), customer,
+        Quotes.QuoteView drafted = drawnQuotes.create(owner, customer,
                 new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null, List.of(new Quotes.Line(sku, cartons,
-                        List.of(new Quotes.Tier(1, new BigDecimal("3000"))))))));
+                        List.of(new Quotes.Tier(1, new BigDecimal("3000")))))));
         return sendable.send(owner, drafted.id(), drafted.version());
     }
 
@@ -91,17 +91,11 @@ class QuoteWithdrawalIntegrationTest {
         return ((BusinessException) e).errorCode();
     }
 
-    private int sentSnapshots(UUID quote) {
-        return jdbc.queryForObject("SELECT count(*) FROM ordering.quote_shipping_estimate WHERE quote_id = ? "
-                + "AND kind = 'SENT'", Integer.class, quote);
-    }
-
     @Test
     @DisplayName("taken back, the quote is the next revision's draft; the customer reads the offer sent with Sales' "
-            + "reason and cannot answer it; revised and sent again, it carries a new shipping budget")
+            + "reason and cannot answer it; re-priced and sent again")
     void salesTakeASentQuoteBackAndSendItAgain() {
         Quotes.QuoteView sent = sent(20);
-        assertThat(sentSnapshots(sent.id())).isEqualTo(1);
 
         assertThat(code(catchThrowable(() -> quotes.withdraw(other, sent.id(), sent.version(), "Sai gia"))))
                 .as("14 BR-25: someone else's customer").isEqualTo(ErrorCode.CUSTOMER_OWNED_BY_OTHER_SALES);
@@ -134,15 +128,16 @@ class QuoteWithdrawalIntegrationTest {
         assertThat(code(catchThrowable(() -> quotes.withdraw(owner, sent.id(), withdrawn.version(), "Lan nua"))))
                 .as("a draft is not taken back").isEqualTo(ErrorCode.INVALID_QUOTE_TRANSITION);
 
-        Quotes.QuoteView revised = quotes.edit(owner, sent.id(), withdrawn.version(), new Quotes.Draft(
-                Instant.now().plus(Duration.ofDays(7)), null, List.of(new Quotes.Line(sku, 25,
+        Quotes.QuoteView revised = drawnQuotes.edit(owner, sent.id(), withdrawn.version(), new Quotes.Draft(
+                Instant.now().plus(Duration.ofDays(7)), null, List.of(new Quotes.Line(sku, 20,
                         List.of(new Quotes.Tier(1, new BigDecimal("2900")))))));
         Quotes.QuoteView again = sendable.send(owner, revised.id(), revised.version());
         assertThat(again.status()).isEqualTo(QuoteStatus.SENT);
         assertThat(again.revision()).isEqualTo(2);
         assertThat(again.revising()).isFalse();
         assertThat(again.revisionCause()).isNull();
-        assertThat(sentSnapshots(sent.id())).as("a new budget kept for the new revision").isEqualTo(2);
+        assertThat(again.lines()).singleElement().as("re-priced; the cartons are the request's (ADR-0022)")
+                .satisfies(line -> assertThat(line.cartons()).isEqualTo(20));
         Quotes.QuoteView accepted = quotes.accept(portal, sent.id(), new Quotes.Acceptance(
                 quotes.get(portal, sent.id()).version(), Map.of()));
         assertThat(accepted.status()).isEqualTo(QuoteStatus.ACCEPTED);

@@ -70,6 +70,7 @@ public final class QuoteLine {
     private Amendment amendment;
     /** Pricing plan 2026-12-03 section 4: a surcharge per carton with its reason; null when the line has none. */
     private CartonSurcharge cartonSurcharge;
+    private UUID pricingRequestLineId;
 
     /**
      * What a line of a supplementary quote does to the order it amends (§6): a supplement holds the whole order after
@@ -460,6 +461,25 @@ public final class QuoteLine {
         this.amendment = what;
         return this;
     }
+
+    /**
+     * Quote rework 18/12 (THIET-KE-BE §1.5): the pricing request line this line prices - its SKU, cartons and batches are
+     * that line's and nothing Sales type. Null on a line of a quote drawn up before. Set once, when the offer is drawn
+     * from the request or read back.
+     */
+    public QuoteLine fromPricingRequestLine(UUID requestLineId) {
+        if (requestLineId == null) {
+            return this;
+        }
+        if (pricingRequestLineId != null && !pricingRequestLineId.equals(requestLineId)) {
+            throw new IllegalStateException("Line " + lineNo + " already prices its pricing request line");
+        }
+        this.pricingRequestLineId = requestLineId;
+        return this;
+    }
+
+    /** The pricing request line this line prices; null on a quote of before. */
+    public UUID pricingRequestLineId() { return pricingRequestLineId; }
 
     /** The VAT of {@code net}, the line's total at some price; null while the line has no rate. */
     public Money taxOf(Money net) {

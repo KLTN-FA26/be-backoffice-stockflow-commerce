@@ -5,6 +5,7 @@ import com.stockflow.common.error.ErrorCode;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -155,6 +156,36 @@ class ProducerTest {
         assertThat(effective.minOrderQuantity()).as("the method's, it states none").isEqualTo(1000);
         assertThat(effective.leadTimeDays()).as("its own").isEqualTo(3);
         assertThat(ProducerPrintTerms.NONE.effective(null, null)).isEqualTo(ProducerPrintTerms.NONE);
+    }
+
+    @Test
+    @DisplayName("ck_producer_coordinates_*: an address's point is both coordinates or neither, in range, at 6 places; "
+            + "a new address replaces it")
+    void addressPoint() {
+        Producer producer = Producer.register("IN3", details(Producer.Channel.PDF, null, 10));
+        producer.changeAddress(" Lo C5, KCN Amata ", new BigDecimal("10.9570004"), new BigDecimal("106.874"));
+        assertThat(producer.address()).isEqualTo("Lo C5, KCN Amata");
+        assertThat(producer.latitude()).isEqualTo(new BigDecimal("10.957000"));
+        assertThat(producer.longitude()).isEqualTo(new BigDecimal("106.874000"));
+
+        for (Runnable refused : List.<Runnable>of(
+                () -> producer.changeAddress("X", new BigDecimal("10"), null),
+                () -> producer.changeAddress("X", null, new BigDecimal("106")),
+                () -> producer.changeAddress("X", new BigDecimal("90.000001"), new BigDecimal("0")),
+                () -> producer.changeAddress("X", new BigDecimal("-90.5"), new BigDecimal("0")),
+                () -> producer.changeAddress("X", new BigDecimal("0"), new BigDecimal("180.1")),
+                () -> producer.changeAddress("X", new BigDecimal("0"), new BigDecimal("-181")),
+                () -> producer.changeAddress(" ", new BigDecimal("10"), new BigDecimal("106")))) {
+            assertThatThrownBy(refused::run).extracting(ProducerTest::code).isEqualTo(ErrorCode.VALIDATION_FAILED);
+        }
+        assertThat(producer.address()).as("a refused change changes nothing").isEqualTo("Lo C5, KCN Amata");
+        assertThat(producer.latitude()).isEqualTo(new BigDecimal("10.957000"));
+
+        producer.changeAddress("Bien gioi", new BigDecimal("-90"), new BigDecimal("180"));
+        assertThat(producer.latitude()).isEqualByComparingTo("-90");
+        producer.changeAddress("No point", null, null);
+        assertThat(producer.latitude()).as("a new address replaces the point").isNull();
+        assertThat(producer.longitude()).isNull();
     }
 
     @Test

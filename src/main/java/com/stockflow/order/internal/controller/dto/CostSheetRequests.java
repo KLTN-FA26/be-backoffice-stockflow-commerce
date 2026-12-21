@@ -1,13 +1,11 @@
 package com.stockflow.order.internal.controller.dto;
 
 import io.swagger.v3.oas.annotations.media.Schema;
-import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 
 import java.math.BigDecimal;
-import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.List;
 import java.util.UUID;
@@ -21,27 +19,6 @@ import java.util.UUID;
 public final class CostSheetRequests {
 
     private CostSheetRequests() {
-    }
-
-    @Schema(name = "CostBreakRequest", description = "From this many cartons, the cost of one unit")
-    public record Break(
-            @Schema(description = "Cartons, 1..1000000") Integer minCartons,
-            @Schema(description = "VND per unit, whole dong, above 0") BigDecimal unitCost) {
-    }
-
-    @Schema(name = "CostSheetCreateRequest", description = "A new cost sheet for a customer SKU; it supersedes the one "
-            + "in force")
-    public record Enter(
-            @Schema(description = "The customer SKU") @NotBlank(message = "sku is required") String sku,
-            @Schema(description = "First Vietnam day; today when absent, never after today", nullable = true)
-            LocalDate validFrom,
-            @Schema(description = "Last Vietnam day; the first plus the policy's validity days when absent",
-                    nullable = true) LocalDate validUntil,
-            @Schema(description = "1 to 10 breaks, each at a different carton count")
-            @NotNull(message = "breaks is required")
-            List<@NotNull(message = "breaks has an empty entry") @Valid Break> breaks,
-            @Schema(description = "The sheet copied into the form, if any", nullable = true) UUID sourceSheetId,
-            @Schema(description = "A note kept with the sheet", nullable = true) @Size(max = 500) String note) {
     }
 
     @Schema(name = "MarginPairOfBreakRequest", description = "A SKU band's own pair for one break of its sheet")

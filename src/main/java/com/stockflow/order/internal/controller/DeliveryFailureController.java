@@ -214,13 +214,13 @@ class DeliveryFailureController {
             + "batch of nextBatches), REDELIVER_NEW_ADDRESS (addressAmendmentId, an address change of the order), "
             + "HOLD_FOR_CUSTOMER (customer's fault: AWAITING_CUSTOMER, no deadline) or TERMINATE (customer's fault; "
             + "terminationBasis AGREED any time, NOTICE after replyDueOn; cancellationFee + cancellationFeeBearer; the "
-            + "rest of the order closed). A redelivery waits for the goods back (goodsBack); redeliveryFee (VND before "
-            + "VAT) above 0 only for the customer's fault under the failed-delivery clause, due at once on a "
-            + "FAILED_TRIP_FEE item. 404 DELIVERY_FAILURE_CASE_NOT_FOUND; 409 OPTIMISTIC_LOCK, "
+            + "rest of the order closed). A redelivery waits for the goods back (goodsBack). No fee (owner decision "
+            + "18/12/2026): a redelivery for the customer's fault under the failed-delivery clause expects one "
+            + "(decisions[].feeExpected) that the Accountant enters (POST .../decisions/{decisionId}/fee); nothing "
+            + "waits for it. 404 DELIVERY_FAILURE_CASE_NOT_FOUND; 409 OPTIMISTIC_LOCK, "
             + "DELIVERY_FAILURE_INVALID_TRANSITION (legacy, or not waiting), DELIVERY_FAILURE_GOODS_NOT_RECEIVED, "
             + "DELIVERY_FAILURE_DECISION_NOT_ALLOWED (details.allowed), DELIVERY_FAILURE_NOTICE_TOO_EARLY, "
-            + "DELIVERY_FAILURE_FEE_NOT_IN_CONTRACT, DELIVERY_BATCH_NOT_NEXT, CONTRACT_FEE_ITEMS_EXHAUSTED; 400 "
-            + "VALIDATION_FAILED")
+            + "DELIVERY_BATCH_NOT_NEXT; 400 VALIDATION_FAILED")
     @RequiresPermission(resource = OrderResources.HOLDS, action = Action.UPDATE, scope = DataScope.ALL)
     public ApiResponse<DeliveryFailureCaseResponse> decide(@PathVariable UUID orderId, @PathVariable UUID caseId,
             @Valid @RequestBody DeliveryFailureCaseRequests.Decision request, @AuthenticatedUser CurrentUser user) {
@@ -228,8 +228,37 @@ class DeliveryFailureController {
         return ApiResponse.ok(toResponses(List.of(operations.decideFailureCase(orderId, caseId,
                 new DeliveryFailureService.Decide(request.version(), request.faultGroup(), request.basisNote(),
                         request.decision(), request.travelsWithBatchId(), request.addressAmendmentId(),
-                        request.terminationBasis(), request.cancellationFee(), request.cancellationFeeBearer(),
-                        request.redeliveryFee()), user.userId()))).getFirst());
+                        request.terminationBasis(), request.cancellationFee(), request.cancellationFeeBearer()),
+                user.userId()))).getFirst());
+    }
+
+    @PostMapping("/{orderId}/delivery-failures/{caseId}/decisions/{decisionId}/fee")
+    @Operation(summary = "Owner decision 18/12/2026: the Accountant enters the redelivery fee of a decision that expects "
+            + "one (feeExpected: a redelivery for the customer's fault under the failed-delivery clause) - before VAT, "
+            + "whole VND, 0 for none, once. A fee above 0 opens its FAILED_TRIP_FEE item at once (fee + VAT of the "
+            + "entry day, due from now). Nothing of the redelivery waits for it. 404 DELIVERY_FAILURE_CASE_NOT_FOUND, "
+            + "NOT_FOUND (decision); 409 OPTIMISTIC_LOCK, DELIVERY_FAILURE_FEE_NOT_EXPECTED, "
+            + "DELIVERY_FAILURE_FEE_ALREADY_ENTERED, DELIVERY_FAILURE_INVALID_TRANSITION (withdrawn, or legacy), "
+            + "DELIVERY_FAILURE_FEE_NOT_IN_CONTRACT, CONTRACT_FEE_ITEMS_EXHAUSTED; 400 VALIDATION_FAILED on amount")
+    @RequiresPermission(resource = OrderResources.REDELIVERY_FEES, action = Action.CREATE, scope = DataScope.ALL)
+    public ApiResponse<DeliveryFailureCaseResponse> enterFee(@PathVariable UUID orderId, @PathVariable UUID caseId,
+            @PathVariable UUID decisionId, @Valid @RequestBody DeliveryFailureCaseRequests.FeeEntry request,
+            @AuthenticatedUser CurrentUser user) {
+        ScopeGuards.requireBackOffice(user);
+        return ApiResponse.ok(toResponses(List.of(failures.enterRedeliveryFee(orderId, caseId, decisionId,
+                request.amount(), request.version(), OrderWarehouseVisibility.limitOf(user), user.userId())))
+                .getFirst());
+    }
+
+    @GetMapping("/delivery-failures/fees-pending")
+    @Operation(summary = "Owner decision 18/12/2026: Accounting's worklist - the delivery failure cases with a decision "
+            + "in force whose redelivery fee is still to enter (decisions[].feePending), oldest decision first, at "
+            + "most 200")
+    @RequiresPermission(resource = OrderResources.REDELIVERY_FEES, action = Action.READ, scope = DataScope.ALL)
+    public ApiResponse<List<DeliveryFailureCaseResponse>> feesPending(@RequestParam(defaultValue = "50") int limit,
+                                                                      @AuthenticatedUser CurrentUser user) {
+        ScopeGuards.requireBackOffice(user);
+        return ApiResponse.ok(toResponses(failures.withFeePending(OrderWarehouseVisibility.limitOf(user), limit)));
     }
 
     @PostMapping("/{orderId}/delivery-failures/{caseId}/decisions/{decisionId}/withdrawal")
@@ -255,7 +284,7 @@ class DeliveryFailureController {
         java.util.Map<UUID, String> people = identities.displayNames(views.stream()
                 .flatMap(v -> java.util.stream.Stream.concat(java.util.stream.Stream.of(v.failure().decidedBy(),
                         v.failure().releasedBy()), v.failure().decisions().stream()
-                        .map(com.stockflow.order.internal.domain.DeliveryFailureDecision::decidedBy)))
+                        .flatMap(d -> java.util.stream.Stream.of(d.decidedBy(), d.feeEnteredBy()))))
                 .filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toSet()));
         java.util.Map<UUID, com.stockflow.customer.api.CustomerLabel> labels = customers.labels(views.stream()
                 .map(DeliveryFailureService.CaseView::customerId).filter(java.util.Objects::nonNull).distinct()
@@ -265,12 +294,35 @@ class DeliveryFailureController {
         return views.stream().map(view -> toResponse(view, people, labels, sites)).toList();
     }
 
+    /**
+     * The case's redelivery fee as shown: net, rate, VAT. A D58 case keeps its own columns. A GT case's fee is its
+     * redelivery decision's, entered by the Accountant (owner decision 18/12/2026): null while it is still to enter, the
+     * case's columns (0) when none is expected.
+     */
+    static java.math.BigDecimal[] redeliveryFeeOf(DeliveryFailureCase c, DeliveryFailureCase.Redelivery r) {
+        if (r == null) {
+            return null;
+        }
+        if (!c.legacy()) {
+            com.stockflow.order.internal.domain.DeliveryFailureDecision latest = c.decisions().stream()
+                    .filter(d -> d.kind().redelivers()).reduce((first, second) -> second).orElse(null);
+            if (latest != null && latest.feeEnteredAt() != null) {
+                return new java.math.BigDecimal[] {latest.feeNet(), latest.feeTaxRate(), latest.feeTax()};
+            }
+            if (latest != null && latest.feeExpected()) {
+                return null;
+            }
+        }
+        return new java.math.BigDecimal[] {r.feeNet(), r.feeTaxRate(), r.feeTax()};
+    }
+
     private static DeliveryFailureCaseResponse toResponse(DeliveryFailureService.CaseView view,
             java.util.Map<UUID, String> people,
             java.util.Map<UUID, com.stockflow.customer.api.CustomerLabel> labels,
             java.util.Map<UUID, com.stockflow.warehouse.api.WarehouseView> sites) {
         DeliveryFailureCase c = view.failure();
         DeliveryFailureCase.Redelivery r = c.redelivery();
+        java.math.BigDecimal[] fee = redeliveryFeeOf(c, r);
         // WF-05 F-4 (BE-42): a case the system closed carries its English note, which the back office showed as it is;
         // the machine-readable closure says it, and the note is not passed on.
         String closure = DeliveryFailureCaseResponse.closureOf(c.status().name(), c.decisionNote(),
@@ -300,8 +352,8 @@ class DeliveryFailureController {
                 view.contractHasFailedDeliveryClause(), c.awaitingReceipt(), c.goodsBackAt(),
                 c.terminationBasis() == null ? null : c.terminationBasis().name(),
                 r == null ? null : r.mode().name(), r == null ? null : r.travelsWithBatchId(),
-                view.travelsWithBatchSeq(), r == null ? null : r.feeNet(), r == null ? null : r.feeTaxRate(),
-                r == null ? null : r.feeTax(), r == null ? null : r.feeGross(),
+                view.travelsWithBatchSeq(), fee == null ? null : fee[0], fee == null ? null : fee[1],
+                fee == null ? null : fee[2], fee == null ? null : fee[0].add(fee[2]),
                 view.nextBatch() == null ? null : new DeliveryFailureCaseResponse.NextBatch(view.nextBatch().id(),
                         view.nextBatch().seq(), view.nextBatch().windowStart(), view.nextBatch().windowEnd()),
                 view.decisionOptions(), view.noticeAllowed(), view.terminationFee(),
@@ -320,7 +372,8 @@ class DeliveryFailureController {
                         d.cancellationFee(), d.cancellationFeeBearer(), d.feeNet(), d.feeTax(), d.feeInstallmentId(),
                         d.redeliveryShipmentId(), view.shipmentCode(d.redeliveryShipmentId()), d.decidedAt(),
                         d.decidedBy(), people.get(d.decidedBy()), d.onBehalf(), d.withdrawnAt(),
-                        d.withdrawnReason())).toList(),
+                        d.withdrawnReason(), d.feeExpected(), d.feePending(), d.feeEnteredAt(), d.feeEnteredBy(),
+                        d.feeEnteredBy() == null ? null : people.get(d.feeEnteredBy()))).toList(),
                 c.legacy() ? null : c.failedShipmentId(),
                 view.addressAmendments().stream().map(a -> new DeliveryFailureCaseResponse.AddressAmendment(
                         a.amendmentId(), a.address(), a.effectiveAt())).toList());

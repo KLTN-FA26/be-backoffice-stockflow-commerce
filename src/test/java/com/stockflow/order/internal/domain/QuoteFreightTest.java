@@ -18,8 +18,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * The quote's shipping (shipping fee plan 2026-12-01): what a send needs (VC-2, VC-7, VC-9, VC-10), the fee line the
- * surcharges make (VC-1), the budget per carton kept at the send (VC-11).
+ * The quote's shipping (shipping fee plan 2026-12-01) as the quote rework of 18/12 left it (ADR-0022): a quote of
+ * before is refused at send (D9 - the freight is in the request's unit cost now), the fee line the surcharges of such a
+ * draft make (VC-1), the batches (VC-10) and the delivery address (VC-7).
  */
 class QuoteFreightTest {
 
@@ -54,46 +55,24 @@ class QuoteFreightTest {
     }
 
     @Test
-    @DisplayName("send needs, in this order: the delivery address (VC-7), the origin warehouse (VC-9), every line's "
-            + "surcharge (VC-2) - and refuses before anything changes")
-    void sendNeedsAddressWarehouseAndSurcharges() {
+    @DisplayName("D9 (quote rework 18/12): a quote drawn up before quotes came from pricing requests - with an address, "
+            + "a warehouse, a typed shipping fee or none - is kept, and refused at send, before anything changes")
+    void aQuoteOfBeforeIsRefusedAtSend() {
         UUID warehouse = UUID.randomUUID();
         Quote none = draft(offer(List.of(line(1, "LY12-ACME-01", 20, List.of(20), null)), List.of(), 1, null, null));
-        assertThatThrownBy(() -> none.send(sales, NOW)).extracting(QuoteFreightTest::code)
-                .isEqualTo(ErrorCode.QUOTE_DELIVERY_ADDRESS_REQUIRED);
-        Quote noWarehouse = draft(offer(List.of(line(1, "LY12-ACME-01", 20, List.of(20), null)), List.of(), 1,
-                DeliverableOffers.address(), null));
-        assertThatThrownBy(() -> noWarehouse.send(sales, NOW)).extracting(QuoteFreightTest::code)
-                .isEqualTo(ErrorCode.QUOTE_ORIGIN_WAREHOUSE_REQUIRED);
-        Quote noSurcharge = draft(offer(List.of(line(1, "LY12-ACME-01", 20, List.of(20), "100"),
-                        line(2, "LY16-ACME-01", 20, List.of(20), null)), List.of(shipping(2000)), 1,
+        Quote typedFee = draft(offer(List.of(line(1, "LY12-ACME-01", 20, List.of(20), null)),
+                List.of(shipping(300_000)), 1, DeliverableOffers.address(), warehouse));
+        Quote surcharged = draft(offer(List.of(line(1, "LY12-ACME-01", 20, List.of(20), "0")), List.of(), 1,
                 DeliverableOffers.address(), warehouse));
-        assertThatThrownBy(() -> noSurcharge.send(sales, NOW)).isInstanceOfSatisfying(BusinessException.class, e -> {
-            assertThat(e.errorCode()).isEqualTo(ErrorCode.QUOTE_SHIPPING_SURCHARGE_MISSING);
-            assertThat(e.fieldErrors().getFirst().field()).isEqualTo("lines[1].shippingSurchargePerCarton");
-        });
-        assertThatThrownBy(() -> noSurcharge.submitForPriceReview(sales, NOW)).extracting(QuoteFreightTest::code)
-                .isEqualTo(ErrorCode.QUOTE_SHIPPING_SURCHARGE_MISSING);
-        assertThat(List.of(none, noWarehouse, noSurcharge)).allSatisfy(q -> {
-            assertThat(q.status()).isEqualTo(QuoteStatus.DRAFT);
-            assertThat(q.priceReviewPending()).isFalse();
-        });
-
-        Quote ready = draft(offer(List.of(line(1, "LY12-ACME-01", 20, List.of(20), "0")), List.of(), 1,
-                DeliverableOffers.address(), warehouse));
-        ready.send(sales, NOW);
-        assertThat(ready.status()).isEqualTo(QuoteStatus.SENT);
-    }
-
-    @Test
-    @DisplayName("a draft of the old form - a typed shipping fee, no surcharge - is kept, and refused at send (O-13)")
-    void aTypedFeeWithoutSurchargesIsADraftOfTheOldForm() {
-        Quote old = draft(offer(List.of(line(1, "LY12-ACME-01", 20, List.of(20), null)), List.of(shipping(300_000)), 1,
-                DeliverableOffers.address(), UUID.randomUUID()));
-        assertThat(old.offer().shippingFeeDerived()).isFalse();
-        assertThat(old.offer().derivedShippingFee()).isNull();
-        assertThatThrownBy(() -> old.send(sales, NOW)).extracting(QuoteFreightTest::code)
-                .isEqualTo(ErrorCode.QUOTE_SHIPPING_SURCHARGE_MISSING);
+        assertThat(typedFee.offer().shippingFeeDerived()).isFalse();
+        for (Quote old : List.of(none, typedFee, surcharged)) {
+            assertThatThrownBy(() -> old.send(sales, NOW)).extracting(QuoteFreightTest::code)
+                    .isEqualTo(ErrorCode.PRICING_REQUEST_NOT_COSTED);
+            assertThatThrownBy(() -> old.submitForPriceReview(sales, NOW)).extracting(QuoteFreightTest::code)
+                    .isEqualTo(ErrorCode.PRICING_REQUEST_NOT_COSTED);
+            assertThat(old.status()).isEqualTo(QuoteStatus.DRAFT);
+            assertThat(old.priceReviewPending()).isFalse();
+        }
     }
 
     @Test

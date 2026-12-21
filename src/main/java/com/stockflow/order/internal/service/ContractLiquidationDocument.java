@@ -34,8 +34,8 @@ import java.util.ResourceBundle;
  * contract's value as signed, never amended here; the value performed; what was paid; what was paid back; and what is
  * left, which is 0, followed by the statement that the parties owe each other nothing more. The value performed is the
  * goods delivered successfully and kept, 0 when nothing was, plus the fees the contract charged besides them that the
- * customer keeps paying - plate fees, the shipping fee not waived, a cancellation fee - with a note line under it
- * naming those fees, so the five rows add up without a row of their own for the fees. Payments are one sum: a row per
+ * customer keeps paying - plate fees, a legacy shipping fee (never waived since 18/12/2026), a cancellation fee - with
+ * a note line under it naming those fees, so the five rows add up without a row of their own for the fees. Payments are one sum: a row per
  * bank transfer made the table longer than the owner's and was dropped with that row.</p>
  *
  * <p><b>Only a settled contract is liquidated here.</b> A record whose rows leave something to pay or to pay back is
@@ -58,7 +58,7 @@ class ContractLiquidationDocument {
      * @param performedValue the goods delivered successfully and kept (delivered less returned), with VAT; zero when
      *                       nothing was delivered
      * @param otherCharges   what the contract charged besides those goods and the customer keeps paying for - plate
-     *                       fees, the shipping fee not waived, a cancellation or closing fee; below zero, a reduction
+     *                       fees, a legacy shipping fee, a cancellation or closing fee; below zero, a reduction
      *                       the books made that the goods do not show; zero when none. Printed inside the value
      *                       performed, named by {@code charges}
      * @param charges        the names of those fees as the note line prints them ("Phí khuôn, bản in"), in order;

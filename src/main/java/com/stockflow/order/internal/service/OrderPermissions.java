@@ -25,6 +25,16 @@ public final class OrderPermissions {
      */
     public static final String CUSTOMER_HISTORY_MARGINS = "sales-customer-history-margins";
 
+    /** Pricing requests (quote rework 18/12): CREATE confirms and revises one, UPDATE cancels it. */
+    public static final String PRICING_REQUESTS = "sales-pricing-requests";
+
+    /**
+     * The coordinator's step of pricing requests (its name kept from the routing step it replaced, owner 20/12): READ
+     * opens the costing facts, which list the producers (D10), and sees every customer's requests; UPDATE confirms a
+     * request feasible or returns it to Sales.
+     */
+    public static final String PRICING_ROUTES = "production-pricing-routes";
+
     private OrderPermissions() {
     }
 }

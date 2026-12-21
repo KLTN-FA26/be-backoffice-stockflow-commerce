@@ -276,7 +276,8 @@ public interface CustomerOrders {
      * @param decisionDueAt when the customer's answer period ends; null unless {@code AWAITING_DECISION}
      * @param redeliveryMode {@code OWN_TRIP} or {@code WITH_NEXT_BATCH} once Sales decided to deliver again; else null
      * @param travelsWithBatchSeq the batch the goods ride with ({@code WITH_NEXT_BATCH}); null otherwise
-     * @param redeliveryFeeNet the redelivery fee agreed, before VAT; null without a redelivery decision
+     * @param redeliveryFeeNet the redelivery fee owed, before VAT; null while none is - on a GT case until the
+     *                         Accountant entered one above 0, and once Sales' withdrawal cancelled it
      * @param redeliveryFeeTax its VAT, at the rate fixed at the decision
      * @param redeliveryShipmentId the shipment that carried the goods again, once handed over
      */

@@ -403,10 +403,10 @@ SET session_replication_role = replica;
 INSERT INTO ordering.order_address_change (id, order_id, order_status, new_recipient_name, new_phone, new_line1,
     new_ward_code, new_ward_name, new_province_code, new_province_name, new_country_code, changed_by, changed_at,
     contract_signed, note, evidence_message_id, surcharge, surcharge_tax_rate, surcharge_tax_amount,
-    fee_installment_id)
+    fee_installment_id, surcharge_entered_at, surcharge_entered_by)
 VALUES (md5('qa91:address-change')::uuid, md5('qa91:order')::uuid, 'DRAFT', 'Kho B', '0901111222', '5 Pasteur',
         '26737', 'Da Kao', '79', 'Ho Chi Minh', 'VN', md5('demo:user:editor')::uuid, NOW(), TRUE, 'Khach dong y',
-        gen_random_uuid(), 300000, 8, 24000, gen_random_uuid());
+        gen_random_uuid(), 300000, 8, 24000, gen_random_uuid(), NOW(), md5('demo:user:editor')::uuid);
 SET session_replication_role = DEFAULT;
 SELECT pg_temp.expect_ok('K3a ... and an address-change surcharge, naming no SKU', $q$
     UPDATE invoicing.einvoice_line SET fee_kind = 'ADDRESS_CHANGE_FEE', sku = NULL WHERE id = md5('qa91:fee:1')::uuid;

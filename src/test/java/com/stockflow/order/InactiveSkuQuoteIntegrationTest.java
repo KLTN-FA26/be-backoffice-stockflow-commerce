@@ -64,9 +64,11 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 class InactiveSkuQuoteIntegrationTest {
 
     private static final Duration ASYNC = Duration.ofSeconds(15);
+    @Autowired
+    com.stockflow.support.DrawnQuotes drawnQuotes;
+
 
     @Autowired Quotes quotes;
-    @Autowired com.stockflow.order.internal.service.QuoteShippingFeeEstimateService freightBudgets;
     @Autowired com.stockflow.customer.api.CustomerService freightCustomers;
     @Autowired CustomerService customers;
     @Autowired ProductService products;
@@ -130,7 +132,7 @@ class InactiveSkuQuoteIntegrationTest {
     }
 
     private Quotes.QuoteView drafted() {
-        return quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId, draft()));
+        return drawnQuotes.create(sales, customerId, draft());
     }
 
     private Quotes.QuoteView sent() {
@@ -193,7 +195,7 @@ class InactiveSkuQuoteIntegrationTest {
         assertThat(((BusinessException) send).getMessage()).contains("line 1");
         assertThat(((BusinessException) send).fieldErrors()).extracting(f -> f.field())
                 .containsExactly("lines[0].sku");
-        assertRefusedFor(catchThrowable(() -> quotes.edit(sales, created.id(), created.version(), draft())),
+        assertRefusedFor(catchThrowable(() -> drawnQuotes.edit(sales, created.id(), created.version(), draft())),
                 "PRODUCT_NOT_PUBLISHED");
         assertRefusedFor(catchThrowable(this::drafted), "PRODUCT_NOT_PUBLISHED");
         assertThat(status(created.id())).isEqualTo(QuoteStatus.DRAFT);
@@ -341,6 +343,6 @@ class InactiveSkuQuoteIntegrationTest {
      * surcharges and a matching budget estimate (VC-2, VC-7, VC-9, VC-14) - made before each send here.
      */
     private com.stockflow.support.SendableQuotes sendable() {
-        return new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers, jdbc, tx, entityManager);
+        return new com.stockflow.support.SendableQuotes(quotes);
     }
 }

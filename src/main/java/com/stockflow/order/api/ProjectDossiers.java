@@ -27,9 +27,9 @@ public interface ProjectDossiers {
      * @param status               the order module's status, as the reader's side names it
      * @param revising             a quote that was sent and is a draft again while Sales revise it (flow audit §5.3)
      * @param deliveryAddressLabel where the goods go, as the quote's address snapshot reads; null for none
-     * @param requestKey           the quote's request id: {@link QuotesFromRequests#requestKeyOf} of the quote request it
-     *                             was drawn from, so the dossier finds the quote that answered a request (audit round 2
-     *                             C4); any other value for a quote drawn by hand
+     * @param requestKey           what finds the quote that answered a design request (audit round 2 C4): for one drawn
+     *                             from a pricing request, the design request it was confirmed from; for one drawn
+     *                             before 18/12, the request id the old direct path derived from it
      * @param revisionCause        while {@code revising}: CUSTOMER_CHANGES (the customer asked for changes) or
      *                             SALES_WITHDRAWN (Sales took it back, audit round 2 C10) - the customer's
      *                             {@code status} reads CHANGES_REQUESTED for both, as their quote list does, so this is

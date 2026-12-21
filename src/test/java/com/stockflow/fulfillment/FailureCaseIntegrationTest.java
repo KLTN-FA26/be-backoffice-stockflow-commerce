@@ -112,6 +112,7 @@ class FailureCaseIntegrationTest {
     private UUID picker;
     private UUID dispatcher;
     private UUID sales;
+    private UUID accountant;
     private UUID truck5t;
     private ConfirmedOrders confirmedOrders;
     private CustomerSkuRows.Issued cup;
@@ -123,6 +124,7 @@ class FailureCaseIntegrationTest {
         picker = staff("WAREHOUSE_STAFF", HCM);
         dispatcher = staff("WAREHOUSE_STAFF", HCM);
         sales = staff("SALES_STAFF");
+        accountant = staff("ACCOUNTANT");
         truck5t = jdbc.queryForObject("SELECT id FROM fulfillment.vehicle_type WHERE code = 'TRUCK-5T'", UUID.class);
         confirmedOrders = new ConfirmedOrders(context);
         // The test's own cup, so the stock it ships and takes back is nobody else's.
@@ -309,8 +311,8 @@ class FailureCaseIntegrationTest {
     }
 
     @Test
-    @DisplayName("GT-3, GT-30: the goods back, the seller's fault is put right by delivering again, free (a fee is "
-            + "DELIVERY_FAILURE_FEE_NOT_IN_CONTRACT; one batch: no WITH_NEXT_BATCH); released, picked, checked and "
+    @DisplayName("GT-3, GT-30: the goods back, the seller's fault is put right by delivering again, free (the Accountant's "
+            + "fee is DELIVERY_FAILURE_FEE_NOT_EXPECTED; one batch: no WITH_NEXT_BATCH); released, picked, checked and "
             + "handed over the case stays REDELIVERY; that trip fails too - the same case is OPEN again about it, its "
             + "answer period unchanged, and the trip's own receipt comes back to it; terminated, the rest is closed")
     void aRedeliveryThatFailsAgainComesBackToTheSameCase() throws Exception {
@@ -331,10 +333,7 @@ class FailureCaseIntegrationTest {
                 ",\"travelsWithBatchId\":\"" + UUID.randomUUID() + "\"")).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("DELIVERY_FAILURE_DECISION_NOT_ALLOWED"))
                 .andExpect(jsonPath("$.details.allowed").isArray());
-        // GT-1: the seller's fault - only a redelivery, and it is free.
-        decide(orderId, caseId, decision("SELLER", "REDELIVER_SEPARATE", ",\"redeliveryFee\":300000"))
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("DELIVERY_FAILURE_FEE_NOT_IN_CONTRACT"));
+        // GT-1: the seller's fault - only a redelivery, and it is free (its fee refused below).
         decide(orderId, caseId, decision("SELLER", "TERMINATE", ",\"terminationBasis\":\"AGREED\""))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("DELIVERY_FAILURE_DECISION_NOT_ALLOWED"));
@@ -342,8 +341,15 @@ class FailureCaseIntegrationTest {
         releasedFromQuarantine(out.shipment());
         Await.until("the goods that came back held for their case", ASYNC,
                 () -> heldForCase(caseId) == cup.unitsPerCarton());
-        JsonNode decided = data(decide(orderId, caseId, decision("SELLER", "REDELIVER_SEPARATE",
-                ",\"redeliveryFee\":0")).andExpect(status().isOk()));
+        JsonNode decided = data(decide(orderId, caseId, decision("SELLER", "REDELIVER_SEPARATE", ""))
+                .andExpect(status().isOk()));
+        JsonNode made = decided.path("decisions").get(0);
+        assertThat(made.path("feeExpected").asBoolean()).as("the seller's fault expects no fee").isFalse();
+        // Owner decision 18/12/2026: the Accountant enters a fee only where one is expected.
+        as(accountant, "ACCOUNTANT", body(post(failures(orderId) + "/" + caseId + "/decisions/"
+                + made.path("decisionId").asText() + "/fee"), "{\"amount\":300000,\"version\":"
+                + decided.path("version").asLong() + "}")).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("DELIVERY_FAILURE_FEE_NOT_EXPECTED"));
         assertThat(decided.path("status").asText()).isEqualTo("REDELIVERY");
         assertThat(decided.path("faultGroup").asText()).isEqualTo("SELLER");
         assertThat(decided.path("decisions").get(0).path("decision").asText()).isEqualTo("REDELIVER_SEPARATE");

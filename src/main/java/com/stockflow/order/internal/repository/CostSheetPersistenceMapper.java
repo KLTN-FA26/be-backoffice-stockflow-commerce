@@ -27,7 +27,7 @@ public final class CostSheetPersistenceMapper {
                 CostSheet.Origin.valueOf(row.getOrigin()), row.getSourceSheetId(), row.getCopiedForPlateSetId(),
                 row.getEnteredBy(),
                 row.getEnteredAt(), row.getSupersededAt(), row.getSupersededById(), row.getNote(), breaks,
-                row.getVersion());
+                row.getPricingRequestId(), row.getClosedAt(), row.getVersion());
     }
 
     /** A new sheet's row with its breaks. */
@@ -37,7 +37,7 @@ public final class CostSheetPersistenceMapper {
         return new SkuCostSheetJpaEntity(sheet.id(), sheet.customerSkuId(), sheet.sku(), sheet.customerId(),
                 sheet.status().name(), sheet.validFrom(), sheet.validUntil(), sheet.origin().name(),
                 sheet.sourceSheetId(), sheet.copiedForPlateSetId(), sheet.enteredBy(), sheet.enteredAt(), sheet.note(),
-                breaks);
+                breaks, sheet.pricingRequestId());
     }
 
     public static SkuMarginBand toDomain(SkuMarginOverrideJpaEntity row) {
@@ -65,6 +65,7 @@ public final class CostSheetPersistenceMapper {
     public static PricingPolicy toDomain(PricingPolicyJpaEntity row) {
         return new PricingPolicy(new MarginPair(row.getMinMarkupPercent(), row.getTargetMarkupPercent()),
                 row.getSuggestedPriceStep(), row.getCostValidityDays(), row.getCostExpiryNoticeDays(),
-                row.getCostDigestTime(), row.getCostRequestDueHours(), row.getPriceReviewDueHours());
+                row.getCostDigestTime(), row.getCostRequestDueHours(), row.getPriceReviewDueHours(),
+                row.getRouteDueHours());
     }
 }

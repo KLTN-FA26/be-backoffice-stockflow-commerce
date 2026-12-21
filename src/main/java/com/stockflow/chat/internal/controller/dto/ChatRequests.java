@@ -69,8 +69,9 @@ public final class ChatRequests {
 
     /**
      * An action on a card: {@code ACCEPT} (version, cartons per quote line id), {@code REQUEST_CHANGES} (note),
-     * {@code APPROVE}, {@code REQUEST_REPRINT} (note, required), {@code RATE} (score 1-5, comment) for the customer;
-     * {@code CREATE_QUOTE} for Sales.
+     * {@code APPROVE}, {@code REQUEST_REPRINT} (note, required), {@code RATE} (score 1-5, comment) for the customer.
+     * Sales take no server action on a card (a quote request's {@code CONFIRM_REQUEST} is the back office's
+     * navigation).
      */
     public record CardAction(String action, Long version, java.util.Map<UUID, Integer> cartons, String note,
                              Integer score, String comment,

@@ -6,8 +6,8 @@
 --     the layer is PRODUCT_TYPE;
 --   - a quote becomes SENT only with a band on every break of a carton line, and with a break below its floor only
 --     with an approved price review of that revision (tg_quote_send_ready) - and then with exactly the figures that
---     approval measured (D1, V20270420002120), each band read at the cost break of the quantity it is read at
---     (SOAT-CODE-6 #3, V20270420002150);
+--     approval measured (D1, V20270420002120); since the quote rework of 18/12 (ADR-0022) only from its QUOTED
+--     pricing request, every band off a sheet of that request, which has one break at 1 carton;
 --   - once the quote is not a draft its breaks are frozen: no insert, update or delete (tg_quote_price_tier_band_frozen),
 --     a band-less break joining only a line inserted in the same transaction, not one merely rewritten (SOAT-CODE-6 #2);
 --   - c.11: where a quote drawn up again came from is one source, not itself, and never changes.
@@ -51,31 +51,83 @@ BEGIN
     RAISE NOTICE 'ok    %', label;
 END $$;
 
+-- A COSTED pricing request of `sku_code` (quote rework 18/12, ADR-0022: a quote is sent only from one), as the
+-- application writes it: confirmed, confirmed feasible (a producer of our own prints every method), costed at
+-- `unit_cost` a piece on one sheet with one break at 1 carton (no sheet when `unit_cost` is null). Ids: md5(k) the request, md5(k || ':line') its line,
+-- md5(k || ':sheet') its sheet. pg_temp.quoted(k) marks it QUOTED, as drawing a quote does.
+CREATE FUNCTION pg_temp.costed_request(k TEXT, sku_code TEXT, cartons INT, split INT[], unit_cost NUMERIC)
+    RETURNS UUID LANGUAGE plpgsql AS $$
+DECLARE
+    req UUID := md5(k)::uuid;
+    req_line UUID := md5(k || ':line')::uuid;
+    maker UUID := md5('qa:costed-request:producer')::uuid;
+    staff UUID := (SELECT id FROM identity.app_user ORDER BY id LIMIT 1);
+    own product.customer_skus%ROWTYPE;
+    unit_id UUID;
+    unit_factor INT;
+    today DATE := (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date;
+BEGIN
+    SELECT * INTO own FROM product.customer_skus WHERE sku = sku_code;
+    SELECT u.id, u.factor INTO unit_id, unit_factor FROM inventory.uom_conversions u
+     WHERE u.variant_id = own.variant_id AND u.active ORDER BY u.factor DESC LIMIT 1;
+    INSERT INTO ordering.producer (id, code, name, channel, status, address)
+    VALUES (maker, 'QA-COSTED', 'QA xuong in', 'PDF', 'ACTIVE', 'KCN Tan Binh') ON CONFLICT DO NOTHING;
+    INSERT INTO ordering.pricing_request (id, request_number, revision_no, root_id, customer_id, source, status,
+        batch_count, delivery_recipient_name, delivery_phone, delivery_line1, delivery_ward_code, delivery_ward_name,
+        delivery_province_code, delivery_province_name, delivery_country_code, confirmed_by, confirmed_at, route_due_at)
+    VALUES (req, 'YCG-20261221-' || lpad((abs(hashtext(k)) % 9000 + 1000)::text, 4, '0'), 1, req, own.customer_id,
+        'REORDER', 'AWAITING_ROUTE', cardinality(split), 'Nguyen Van QA', '0900000099', '1 QA', '26734',
+        'Phuong Ben Nghe', '79', 'TP. Ho Chi Minh', 'VN', staff, NOW(), NOW() + interval '8 hours');
+    INSERT INTO ordering.pricing_request_line (id, pricing_request_id, line_no, customer_sku_id, sku,
+        design_snapshot_id, uom_conversion_id, units_per_carton, cartons, batch_cartons)
+    VALUES (req_line, req, 1, own.id, own.sku, own.design_snapshot_id, unit_id, unit_factor, cartons, split);
+    UPDATE ordering.pricing_request SET status = 'AWAITING_COST', feasibility_confirmed_at = NOW(),
+           feasibility_confirmed_by = staff,
+           fingerprint = md5(k) || md5(k), cost_due_at = NOW() + interval '8 hours' WHERE id = req;
+    UPDATE ordering.pricing_request SET status = 'COSTED', costed_at = NOW(), costed_by = staff WHERE id = req;
+    IF unit_cost IS NOT NULL THEN
+        INSERT INTO ordering.sku_cost_sheet (id, customer_sku_id, sku, customer_id, status, valid_from, valid_until,
+            origin, entered_by, entered_at, version, created_at, pricing_request_id)
+        VALUES (md5(k || ':sheet')::uuid, own.id, own.sku, own.customer_id, 'ACTIVE', today, today + 90, 'ENTERED',
+            staff, NOW(), 0, NOW(), req);
+        INSERT INTO ordering.sku_cost_break (cost_sheet_id, min_cartons, unit_cost)
+        VALUES (md5(k || ':sheet')::uuid, 1, unit_cost);
+    END IF;
+    RETURN req;
+END $$;
+
+CREATE FUNCTION pg_temp.quoted(k TEXT) RETURNS void LANGUAGE sql AS $$
+    UPDATE ordering.pricing_request SET status = 'QUOTED', quoted_at = NOW() WHERE id = md5(k)::uuid;
+$$;
+
+-- A SKU of the WF-02 customer with a carton, costed at 1,000 a piece in a request of 20 cartons in one batch.
 CREATE TEMP TABLE qa_ref ON COMMIT DROP AS
-SELECT c.sku, u.id AS uom_id, u.factor, s.id AS sheet_id, b.unit_cost::bigint AS cost,
+SELECT c.sku, u.id AS uom_id, u.factor, md5('qa:qbs:req:sheet')::uuid AS sheet_id, 1000::bigint AS cost,
        (SELECT id FROM identity.app_user ORDER BY id LIMIT 1) AS sales_id,
        (SELECT id FROM identity.app_user ORDER BY id DESC LIMIT 1) AS manager_id
   FROM product.customer_skus c
   JOIN inventory.uom_conversions u ON u.variant_id = c.variant_id AND u.active AND u.factor > 1
-  JOIN ordering.sku_cost_sheet s ON s.sku = c.sku AND s.status = 'ACTIVE'
-  JOIN ordering.sku_cost_break b ON b.cost_sheet_id = s.id AND b.min_cartons = 1
- WHERE c.customer_id = 'c0000000-0000-4000-8000-000000000001'
- ORDER BY c.sku, u.id LIMIT 1;
+ WHERE c.customer_id = 'c0000000-0000-4000-8000-000000000001' AND c.design_snapshot_id IS NOT NULL
+ ORDER BY c.sku, u.factor DESC LIMIT 1;
 
-SELECT pg_temp.expect_true('Q0 the demo seed has a SKU of the WF-02 customer with a carton and a cost from 1 carton',
+SELECT pg_temp.expect_true('Q0 the demo seed has a SKU of the WF-02 customer with a carton',
     (SELECT count(*) = 1 FROM qa_ref));
+SELECT pg_temp.costed_request('qa:qbs:req', sku, 20, ARRAY[20], cost) FROM qa_ref;
+SELECT pg_temp.quoted('qa:qbs:req');
 
--- A draft quote, sendable in every other respect: address, warehouse, batches, one carton line of 20 cartons.
+-- A draft quote drawn from that request, sendable in every other respect: address, batches, one carton line of 20
+-- cartons, no freight of its own (D8).
 INSERT INTO ordering.quote (id, quote_number, request_id, customer_id, status, valid_until, planned_delivery_batches,
                             delivery_province_code, delivery_province_name, delivery_line1, delivery_recipient_name,
                             delivery_phone, delivery_ward_code, delivery_ward_name, delivery_country_code,
-                            origin_warehouse_id)
+                            pricing_request_id)
 VALUES (md5('qa:qbs:quote')::uuid, 'QT-QA-QBS', gen_random_uuid(), 'c0000000-0000-4000-8000-000000000001', 'DRAFT',
         NOW() + INTERVAL '7 days', 1, '79', 'TP. Ho Chi Minh', '1 QA', 'Nguyen Van QA', '0900000099', '26734',
-        'Phuong Ben Nghe', 'VN', md5('demo:wh:HCM')::uuid);
+        'Phuong Ben Nghe', 'VN', md5('qa:qbs:req')::uuid);
 INSERT INTO ordering.quote_line (id, quote_id, line_no, sku, uom_conversion_id, cartons, units_per_carton, tax_class,
-                                 tax_rate, batch_cartons, shipping_surcharge_per_carton)
-SELECT md5('qa:qbs:line')::uuid, md5('qa:qbs:quote')::uuid, 1, sku, uom_id, 20, factor, 'STANDARD', 10, ARRAY[20], 0
+                                 tax_rate, batch_cartons, pricing_request_line_id)
+SELECT md5('qa:qbs:line')::uuid, md5('qa:qbs:quote')::uuid, 1, sku, uom_id, 20, factor, 'STANDARD', 10, ARRAY[20],
+       md5('qa:qbs:req:line')::uuid
   FROM qa_ref;
 
 -- The band of a cost of `cost` under 10 % / 30 %, step 1, priced at `price`, on the line's break from 20 cartons.
@@ -157,17 +209,8 @@ SELECT pg_temp.expect_fail_by('S4b sent with a band other than the one its appro
     UPDATE ordering.quote SET status = 'SENT', sent_at = NOW(), sent_by = %L WHERE id = %L $q$,
     pg_temp.reviewed('APPROVED', (SELECT cost - 1 FROM qa_ref)), pg_temp.approve(), (SELECT sales_id FROM qa_ref),
     md5('qa:qbs:quote')::uuid));
--- SOAT-CODE-6 #3: the band names the sheet's largest cost break not above the cartons it is read at (20, the SKU's
--- cartons, for the charged break from 20). A break of 10 cartons added to the sheet (the setting stands for the sheet
--- being entered now) makes the band's break 1 the wrong one.
-SELECT pg_temp.expect_fail_by('S4c sent with a band read at a cost break other than its quantity''s',
-    'cost break other than', format($q$
-    SELECT set_config('stockflow.cost_sheets_born', ',' || %1$L, true);
-    INSERT INTO ordering.sku_cost_break (cost_sheet_id, min_cartons, unit_cost) VALUES (%1$L, 10, %2$s);
-    %3$s; %4$s;
-    UPDATE ordering.quote SET status = 'SENT', sent_at = NOW(), sent_by = %5$L WHERE id = %6$L $q$,
-    (SELECT sheet_id FROM qa_ref), (SELECT cost FROM qa_ref), pg_temp.reviewed('APPROVED', (SELECT cost FROM qa_ref)),
-    pg_temp.approve(), (SELECT sales_id FROM qa_ref), md5('qa:qbs:quote')::uuid));
+-- SOAT-CODE-6 #3 (a band read at a cost break other than its quantity's) cannot arise on a request's sheet: it has
+-- one break, at 1 carton (D3, tg_sku_cost_break_request_single, 99_pricing_request.sql P20).
 SELECT pg_temp.expect_ok('S4 sent below the floor once another person approved the revision, on the figures approved',
     format($q$ %s; %s;
     UPDATE ordering.quote SET status = 'SENT', sent_at = NOW(), sent_by = %L WHERE id = %L $q$,

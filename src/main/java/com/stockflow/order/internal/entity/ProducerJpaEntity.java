@@ -13,6 +13,7 @@ import jakarta.persistence.JoinColumn;
 import jakarta.persistence.Table;
 import org.hibernate.annotations.BatchSize;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -55,6 +56,17 @@ public class ProducerJpaEntity extends BaseEntity {
 
     @Column(name = "note", length = 500)
     private String note;
+
+    /** V20270421000200: where it prints; null for producers registered before it was asked. */
+    @Column(name = "address", length = 500)
+    private String address;
+
+    /** V20270421009300: the address's point as picked with Goong; both or neither, only with an address. */
+    @Column(name = "latitude", precision = 9, scale = 6)
+    private BigDecimal latitude;
+
+    @Column(name = "longitude", precision = 9, scale = 6)
+    private BigDecimal longitude;
 
     /**
      * Lazy, and fetched for up to 50 producers in one statement: a page of the catalogue reads them all without a query
@@ -111,5 +123,16 @@ public class ProducerJpaEntity extends BaseEntity {
     public int getStandardLeadDays() { return standardLeadDays; }
     public Producer.Status getStatus() { return status; }
     public String getNote() { return note; }
+    public String getAddress() { return address; }
+
+    public BigDecimal getLatitude() { return latitude; }
+    public BigDecimal getLongitude() { return longitude; }
+
+    /** The producer's address (never blank, {@code ck_producer_address}) and its point (both or neither). */
+    public void applyAddress(String address, BigDecimal latitude, BigDecimal longitude) {
+        this.address = address;
+        this.latitude = latitude;
+        this.longitude = longitude;
+    }
     public List<ProducerPrintMethodJpaEmbeddable> getPrintMethods() { return printMethods; }
 }

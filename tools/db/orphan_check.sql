@@ -196,6 +196,7 @@ WITH reviewed(col, why) AS (
     ('procurement.goods_receipts.receipt_number', 'the row''s own business number'),
     ('ordering.production_order_receipt.receipt_number', 'the row''s own business number'),
     ('ordering.quote.quote_number', 'the row''s own business number'),
+    ('ordering.pricing_request.request_number', 'the row''s own business number, shared by its revisions (quote rework 18/12)'),
     ('ordering.return_request.rma_number', 'the row''s own business number'),
     ('ordering.sales_contract.contract_number', 'the row''s own business number'),
     ('warehouse.move_task.task_number', 'the row''s own business number'),

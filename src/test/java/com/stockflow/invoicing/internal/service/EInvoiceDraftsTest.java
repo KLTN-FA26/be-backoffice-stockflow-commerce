@@ -156,12 +156,11 @@ class EInvoiceDraftsTest {
                 "einvoices/" + number + ".pdf", DELIVERED_AT);
     }
 
-    /** The order's fees: the shipping fee of 100,000 (110,000 with VAT), {@code waived} of it, and the cups' plate fee. */
-    private OrderShippingFee feesWaiving(long orderUnits, String waived) {
+    /** The order's fees: the shipping fee of 100,000 (110,000 with VAT), never waived, and the cups' plate fee. */
+    private OrderShippingFee feesWithPlate(long orderUnits) {
         return new OrderShippingFee(ORDER, "SO-20261101-0007", CUSTOMER, "HD-20261101-0007", "VND",
                 new DeliveredShipment.Fee(FeeKind.SHIPPING_FEE, null, new BigDecimal("100000"), TEN, TEN), orderUnits,
-                null, List.of(new DeliveredShipment.Fee(FeeKind.PLATE_FEE, CUP, new BigDecimal("500000"), TEN, TEN)),
-                new com.stockflow.order.api.ShippingFeeWaiver(new BigDecimal(waived), new BigDecimal("110000")));
+                null, List.of(new DeliveredShipment.Fee(FeeKind.PLATE_FEE, CUP, new BigDecimal("500000"), TEN, TEN)));
     }
 
     /**
@@ -975,8 +974,8 @@ class EInvoiceDraftsTest {
     }
 
     @Test
-    @DisplayName("BE-62 (Q-19): every shipment came back - the plate fee, kept, goes on an invoice of its own (no "
-            + "shipment, fees only); the failed trip's shipping fee is waived, so not on it; drawn up once")
+    @DisplayName("BE-62: every shipment came back - the plate fee and the old order's whole shipping fee (never waived "
+            + "since 18/12/2026) go on an invoice of its own (no shipment, fees only); drawn up once")
     void thePlateFeeOfAnOrderWhoseGoodsAllCameBackIsInvoiced() {
         Instant settledAt = DELIVERED_AT.plus(java.time.Duration.ofDays(5));
         when(shipments.orderFees(ORDER, settledAt)).thenReturn(Optional.of(orderFees(0)));
@@ -988,11 +987,11 @@ class EInvoiceDraftsTest {
 
         assertThat(plates.created()).isTrue();
         assertThat(plates.invoice().shipmentId()).isNull();
-        assertThat(plates.invoice().lines()).singleElement().satisfies(line -> {
-            assertThat(line.feeKind()).isEqualTo(EInvoiceLine.FeeKind.PLATE_FEE);
-            assertThat(line.sku()).isEqualTo(CUP);
-            assertThat(line.amount()).isEqualByComparingTo("500000");
-        });
+        assertThat(plates.invoice().lines()).extracting(EInvoiceLine::feeKind)
+                .containsExactly(EInvoiceLine.FeeKind.SHIPPING_FEE, EInvoiceLine.FeeKind.PLATE_FEE);
+        assertThat(plates.invoice().lines().getFirst().amount()).as("the whole fee").isEqualByComparingTo("100000");
+        assertThat(plates.invoice().lines().getLast().sku()).isEqualTo(CUP);
+        assertThat(plates.invoice().lines().getLast().amount()).isEqualByComparingTo("500000");
         assertThat(drafts.drawUpShippingFeeRest(ORDER, settledAt).orElseThrow().created()).as("once").isFalse();
     }
 
@@ -1007,65 +1006,34 @@ class EInvoiceDraftsTest {
         assertThat(saved).hasSize(1);
     }
 
-    /** {@code d} as the order tells it once value is said: the order's goods value now and what was waived. */
-    private static DeliveredShipment withValue(DeliveredShipment d, String orderGoodsValue, String waived,
-                                               String feeGross) {
+    /** {@code d} as the order tells it once value is said: the order's goods value now. */
+    private static DeliveredShipment withValue(DeliveredShipment d, String orderGoodsValue) {
         return new DeliveredShipment(d.orderId(), d.orderNumber(), d.customerId(), d.contractNumber(), d.shipmentId(),
                 d.shipmentCode(), d.deliveryBatchId(), d.deliveredAt(), d.currency(), d.lines(), d.fees(),
-                d.orderUnits(), d.unitsInShipment(), new BigDecimal(orderGoodsValue),
-                new com.stockflow.order.api.ShippingFeeWaiver(new BigDecimal(waived), new BigDecimal(feeGross)));
+                d.orderUnits(), d.unitsInShipment(), new BigDecimal(orderGoodsValue));
     }
 
     @Test
-    @DisplayName("Q-19 (owner 2026-11-23): a shipment of lids invoiced, then a shipment of cups worth far more came "
-            + "back - the fee is shared by value, so the lids' invoice carried only their share; the last delivery "
-            + "takes what payment keeps less that, and the closing draws nothing more")
-    void theShareWaivedForAReturnedShipmentIsNotInvoiced() {
-        // The order: 40 cartons of cups (4,000,000) and 10 of lids (500,000) = 4,500,000; fee 100,000 (110,000 with
-        // VAT). Lids delivered first, while nothing had come back: 500,000 of 4,500,000 -> 11,111.
-        EInvoice.Snapshot lids = drawUp(withValue(shipment(UUID.randomUUID(), 0, 10, 3000, DELIVERED_AT), "4500000",
-                "0", "110000"));
+    @DisplayName("a shipment of lids invoiced, then a shipment of cups worth far more came back - the fee is shared by "
+            + "value, so the lids' invoice carried only their share; nothing is waived (owner 18/12/2026), so the last "
+            + "delivery takes the whole rest and the closing draws nothing more")
+    void theLastDeliveryTakesTheWholeRest() {
+        // The order: 40 cartons of cups (4,000,000) and 10 of lids (500,000) = 4,500,000; fee 100,000. Lids delivered
+        // first: 500,000 of 4,500,000 -> 11,111.
+        EInvoice.Snapshot lids = drawUp(withValue(shipment(UUID.randomUUID(), 0, 10, 3000, DELIVERED_AT), "4500000"));
         assertThat(lids.lines().getLast().amount()).as("by pieces it would have been a third").isEqualByComparingTo("11111");
-        // 20 cartons of cups (2,000,000 before tax) came back: payment waived round(110,000 x 2,200,000 / 4,950,000)
-        // = 48,889 with VAT -> 100,000 - round(100,000 x 48,889 / 110,000 = 44,444.5) = 55,555 kept. The other 20
-        // cartons are delivered last and take the rest: 55,555 - 11,111. With VAT the two invoices carry 61,110 of the
-        // 61,111 payment keeps: a dong of VAT rounding, never more.
-        EInvoice.Snapshot cups = drawUp(withValue(shipment(UUID.randomUUID(), 20, 0, 2000, DELIVERED_AT), "2500000",
-                "48889", "110000"));
+        // 20 cartons of cups came back and were closed; the other 20 are delivered last and take the rest of the fee.
+        EInvoice.Snapshot cups = drawUp(withValue(shipment(UUID.randomUUID(), 20, 0, 2000, DELIVERED_AT), "2500000"));
         assertThat(cups.lines()).extracting(EInvoiceLine::feeKind).as("the plate fee went on the lids' invoice")
                 .doesNotContain(EInvoiceLine.FeeKind.PLATE_FEE);
-        assertThat(cups.lines().getLast().amount()).isEqualByComparingTo("44444");
+        assertThat(cups.lines().getLast().amount()).isEqualByComparingTo("88889");
         BigDecimal invoicedFee = lids.lines().getLast().amount().add(cups.lines().getLast().amount());
-        assertThat(invoicedFee).as("what payment keeps, before tax").isEqualByComparingTo("55555");
+        assertThat(invoicedFee).as("the whole fee, before tax").isEqualByComparingTo("100000");
 
         OrderShippingFee fees = shippingFee(2000);
-        when(shipments.orderFees(any(), any())).thenReturn(Optional.of(new OrderShippingFee(fees.orderId(),
-                fees.orderNumber(), fees.customerId(), fees.contractNumber(), fees.currency(), fees.fee(),
-                fees.orderUnits(), fees.lastDeliveredAt(), List.of(), new com.stockflow.order.api.ShippingFeeWaiver(
-                new BigDecimal("48889"), new BigDecimal("110000")))));
+        when(shipments.orderFees(any(), any())).thenReturn(Optional.of(fees));
         assertThat(drafts.drawUpShippingFeeRest(ORDER, DELIVERED_AT)).as("nothing of the fee is left to invoice")
                 .isEmpty();
-    }
-
-    @Test
-    @DisplayName("Q-19 (owner 23/11): nothing delivered after a carrier return, the rest closed before it shipped - "
-            + "the whole shipping fee is waived (W = the fee), keptNet = 0: the closing invoice carries plate fees only, "
-            + "and the order waits for no shipping rest")
-    void nothingDeliveredWaivesTheWholeFee() {
-        Instant settledAt = DELIVERED_AT.plus(java.time.Duration.ofDays(5));
-        OrderShippingFee fees = orderFees(0);
-        when(shipments.orderFees(ORDER, settledAt)).thenReturn(Optional.of(new OrderShippingFee(fees.orderId(),
-                fees.orderNumber(), fees.customerId(), fees.contractNumber(), fees.currency(), fees.fee(), 0, null,
-                fees.plateFees(), new com.stockflow.order.api.ShippingFeeWaiver(new BigDecimal("110000"),
-                new BigDecimal("110000")))));
-        when(invoices.findLiveShippingFeeInvoice(ORDER)).thenReturn(Optional.empty());
-
-        EInvoiceDrafts.DrawnUp closing = drafts.drawUpShippingFeeRest(ORDER, settledAt).orElseThrow();
-
-        assertThat(closing.invoice().lines()).extracting(EInvoiceLine::feeKind)
-                .containsExactly(EInvoiceLine.FeeKind.PLATE_FEE);
-        assertThat(FeeAllocation.shippingFeeOwed(new BigDecimal("100000"), new BigDecimal("110000"),
-                new BigDecimal("110000"))).isZero();
     }
 
     // ---- audit r3 LM-2: the rest of the fees decided again --------------------------------------------------------
@@ -1073,27 +1041,26 @@ class EInvoiceDraftsTest {
     @Test
     @DisplayName("audit r3 LM-2 (TT-5, then GH-2 / HĐ-3, then GH-1): batch 1 delivered and invoiced with the plate fee, "
             + "batch 2 closed and its shipping share on an issued rest invoice; batch 1 then corrected to a failure and "
-            + "brought back - the plate fee goes on a new rest invoice, the shipping fee payment now waives is taken off "
-            + "the issued rest invoice by a reduction, and the order stops waiting; once")
+            + "brought back - the plate fee and the 50,000 of shipping fee batch 1's invoice carried go on a new rest "
+            + "invoice (nothing is waived since 18/12/2026, nothing reduced), and the order stops waiting; once")
     void theRestIsDecidedAgainWhenTheDeliveryIsUndone() {
         // 2,000 pieces; batch 1 (1,000) delivered: the plate fee and 50,000 of the fee on its invoice.
         EInvoice.Snapshot batchOne = drawUp(shipment(UUID.randomUUID(), 20, 0, 2000, DELIVERED_AT));
         assertThat(batchOne.lines()).extracting(EInvoiceLine::feeKind).contains(EInvoiceLine.FeeKind.PLATE_FEE);
         issue(batchOne.id(), 1);
-        // Batch 2 closed before it left, nothing came back: nothing waived, the rest invoice carries the other 50,000.
+        // Batch 2 closed before it left: the rest invoice carries the other 50,000.
         Instant closedAt = DELIVERED_AT.plus(java.time.Duration.ofDays(2));
-        when(shipments.orderFees(ORDER, closedAt)).thenReturn(Optional.of(feesWaiving(1000, "0")));
+        when(shipments.orderFees(ORDER, closedAt)).thenReturn(Optional.of(feesWithPlate(1000)));
         EInvoice.Snapshot rest = drafts.drawUpShippingFeeRest(ORDER, closedAt).orElseThrow().invoice();
         assertThat(rest.lines()).singleElement().satisfies(line -> {
             assertThat(line.feeKind()).isEqualTo(EInvoiceLine.FeeKind.SHIPPING_FEE);
             assertThat(line.amount()).isEqualByComparingTo("50000");
         });
         issue(rest.id(), 2);
-        // Batch 1 corrected to a failure (its invoice reduced to nothing, out of the order's fees), then brought back:
-        // nothing delivered, the whole fee waived (Q-19, owner 23/11).
+        // Batch 1 corrected to a failure (its invoice reduced to nothing, out of the order's fees), then brought back.
         reversed.add(batchOne.id());
         Instant settledAt = closedAt.plus(java.time.Duration.ofDays(3));
-        OrderShippingFee after = feesWaiving(0, "110000");
+        OrderShippingFee after = feesWithPlate(0);
         when(shipments.orderFees(ORDER, settledAt)).thenReturn(Optional.of(after));
         assertThat(EInvoiceDrafts.feeRestOf(invoices, after).outstanding()).as("the order waits on it").isTrue();
 
@@ -1103,22 +1070,12 @@ class EInvoiceDraftsTest {
         assertThat(again.invoice().id()).isNotEqualTo(rest.id());
         assertThat(again.invoice().type()).isEqualTo(EInvoiceType.ORIGINAL);
         assertThat(again.invoice().shipmentId()).isNull();
-        assertThat(again.invoice().lines()).as("the plate fee, and no shipping fee: it is waived").singleElement()
-                .satisfies(line -> {
-                    assertThat(line.feeKind()).isEqualTo(EInvoiceLine.FeeKind.PLATE_FEE);
-                    assertThat(line.sku()).isEqualTo(CUP);
-                    assertThat(line.amount()).isEqualByComparingTo("500000");
-                });
-        EInvoice reduction = saved.stream().filter(invoice -> rest.id().equals(invoice.originalEInvoiceId()))
-                .collect(java.util.stream.Collectors.collectingAndThen(java.util.stream.Collectors.toList(),
-                        found -> { assertThat(found).hasSize(1); return found.getFirst(); }));
-        assertThat(reduction.type()).isEqualTo(EInvoiceType.ADJUSTMENT);
-        assertThat(reduction.correctionBasis()).isEqualTo(CorrectionBasis.DELIVERY_FAILED);
-        assertThat(reduction.status()).as("the accountant issues it").isEqualTo(EInvoiceStatus.DRAFT);
-        assertThat(reduction.lines()).singleElement().satisfies(line -> {
-            assertThat(line.feeKind()).isEqualTo(EInvoiceLine.FeeKind.SHIPPING_FEE);
-            assertThat(line.amount()).isEqualByComparingTo("-50000");
-        });
+        assertThat(again.invoice().lines()).extracting(EInvoiceLine::feeKind)
+                .containsExactly(EInvoiceLine.FeeKind.SHIPPING_FEE, EInvoiceLine.FeeKind.PLATE_FEE);
+        assertThat(again.invoice().lines().getFirst().amount()).as("what batch 1's invoice no longer carries")
+                .isEqualByComparingTo("50000");
+        assertThat(saved).as("nothing waived, nothing reduced").noneMatch(invoice ->
+                rest.id().equals(invoice.originalEInvoiceId()));
         assertThat(EInvoiceDrafts.feeRestOf(invoices, after).outstanding()).as("nothing left to wait for").isFalse();
 
         int count = saved.size();
@@ -1129,16 +1086,16 @@ class EInvoiceDraftsTest {
 
     @Test
     @DisplayName("audit r3 LM-2: the rest invoice still a draft when the delivery is undone - voided and drawn up "
-            + "again with the plate fee only; one at the provider is waited for")
+            + "again with the plate fee and the whole shipping fee; one at the provider is waited for")
     void aRestDraftIsDrawnUpAgain() {
         EInvoice.Snapshot batchOne = drawUp(shipment(UUID.randomUUID(), 20, 0, 2000, DELIVERED_AT));
         issue(batchOne.id(), 1);
         Instant closedAt = DELIVERED_AT.plus(java.time.Duration.ofDays(2));
-        when(shipments.orderFees(ORDER, closedAt)).thenReturn(Optional.of(feesWaiving(1000, "0")));
+        when(shipments.orderFees(ORDER, closedAt)).thenReturn(Optional.of(feesWithPlate(1000)));
         EInvoice.Snapshot rest = drafts.drawUpShippingFeeRest(ORDER, closedAt).orElseThrow().invoice();
         reversed.add(batchOne.id());
         Instant settledAt = closedAt.plus(java.time.Duration.ofDays(3));
-        when(shipments.orderFees(ORDER, settledAt)).thenReturn(Optional.of(feesWaiving(0, "110000")));
+        when(shipments.orderFees(ORDER, settledAt)).thenReturn(Optional.of(feesWithPlate(0)));
 
         EInvoiceDrafts.DrawnUp again = drafts.drawUpShippingFeeRest(ORDER, settledAt).orElseThrow();
 
@@ -1146,102 +1103,18 @@ class EInvoiceDraftsTest {
                 .isEqualTo(EInvoiceStatus.VOIDED_DRAFT);
         assertThat(again.created()).isTrue();
         assertThat(again.invoice().lines()).extracting(EInvoiceLine::feeKind)
-                .containsExactly(EInvoiceLine.FeeKind.PLATE_FEE);
+                .containsExactly(EInvoiceLine.FeeKind.SHIPPING_FEE, EInvoiceLine.FeeKind.PLATE_FEE);
+        assertThat(again.invoice().lines().getFirst().amount()).isEqualByComparingTo("100000");
         assertThat(saved).noneMatch(invoice -> invoice.type() == EInvoiceType.ADJUSTMENT);
 
         // At the provider, it is not touched: decided again once it is answered.
         EInvoice redrawn = saved.stream().filter(invoice -> invoice.id().equals(again.invoice().id())).findFirst()
                 .orElseThrow();
         redrawn.submit(com.stockflow.invoicing.internal.domain.EInvoiceFixtures.SERIES, null, settledAt);
-        when(shipments.orderFees(ORDER, settledAt)).thenReturn(Optional.of(feesWaiving(0, "0")));
+        when(shipments.orderFees(ORDER, settledAt)).thenReturn(Optional.of(feesWithPlate(0)));
         EInvoiceDrafts.DrawnUp waiting = drafts.drawUpShippingFeeRest(ORDER, settledAt).orElseThrow();
         assertThat(waiting.created()).isFalse();
         assertThat(waiting.invoice().id()).isEqualTo(redrawn.id());
-    }
-
-    /**
-     * LM-2's start: batch 1 (1,000 of 2,000 pieces) delivered and invoiced with the plate fee, the rest closed and its
-     * invoice issued with the other 50,000 of the shipping fee; then batch 1 undone and brought back, the whole fee
-     * waived. Returns the issued rest invoice and the fees after.
-     */
-    private EInvoice restIssuedThenWaived(Instant settledAt) {
-        EInvoice.Snapshot batchOne = drawUp(shipment(UUID.randomUUID(), 20, 0, 2000, DELIVERED_AT));
-        issue(batchOne.id(), 1);
-        Instant closedAt = DELIVERED_AT.plus(java.time.Duration.ofDays(2));
-        when(shipments.orderFees(ORDER, closedAt)).thenReturn(Optional.of(feesWaiving(1000, "0")));
-        EInvoice.Snapshot rest = drafts.drawUpShippingFeeRest(ORDER, closedAt).orElseThrow().invoice();
-        issue(rest.id(), 2);
-        reversed.add(batchOne.id());
-        when(shipments.orderFees(ORDER, settledAt)).thenReturn(Optional.of(feesWaiving(0, "110000")));
-        return saved.stream().filter(invoice -> invoice.id().equals(rest.id())).findFirst().orElseThrow();
-    }
-
-    private void verifyPortalNotice(UUID invoiceId) {
-        verify(events, org.mockito.Mockito.atLeastOnce()).publishEvent(argThat((Object e) ->
-                e instanceof EInvoiceNeedsAttention attention
-                        && attention.cause() == EInvoiceNeedsAttention.Cause.REDUCE_ON_PROVIDER_PORTAL
-                        && attention.einvoiceId().equals(invoiceId)));
-    }
-
-    @Test
-    @DisplayName("confirmation audit CF-4: the issued rest invoice was replaced before the delivery was undone - the "
-            + "replacement is the rest invoice: not adjusted (Q-9), its waived 50,000 left to the provider's portal "
-            + "with a notice, and the order waits for that record instead of closing with the fee still billed")
-    void aReplacedRestInvoicesWaivedFeeIsLeftToThePortal() {
-        Instant settledAt = DELIVERED_AT.plus(java.time.Duration.ofDays(5));
-        EInvoice original = restIssuedThenWaived(settledAt);
-        EInvoice replacement = EInvoice.drawUpReplacement(UUID.randomUUID(), "EINV-20261117-0009", original,
-                "Sai ten nguoi mua", original.buyer(), List.of(EInvoiceLine.fee(UUID.randomUUID(), 1,
-                        EInvoiceLine.FeeKind.SHIPPING_FEE, null, "Phi van chuyen phan con lai", "Lan",
-                        new BigDecimal("50000"), TEN)), LocalDate.of(2026, 11, 15), EInvoice.Corrections.NONE);
-        replacement.attachAgreement("einvoices/2026/11/15/agreement.pdf", "BB-03/2026", LocalDate.of(2026, 11, 15),
-                LocalDate.of(2026, 11, 15));
-        saved.add(replacement);
-        issue(replacement.id(), 3);
-        original.replaced();
-        OrderShippingFee after = feesWaiving(0, "110000");
-
-        drafts.drawUpShippingFeeRest(ORDER, settledAt);
-
-        assertThat(saved).as("a replacement is never adjusted").noneMatch(invoice -> invoice.type()
-                == EInvoiceType.ADJUSTMENT);
-        verifyPortalNotice(replacement.id());
-        assertThat(EInvoiceDrafts.feeRestOf(invoices, after).outstanding()).as("the order waits for the record")
-                .isTrue();
-        assertThat(EInvoiceDrafts.portalShareOf(invoices, after, replacement.id())).isEqualByComparingTo("50000");
-        assertThat(EInvoiceDrafts.portalShareOf(invoices, after, original.id())).isZero();
-
-        // A draw-up again keeps the plate fee's rest draft as it is: nothing voided and drawn up again.
-        int count = saved.size();
-        drafts.drawUpShippingFeeRest(ORDER, settledAt);
-        assertThat(saved).hasSize(count).noneMatch(invoice -> invoice.status() == EInvoiceStatus.VOIDED_DRAFT);
-    }
-
-    @Test
-    @DisplayName("confirmation audit CF-10: the rest invoice came from a provider no longer usable - its reduction, "
-            + "voided as unsendable, is not drawn up again; the waived 50,000 is the portal's and the order waits "
-            + "for it")
-    void aRestReductionVoidedAsUnsendableIsNotDrawnUpAgain() {
-        Instant settledAt = DELIVERED_AT.plus(java.time.Duration.ofDays(5));
-        EInvoice rest = restIssuedThenWaived(settledAt);
-        OrderShippingFee after = feesWaiving(0, "110000");
-        drafts.drawUpShippingFeeRest(ORDER, settledAt);
-        EInvoice reduction = saved.stream().filter(invoice -> rest.id().equals(invoice.originalEInvoiceId()))
-                .findFirst().orElseThrow();
-        assertThat(EInvoiceDrafts.portalShareOf(invoices, after, rest.id())).as("drawn up here").isZero();
-
-        // The accountant voids it: no provider can send it (EINVOICE_ORIGINAL_PROVIDER_UNAVAILABLE).
-        reduction.voidDraft("SePay khong nhan hoa don cua nha cung cap cu", EInvoice.VoidReasonCode.UNSENDABLE_REVERSAL,
-                UUID.randomUUID(), settledAt);
-        when(invoices.hasVoidedUnsendableReversal(rest.id())).thenReturn(true);
-        int count = saved.size();
-
-        drafts.drawUpShippingFeeRest(ORDER, settledAt);
-
-        assertThat(saved).as("not drawn up again, to be voided again").hasSize(count);
-        verifyPortalNotice(rest.id());
-        assertThat(EInvoiceDrafts.feeRestOf(invoices, after).outstanding()).isTrue();
-        assertThat(EInvoiceDrafts.portalShareOf(invoices, after, rest.id())).isEqualByComparingTo("50000");
     }
 
     // ---- WF-05 BE-25 (V8): the manual issue makes the automatic issue's checks ------------------------------------
@@ -1306,7 +1179,7 @@ class EInvoiceDraftsTest {
         return new DeliveredShipment(plain.orderId(), plain.orderNumber(), plain.customerId(), plain.contractNumber(),
                 plain.shipmentId(), plain.shipmentCode(), plain.deliveryBatchId(), plain.deliveredAt(), plain.currency(),
                 plain.lines(), plain.fees(), plain.orderUnits(), plain.unitsInShipment(), plain.orderGoodsValue(),
-                plain.shippingFeeWaiver(), List.of(fees));
+                List.of(fees));
     }
 
     private static List<EInvoiceLine> surchargeLines(EInvoice.Snapshot invoice) {
@@ -1413,7 +1286,7 @@ class EInvoiceDraftsTest {
         OrderShippingFee plain = orderFees(orderUnits);
         return new OrderShippingFee(plain.orderId(), plain.orderNumber(), plain.customerId(), plain.contractNumber(),
                 plain.currency(), plain.fee(), plain.orderUnits(), plain.lastDeliveredAt(), plain.plateFees(),
-                plain.shippingFeeWaiver(), List.of(fees));
+                List.of(fees));
     }
 
     @Test
@@ -1429,8 +1302,9 @@ class EInvoiceDraftsTest {
 
         assertThat(rest.created()).isTrue();
         assertThat(rest.invoice().issueDate()).isEqualTo(BusinessCalendar.date(settledAt));
-        assertThat(rest.invoice().lines()).extracting(EInvoiceLine::feeKind)
-                .containsExactly(EInvoiceLine.FeeKind.PLATE_FEE, EInvoiceLine.FeeKind.ADDRESS_CHANGE_FEE);
+        assertThat(rest.invoice().lines()).extracting(EInvoiceLine::feeKind).as("the legacy shipping fee too, never "
+                + "waived since 18/12/2026").containsExactly(EInvoiceLine.FeeKind.SHIPPING_FEE,
+                EInvoiceLine.FeeKind.PLATE_FEE, EInvoiceLine.FeeKind.ADDRESS_CHANGE_FEE);
         assertThat(surchargeLines(rest.invoice())).singleElement().satisfies(line -> {
             assertThat(line.amount()).isEqualByComparingTo("1000000");
             assertThat(line.taxRate()).as("the rate the change fixed and collected, not the closing day's")
@@ -1472,7 +1346,7 @@ class EInvoiceDraftsTest {
         return new DeliveredShipment(plain.orderId(), plain.orderNumber(), plain.customerId(), plain.contractNumber(),
                 plain.shipmentId(), plain.shipmentCode(), plain.deliveryBatchId(), plain.deliveredAt(), plain.currency(),
                 plain.lines(), plain.fees(), plain.orderUnits(), plain.unitsInShipment(), plain.orderGoodsValue(),
-                plain.shippingFeeWaiver(), List.of(), List.of(fees));
+                List.of(), List.of(fees));
     }
 
     private static List<EInvoiceLine> redeliveryLines(EInvoice.Snapshot invoice) {
@@ -1528,7 +1402,7 @@ class EInvoiceDraftsTest {
         OrderShippingFee plain = orderFees(orderUnits);
         return new OrderShippingFee(plain.orderId(), plain.orderNumber(), plain.customerId(), plain.contractNumber(),
                 plain.currency(), plain.fee(), plain.orderUnits(), plain.lastDeliveredAt(), plain.plateFees(),
-                plain.shippingFeeWaiver(), List.of(), List.of(fees));
+                List.of(), List.of(fees));
     }
 
     @Test

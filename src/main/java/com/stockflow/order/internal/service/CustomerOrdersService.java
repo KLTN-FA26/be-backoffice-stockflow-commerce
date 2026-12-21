@@ -268,8 +268,11 @@ class CustomerOrdersService implements CustomerOrders {
             var terms = failure.redelivery();
             // Review round 2 N8, round 3 m-4: a fee is shown only once it is owed (CHARGED) - never one waiting for the
             // trip's outcome or the cause Sales record, nor one dropped.
-            // P7a: a GT case's fee is owed from its decision (15 BR-35).
-            boolean owed = terms != null && (failure.redeliveryFeeCharged() || !failure.legacy());
+            // A GT case's fee is the one the Accountant entered on its redelivery decision, owed from that entry (owner
+            // decision 18/12/2026, 15 BR-35) - none before it, for 0, or once Sales' withdrawal cancelled it; the
+            // case's own terms keep 0.
+            boolean owed = failure.legacy() && terms != null && failure.redeliveryFeeCharged();
+            var entered = failure.owedRedeliveryFee();
             Integer seq = terms == null || terms.travelsWithBatchId() == null || order == null || batches == null
                     ? null : batches.batch(order, terms.travelsWithBatchId())
                     .map(DeliveryBatch::seq).orElse(null);
@@ -279,7 +282,10 @@ class CustomerOrdersService implements CustomerOrders {
                     !failure.legacy() ? (failure.status() == DeliveryFailureCase.Status.OPEN ? gtDue : null)
                     : awaiting && failure.replyPeriodFrom() != null ? days.dueAt(failure.replyPeriodFrom()) : null,
                     terms == null ? null : terms.mode().name(), seq,
-                    owed ? terms.feeNet() : null, owed ? terms.feeTax() : null,
+                    owed ? terms.feeNet()
+                            : entered.map(com.stockflow.order.internal.domain.DeliveryFailureDecision::feeNet).orElse(null),
+                    owed ? terms.feeTax()
+                            : entered.map(com.stockflow.order.internal.domain.DeliveryFailureDecision::feeTax).orElse(null),
                     failure.redeliveryShipmentId(),
                     // P7a: never the fault Sales found nor their basis (16 BR-07).
                     order == null ? null : order.shipments().stream()

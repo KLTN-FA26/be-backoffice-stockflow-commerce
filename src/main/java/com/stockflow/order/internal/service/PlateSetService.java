@@ -1091,6 +1091,15 @@ public class PlateSetService implements PlateFees {
         return facts;
     }
 
+    @Override
+    @Transactional(readOnly = true)
+    public Map<String, LocalDate> keptUntil(Collection<String> skus) {
+        LocalDate today = today();
+        Map<String, LocalDate> kept = new LinkedHashMap<>();
+        feeFacts(skus).forEach((sku, sets) -> PlateFeeRule.keptUntil(sets, today).ifPresent(day -> kept.put(sku, day)));
+        return kept;
+    }
+
     /**
      * Order {@code orderId} carries the plate fee of each set of {@code charged} (set id to the SKU the quote charged
      * it on): recorded once, in the transaction that creates the order, after the order and the quote (KE-HOACH 3.11.5

@@ -96,7 +96,7 @@ class OrderSettlementShipmentReturnTest {
     void ownBatchFirstThenRefund() {
         List<Installment> plan = plan();
         OrderSettlement.Outcome outcome = OrderSettlement.shipmentReturned(plan, closure, shipment, batch1,
-                dong(700_000), BigDecimal.ZERO, Set.of(), BigDecimal.ZERO, STAFF, AT, DAY);
+                dong(700_000), Set.of(), BigDecimal.ZERO, STAFF, AT, DAY);
         OrderSettlement s = outcome.settlement();
         Map<Integer, Installment> i = bySeq(plan);
 
@@ -131,8 +131,8 @@ class OrderSettlementShipmentReturnTest {
                 .isPositive();
 
         List<Installment> asReturn = plan();
-        OrderSettlement.shipmentReturned(asReturn, closure, shipment, batch1, dong(700_000), BigDecimal.ZERO,
-                Set.of(), BigDecimal.ZERO, STAFF, AT, DAY);
+        OrderSettlement.shipmentReturned(asReturn, closure, shipment, batch1, dong(700_000), Set.of(),
+                BigDecimal.ZERO, STAFF, AT, DAY);
         assertThat(bySeq(asReturn).get(4).reducedAmount()).isZero();
         assertThat(bySeq(asReturn).get(6).reducedAmount()).isZero();
     }
@@ -144,7 +144,7 @@ class OrderSettlementShipmentReturnTest {
         List<Installment> plan = plan();
         // Earlier settlements made 500,000 of the 600,000 collected refundable already: 100,000 is left to refund.
         OrderSettlement s = OrderSettlement.shipmentReturned(plan, closure, shipment, batch1, dong(700_000),
-                BigDecimal.ZERO, Set.of(), dong(500_000), STAFF, AT, DAY).settlement();
+                Set.of(), dong(500_000), STAFF, AT, DAY).settlement();
         Map<Integer, Installment> i = bySeq(plan);
 
         assertThat(s.refundable()).isEqualByComparingTo(dong(100_000));
@@ -167,7 +167,7 @@ class OrderSettlementShipmentReturnTest {
         i.get(4).reach(AT.minusSeconds(86_400), DAY.minusDays(1));
         i.get(4).pay(dong(300_000), AT.minusSeconds(86_400));
         OrderSettlement s = OrderSettlement.shipmentReturned(plan, closure, shipment, batch1, dong(700_000),
-                BigDecimal.ZERO, Set.of(batch2), BigDecimal.ZERO, STAFF, AT, DAY).settlement();
+                Set.of(batch2), BigDecimal.ZERO, STAFF, AT, DAY).settlement();
 
         // Batch 1 takes 300,000; batch 2 - handed over, the customer's debt - takes the next 300,000 in the closure's
         // order (after delivery first); 100,000 is refunded. Batch 3, still to come, is not touched.
@@ -181,34 +181,21 @@ class OrderSettlementShipmentReturnTest {
     }
 
     @Test
-    @DisplayName("Q-19: the shipping fee waived with it comes off and is refunded as the goods are, stated apart")
-    void shippingFeeWaived() {
-        List<Installment> plan = plan();
-        OrderSettlement s = OrderSettlement.shipmentReturned(plan, closure, shipment, batch1, dong(700_000),
-                dong(50_000), Set.of(), BigDecimal.ZERO, STAFF, AT, DAY).settlement();
-
-        assertThat(s.closed()).isEqualByComparingTo(dong(750_000));
-        assertThat(s.shippingFeeWaived()).isEqualByComparingTo(dong(50_000));
-        assertThat(s.refundable()).isEqualByComparingTo(dong(450_000));
-        conserved(plan, s);
-    }
-
-    @Test
     @DisplayName("nothing worth settling, or a shipment not named, is refused; only this kind names a shipment")
     void refusals() {
         assertThatThrownBy(() -> OrderSettlement.shipmentReturned(plan(), closure, shipment, batch1, BigDecimal.ZERO,
-                BigDecimal.ZERO, Set.of(), BigDecimal.ZERO, STAFF, AT, DAY))
+                Set.of(), BigDecimal.ZERO, STAFF, AT, DAY))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> OrderSettlement.shipmentReturned(plan(), closure, null, batch1, dong(1),
-                BigDecimal.ZERO, Set.of(), BigDecimal.ZERO, STAFF, AT, DAY)).isInstanceOf(NullPointerException.class);
+                Set.of(), BigDecimal.ZERO, STAFF, AT, DAY)).isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> OrderSettlement.shipmentReturned(plan(), closure, shipment, batch1, dong(-1),
-                dong(5), Set.of(), BigDecimal.ZERO, STAFF, AT, DAY)).isInstanceOf(IllegalArgumentException.class);
+                Set.of(), BigDecimal.ZERO, STAFF, AT, DAY)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> OrderSettlement.shipmentReturned(plan(), closure, shipment, batch1,
-                new BigDecimal("100.5"), new BigDecimal("0.5"), Set.of(), BigDecimal.ZERO, STAFF, AT, DAY))
-                .as("ck_order_settlement_shipment: the fee waived is whole dong, even when the sum is")
+                new BigDecimal("100.5"), Set.of(), BigDecimal.ZERO, STAFF, AT, DAY))
+                .as("whole dong")
                 .isInstanceOf(IllegalArgumentException.class);
         OrderSettlement made = OrderSettlement.shipmentReturned(plan(), closure, shipment, batch1, dong(700_000),
-                BigDecimal.ZERO, Set.of(), BigDecimal.ZERO, STAFF, AT, DAY).settlement();
+                Set.of(), BigDecimal.ZERO, STAFF, AT, DAY).settlement();
         assertThatThrownBy(() -> new OrderSettlement(made.id(), made.orderId(), made.contractId(), made.customerId(),
                 made.orderNumber(), made.contractNumber(), OrderSettlement.Kind.GOODS_RETURNED, made.sourceId(),
                 made.currency(), made.collected(), made.closed(), made.reduced(), made.surplus(), made.fee(), null,
@@ -217,8 +204,7 @@ class OrderSettlementShipmentReturnTest {
         assertThatThrownBy(() -> new OrderSettlement(made.id(), made.orderId(), made.contractId(), made.customerId(),
                 made.orderNumber(), made.contractNumber(), OrderSettlement.Kind.SHIPMENT_RETURNED, made.sourceId(),
                 made.currency(), made.collected(), made.closed(), made.reduced(), made.surplus(), made.fee(), null,
-                made.feeCovered(), made.refundable(), made.feeOwed(), null, STAFF, AT, made.reductions(), shipment,
-                made.closed().add(BigDecimal.ONE))).as("never more waived than closed")
-                .isInstanceOf(IllegalArgumentException.class);
+                made.feeCovered(), made.refundable(), made.feeOwed(), null, STAFF, AT, made.reductions(), null,
+                BigDecimal.ZERO)).as("a shipment's return names its shipment").isInstanceOf(IllegalArgumentException.class);
     }
 }

@@ -53,7 +53,7 @@ class OrderSettlementClosedBatchTest {
     private static OrderSettlement.Outcome close(List<Installment> plan, long goods, OrderSettlement.Fee fee,
                                                  Set<UUID> delivering) {
         return OrderSettlement.closeRemainder(plan, UUID.randomUUID(), BigDecimal.valueOf(goods), fee, STAFF, AT, DAY,
-                Set.of(BATCH_1), BigDecimal.ZERO, delivering);
+                Set.of(BATCH_1), delivering);
     }
 
     @Test
@@ -169,13 +169,13 @@ class OrderSettlementClosedBatchTest {
                 made.orderNumber(), made.contractNumber(), OrderSettlement.Kind.GOODS_RETURNED, made.sourceId(),
                 made.currency(), made.collected(), made.closed(), made.reduced(), made.surplus(), made.fee(),
                 made.feeTerms(), made.feeCovered(), made.refundable(), made.feeOwed(), made.feeItemId(),
-                made.settledBy(), made.settledAt(), made.reductions(), null, BigDecimal.ZERO, made.carriedToFee()))
+                made.settledBy(), made.settledAt(), made.reductions(), null, made.carriedToFee()))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new OrderSettlement(made.id(), made.orderId(), made.contractId(), made.customerId(),
                 made.orderNumber(), made.contractNumber(), made.kind(), made.sourceId(), made.currency(),
                 made.collected(), made.closed(), made.reduced(), made.surplus(), made.fee(), made.feeTerms(),
                 made.feeCovered(), made.refundable(), made.feeOwed(), made.feeItemId(), made.settledBy(),
-                made.settledAt(), made.reductions(), null, BigDecimal.ZERO, made.reduced().add(BigDecimal.ONE)))
+                made.settledAt(), made.reductions(), null, made.reduced().add(BigDecimal.ONE)))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 }

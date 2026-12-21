@@ -29,7 +29,6 @@ import com.stockflow.payment.api.OrderSettlementResult;
 import com.stockflow.payment.api.PaymentService;
 import com.stockflow.payment.api.SettleCancellationCommand;
 import com.stockflow.payment.api.SettleRemainderClosureCommand;
-import com.stockflow.payment.api.SettleShipmentReturnCommand;
 import com.stockflow.payment.internal.domain.Installment;
 import com.stockflow.payment.internal.domain.InstallmentMilestone;
 import com.stockflow.payment.internal.domain.InstallmentStatus;
@@ -465,7 +464,7 @@ class CancellationRefundIntegrationTest {
         SettleRemainderClosureCommand command = new SettleRemainderClosureCommand(signed.orderId(), closureId,
                 dong(1_100_000), dong(100_000), "Printed cartons never shipped", "500 cups printed, kept in stock",
                 sales.userId(), Instant.now(), null,
-                SettleShipmentReturnCommand.ShippingFee.NONE, null,
+                null,
                 FeeBearer.CUSTOMER);
 
         OrderSettlementResult result = tx.execute(s -> payments.settleRemainderClosure(command)).orElseThrow();
@@ -663,7 +662,7 @@ class CancellationRefundIntegrationTest {
         SettleRemainderClosureCommand command = new SettleRemainderClosureCommand(signed.orderId(),
                 Identifiers.newId(), dong(1_100_000), dong(100_000), "Printed cartons never shipped",
                 "500 cups printed, kept in stock", sales.userId(), Instant.now(), null,
-                SettleShipmentReturnCommand.ShippingFee.NONE, null,
+                null,
                 FeeBearer.COMPANY);
 
         OrderSettlementResult result = tx.execute(s -> payments.settleRemainderClosure(command)).orElseThrow();
@@ -680,7 +679,7 @@ class CancellationRefundIntegrationTest {
         // A closure's fee without its bearer cannot be handed to payment at all.
         assertThatThrownBy(() -> new SettleRemainderClosureCommand(signed.orderId(), Identifiers.newId(),
                 dong(1_100_000), dong(100_000), "r", "d", sales.userId(), Instant.now(), null,
-                SettleShipmentReturnCommand.ShippingFee.NONE, null, null))
+                null, null))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 

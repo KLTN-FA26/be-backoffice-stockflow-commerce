@@ -914,9 +914,19 @@ public class DocumentCards {
         return payload;
     }
 
-    /** A refreshed request payload keeps the quote drawn up from it, which the design module does not know. */
+    /**
+     * A refreshed request payload keeps the pricing request confirmed from it and the quote drawn up from it, which the
+     * design module's request does not carry.
+     */
     private JsonNode keepQuote(ChatMessage card, ObjectNode fresh) {
         JsonNode old = cards.readPayload(card.card().payloadJson());
+        if (old.hasNonNull("pricingRequestId")) {
+            fresh.set("pricingRequestId", old.get("pricingRequestId"));
+            fresh.set("pricingRequestNumber", old.get("pricingRequestNumber"));
+            if ("CLOSED".equals(fresh.path("outcome").asText(null))) {
+                fresh.put("outcome", "QUOTED");
+            }
+        }
         if (old.hasNonNull("quoteId")) {
             fresh.set("quoteId", old.get("quoteId"));
             fresh.set("quoteNumber", old.get("quoteNumber"));

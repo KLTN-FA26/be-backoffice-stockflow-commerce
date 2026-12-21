@@ -425,6 +425,8 @@ public final class Quote {
     private Supplement supplement;
     /** §6: the order lines a supplement removes; empty on a standard quote. */
     private List<QuoteLineRemoval> removals = List.of();
+    /** Quote rework 18/12 (D9, D12): the costed pricing request the quote was drawn from; null on a quote of before. */
+    private UUID pricingRequestId;
 
     private Quote(UUID id, String quoteNumber, UUID requestId, UUID customerId, QuoteStatus status, int revision,
                   Offer offer) {
@@ -481,6 +483,149 @@ public final class Quote {
         quote.salesOwnerId = salesOwnerId;
         return quote;
     }
+
+    /**
+     * Quote rework 18/12 (THIET-KE-BE §1.5, D9): the only way a new standard quote is drawn up - from a COSTED pricing
+     * request, whose lines, cartons, batch split, delivery address and project it takes as they are; Sales only price
+     * it. {@code quote_send_ready()} says the same again when it is sent.
+     *
+     * @throws BusinessException {@code PRICING_REQUEST_NOT_COSTED} unless the request is COSTED
+     */
+    public static Quote drawFrom(UUID id, String quoteNumber, UUID requestId, PricingRequest request, Offer offer,
+                                 UUID salesOwnerId) {
+        Objects.requireNonNull(request, "request");
+        request.requireCosted();
+        if (request.source() == PricingRequestSource.SUPPLEMENT) {
+            throw new IllegalArgumentException("A supplement request opens a supplementary quote");
+        }
+        requireFromRequest(request, offer);
+        Quote quote = draft(id, quoteNumber, requestId, request.customerId(), request.projectId(), offer, salesOwnerId);
+        quote.pricingRequestId = request.id();
+        return quote;
+    }
+
+    /**
+     * The supplementary quote of {@link #openSupplement}, drawn from the COSTED SUPPLEMENT request of the base's order
+     * (D16): its ADD/REPLACE lines are the request's, its KEEP lines the order's.
+     *
+     * @throws BusinessException {@code PRICING_REQUEST_NOT_COSTED}; {@code PRICING_REQUEST_SOURCE_INVALID} when the
+     *                           request is not a supplement of the base's order
+     */
+    public static Quote openSupplement(UUID id, Quote base, int number, UUID requestId, PricingRequest request,
+                                       Offer offer, UUID salesOwnerId) {
+        Objects.requireNonNull(request, "request");
+        if (request.source() != PricingRequestSource.SUPPLEMENT
+                || !Objects.equals(request.amendsOrderId(), base.convertedOrderId)) {
+            throw new BusinessException(ErrorCode.PRICING_REQUEST_SOURCE_INVALID, "Pricing request "
+                    + request.requestNumber() + " is not a supplement of the order of quote " + base.quoteNumber);
+        }
+        request.requireCosted();
+        requireFromRequest(request, offer);
+        Quote quote = openSupplement(id, base, number, requestId, offer, salesOwnerId);
+        quote.pricingRequestId = request.id();
+        return quote;
+    }
+
+    /**
+     * Moves a DRAFT onto a newer COSTED revision of its own pricing request (D12): CHANGES_REQUESTED and merge asks keep
+     * the quote's number and thread while the request is corrected. The lines are the revision's; the service keeps a
+     * line's price where its SKU stays. The bands go with the old lines.
+     *
+     * @throws BusinessException {@code QUOTE_PRICING_REQUEST_NOT_A_REVISION} unless {@code newer} is a newer revision
+     *                           of the same root; {@code PRICING_REQUEST_NOT_COSTED}; {@code QUOTE_NOT_EDITABLE}
+     */
+    public void rebase(PricingRequest current, PricingRequest newer, Offer replacement) {
+        Objects.requireNonNull(newer, "newer");
+        requireStatus(QuoteStatus.DRAFT, "edit");
+        requireNoPriceReview("edited");
+        if (current == null || !current.id().equals(pricingRequestId) || !newer.rootId().equals(current.rootId())
+                || newer.revisionNo() <= current.revisionNo()) {
+            throw new BusinessException(ErrorCode.QUOTE_PRICING_REQUEST_NOT_A_REVISION, "Pricing request "
+                    + newer.requestNumber() + " revision " + newer.revisionNo() + " is not a newer revision of the "
+                    + "request quote " + quoteNumber + " was drawn from");
+        }
+        newer.requireCosted();
+        requireFromRequest(newer, replacement);
+        replacement.requireMoq();
+        offer = replacement;
+        pricingRequestId = newer.id();
+    }
+
+    /**
+     * What a quote drawn from {@code request} must be (§1.5): one line per request line, in its order - its SKU,
+     * cartons and batch split - each with exactly one price at its cartons, the request's batch count and address, no
+     * origin warehouse, no shipping surcharge and no SHIPPING_FEE (the unit cost already carries the freight). A KEEP
+     * line of a supplement is the order's and names no request line.
+     */
+    static void requireFromRequest(PricingRequest request, Offer offer) {
+        Objects.requireNonNull(offer, "offer");
+        // A supplement keeps its order's batches, address and freight as agreed (an order of before may carry a
+        // surcharge and a shipping fee, D8): only its added and changed lines are the request's.
+        boolean standard = request.source() != PricingRequestSource.SUPPLEMENT;
+        List<QuoteLine> priced = offer.lines().stream()
+                .filter(line -> line.amendment() == null || line.amendment().role() != QuoteLine.LineRole.KEEP)
+                .toList();
+        Map<UUID, PricingRequestLine> byId = new HashMap<>();
+        request.lines().forEach(line -> byId.put(line.id(), line));
+        var seen = new HashSet<UUID>();
+        for (QuoteLine line : priced) {
+            PricingRequestLine asked = line.pricingRequestLineId() == null ? null : byId.get(line.pricingRequestLineId());
+            boolean same = asked != null && seen.add(asked.id()) && !line.legacy()
+                    && asked.sku().equals(line.sku().code()) && asked.cartons() == line.quantity()
+                    && (!standard || asked.batchCartons().equals(line.batchCartons())
+                    && line.shippingSurchargePerCarton() == null)
+                    && (line.tiers().isEmpty() || line.tiers().size() == 1
+                    && line.tiers().getFirst().minQuantity() == line.quantity());
+            if (!same) {
+                throw lineNotFromRequest(line.pricingRequestLineId(), "Line " + line.lineNo() + " (" + line.sku().code()
+                        + ") is not a line of pricing request " + request.requestNumber() + " as it was costed, at one "
+                        + "price for its cartons");
+            }
+        }
+        if (seen.size() != byId.size()) {
+            UUID missing = byId.keySet().stream().filter(lineId -> !seen.contains(lineId)).findFirst().orElseThrow();
+            throw lineNotFromRequest(missing, "Every line of pricing request " + request.requestNumber()
+                    + " is on the quote");
+        }
+        if (standard && (!Objects.equals(offer.plannedDeliveryBatches(), request.batchCount())
+                || offer.originWarehouseId() != null
+                || offer.fees().stream().anyMatch(fee -> fee.kind() == com.stockflow.order.api.FeeKind.SHIPPING_FEE)
+                || !sameAddress(offer.deliveryAddress(), request.address()))) {
+            throw lineNotFromRequest(null, "The batches and delivery address are pricing request "
+                    + request.requestNumber() + "'s, with no origin warehouse and no shipping fee");
+        }
+    }
+
+    private static boolean sameAddress(QuoteDeliveryAddress quoted, PricingDeliveryAddress asked) {
+        return quoted != null && asked != null && Objects.equals(quoted.addressId(), asked.addressId())
+                && Objects.equals(quoted.line1(), asked.line1()) && Objects.equals(quoted.wardCode(), asked.wardCode())
+                && Objects.equals(quoted.provinceCode(), asked.provinceCode())
+                && Objects.equals(quoted.recipientName(), asked.recipientName())
+                && Objects.equals(quoted.phone(), asked.phone());
+    }
+
+    /** A quote of before has no request: its lines are priced only by drawing it up again from one. */
+    public static BusinessException lineNotFromRequestOf(String quoteNumber) {
+        return lineNotFromRequest(null, "Quote " + quoteNumber + " was not drawn from a pricing request: draw it up "
+                + "again from one");
+    }
+
+    public static BusinessException lineNotFromRequest(UUID lineId, String message) {
+        Map<String, Object> details = new HashMap<>();
+        if (lineId != null) {
+            details.put("lineId", lineId.toString());
+        }
+        return new BusinessException(ErrorCode.QUOTE_LINE_FROM_PRICING_REQUEST, message, List.of(), details);
+    }
+
+    /** Rehydration of the pricing request the quote was drawn from; null on a quote of before. */
+    public Quote restorePricingRequest(UUID requestId) {
+        this.pricingRequestId = requestId;
+        return this;
+    }
+
+    /** The costed pricing request the quote was drawn from (D9); null on a quote of before. */
+    public UUID pricingRequestId() { return pricingRequestId; }
 
     private static void requireRoles(Offer offer) {
         if (offer.lines().stream().anyMatch(line -> line.amendment() == null)) {
@@ -588,7 +733,49 @@ public final class Quote {
         requireStatus(QuoteStatus.DRAFT, "edit");
         requireNoPriceReview("edited");
         replacement.requireMoq();
+        if (pricingRequestId != null) {
+            requireSameRequestLines(replacement);
+        }
         offer = replacement;
+    }
+
+    /**
+     * §1.5: a quote drawn from a request changes its prices, never what the request froze - each line the same request
+     * line, SKU, cartons and split as now, the same batches and address, still no freight.
+     */
+    private void requireSameRequestLines(Offer replacement) {
+        Map<UUID, QuoteLine> now = new HashMap<>();
+        offer.lines().stream().filter(line -> line.pricingRequestLineId() != null)
+                .forEach(line -> now.put(line.pricingRequestLineId(), line));
+        var seen = new HashSet<UUID>();
+        for (QuoteLine line : replacement.lines()) {
+            if (line.amendment() != null && line.amendment().role() == QuoteLine.LineRole.KEEP) {
+                continue;
+            }
+            QuoteLine before = line.pricingRequestLineId() == null ? null : now.get(line.pricingRequestLineId());
+            boolean same = before != null && seen.add(line.pricingRequestLineId())
+                    && before.sku().equals(line.sku()) && before.quantity() == line.quantity()
+                    && Objects.equals(before.batchCartons(), line.batchCartons())
+                    && (supplement != null || line.shippingSurchargePerCarton() == null)
+                    && (line.tiers().isEmpty() || line.tiers().size() == 1
+                    && line.tiers().getFirst().minQuantity() == line.quantity());
+            if (!same) {
+                throw lineNotFromRequest(line.pricingRequestLineId(), "Line " + line.lineNo() + " of quote "
+                        + quoteNumber + " is its pricing request's: only its price changes");
+            }
+        }
+        if (seen.size() != now.size()) {
+            throw lineNotFromRequest(now.keySet().stream().filter(id -> !seen.contains(id)).findFirst().orElse(null),
+                    "Every line of quote " + quoteNumber + "'s pricing request stays on it");
+        }
+        if (supplement == null && (!Objects.equals(replacement.plannedDeliveryBatches(), offer.plannedDeliveryBatches())
+                || !Objects.equals(replacement.deliveryAddress(), offer.deliveryAddress())
+                || replacement.originWarehouseId() != null)
+                || supplement == null && replacement.fees().stream()
+                .anyMatch(f -> f.kind() == com.stockflow.order.api.FeeKind.SHIPPING_FEE)) {
+            throw lineNotFromRequest(null, "The batches and delivery address of quote " + quoteNumber
+                    + " are its pricing request's, with no freight");
+        }
     }
 
     /**
@@ -769,62 +956,30 @@ public final class Quote {
 
     /**
      * What a quote must be to go to the customer: carton lines, priced and taxed, valid ahead, at or above the MOQ
-     * ({@link #requireOfferReady}); delivered to an address from a warehouse (VC-7, VC-9, {@link #requireDeliveryPlan});
-     * and with every line's shipping surcharge (VC-2, {@link #requireSurcharges}). {@code tg_quote_send_ready} states
-     * the last two again. The service adds, in between and after, what needs a lookup: the warehouse still active and a
-     * budget estimate matching the offer (HOP-DONG-API §1.7, §1.8).
+     * ({@link #requireOfferReady}); drawn from a pricing request and delivered to its address
+     * ({@link #requireDeliveryPlan}). {@code quote_send_ready()} states them again; the service adds what needs a
+     * lookup (the request not superseded, the costs in force).
      */
     private void requireSendable(Instant now) {
         requireOfferReady(now);
         requireDeliveryPlan();
-        requireSurcharges();
     }
 
     /**
-     * VC-7, VC-9: the address the goods go to - which the customer accepts with the offer (VC-8) - and the warehouse
-     * the route is priced from. Neither is needed while drafting.
+     * D9 (quote rework 18/12): a quote goes to the customer only drawn from a pricing request - an old quote taken back
+     * is drawn up again from a new request (2.4, 2.5) - and with the address the goods go to, which the customer accepts
+     * with the offer (VC-8). There is no origin warehouse nor shipping surcharge any more: the unit cost carries the
+     * freight. {@code quote_send_ready()} says it again at the transition.
      */
     public void requireDeliveryPlan() {
+        if (pricingRequestId == null) {
+            throw new BusinessException(ErrorCode.PRICING_REQUEST_NOT_COSTED, ("Quote %s was drawn up before quotes "
+                    + "came from pricing requests: draw it up again from one").formatted(quoteNumber), List.of(),
+                    Map.<String, Object>of("status", "NONE"));
+        }
         if (offer.deliveryAddress() == null) {
             throw new BusinessException(ErrorCode.QUOTE_DELIVERY_ADDRESS_REQUIRED, "Quote %s has no delivery address"
                     .formatted(quoteNumber)).localized("refusal.quote.deliveryAddressRequired", quoteNumber);
-        }
-        if (offer.originWarehouseId() == null) {
-            throw new BusinessException(ErrorCode.QUOTE_ORIGIN_WAREHOUSE_REQUIRED,
-                    "Quote %s has no origin warehouse".formatted(quoteNumber))
-                    .localized("refusal.quote.originWarehouseRequired", quoteNumber);
-        }
-    }
-
-    /**
-     * VC-2, VC-10: every carton line carries its cartons per batch and its surcharge per carton (0 allowed), so the fee
-     * line is theirs and the budget was priced on those batches. A draft of the old form with a typed fee and no
-     * surcharge stops here (O-13).
-     */
-    public void requireSurcharges() {
-        for (int i = 0; i < offer.lines().size(); i++) {
-            QuoteLine line = offer.lines().get(i);
-            if (line.legacy()) {
-                continue;
-            }
-            if (line.shippingSurchargePerCarton() == null) {
-                throw new BusinessException(ErrorCode.QUOTE_SHIPPING_SURCHARGE_MISSING, ("Quote %s line %d has no "
-                        + "shipping surcharge per carton").formatted(quoteNumber, line.lineNo()),
-                        List.of(com.stockflow.common.api.FieldError.localized(
-                                "lines[" + i + "].shippingSurchargePerCarton", "required to send", null,
-                                "refusal.quote.shippingSurchargeMissing", quoteNumber, line.lineNo())))
-                        .localized("refusal.quote.shippingSurchargeMissing", quoteNumber, line.lineNo());
-            }
-            if (line.batchCartons() == null || offer.plannedDeliveryBatches() == null) {
-                int planned = offer.plannedDeliveryBatches() == null ? 0 : offer.plannedDeliveryBatches();
-                int size = line.batchCartons() == null ? 0 : line.batchCartons().size();
-                throw new BusinessException(ErrorCode.VALIDATION_FAILED, ("Quote %s line %d has no cartons per "
-                        + "delivery batch").formatted(quoteNumber, line.lineNo()),
-                        List.of(com.stockflow.common.api.FieldError.localized("lines[" + i + "].batchCartons",
-                                "one figure per planned batch", "batchCount", "refusal.quote.batchCount",
-                                line.lineNo(), size, planned)))
-                        .localized("refusal.quote.batchCount", line.lineNo(), size, planned);
-            }
         }
     }
 

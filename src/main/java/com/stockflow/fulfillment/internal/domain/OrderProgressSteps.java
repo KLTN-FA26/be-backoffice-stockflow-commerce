@@ -298,10 +298,10 @@ public final class OrderProgressSteps {
 
     /**
      * Production (SOAT-CODE-4 #1-#3). With no production order, it is needed only once the stock held at the shipping
-     * warehouse falls short - nothing is held before Sales choose the warehouse, nor while the order waits for its money
-     * on signing - and only an order the coordinator may draw one up for is the coordinator's. With several, it is done
-     * only when none is a draft or still at its producer; one closed short with nothing to replace it is the
-     * coordinator's again.
+     * warehouse falls short - nothing is held before the coordinator chooses the warehouse, nor while the order waits
+     * for its money on signing - and only an order the coordinator may draw one up for is the coordinator's. With
+     * several, it is done only when none is a draft or still at its producer; one closed short with nothing to replace
+     * it is the coordinator's again.
      */
     static Step production(OrderBatchProgress.Progress order, OrderBatchProgress.Batch batch, boolean signed) {
         OrderBatchProgress.Production made = batch.production();
@@ -318,8 +318,10 @@ public final class OrderProgressSteps {
                 return todo(Key.PRODUCTION, null);
             }
             if (!order.shippingWarehouseChosen()) {
-                // Nothing is held before Sales choose where it ships from; the coordinator is refused until then.
-                return current(Key.PRODUCTION, null, null, Holder.of(Party.SALES)).stuck(SHIPPING_WAREHOUSE_NOT_CHOSEN);
+                // Nothing is held before the coordinator chooses where it ships from (since 18/12 nobody else may);
+                // a production order is refused until then.
+                return current(Key.PRODUCTION, null, null, Holder.of(Party.PRODUCTION_COORDINATOR))
+                        .stuck(SHIPPING_WAREHOUSE_NOT_CHOSEN);
             }
             return current(Key.PRODUCTION, null, null, Holder.of(Party.PRODUCTION_COORDINATOR));
         }

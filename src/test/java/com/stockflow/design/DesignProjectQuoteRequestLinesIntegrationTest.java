@@ -68,6 +68,7 @@ class DesignProjectQuoteRequestLinesIntegrationTest {
     @Autowired EntityManager entityManager;
     @Autowired ObjectMapper json;
     @Autowired ApplicationContext context;
+    @Autowired com.stockflow.support.DrawnQuotes drawnQuotes;
 
     private SecuredMvc http;
     private StaffFixtures people;
@@ -135,14 +136,14 @@ class DesignProjectQuoteRequestLinesIntegrationTest {
     }
 
     @Test
-    @DisplayName("B1: once Sales drew the quote, the next add opens a new request over the designs added only")
+    @DisplayName("B1: once Sales confirmed a pricing request from it, the next add opens a new request over the designs "
+            + "added only")
     void afterTheQuoteTheNextAddOpensANewRequest() throws Exception {
         UUID cup = approved(project);
         UUID mug = approved(project);
         UUID request = UUID.fromString(data(add(project, wanted, cup, 10).andExpect(status().isCreated()))
                 .path("id").asText());
-        http.asRole(Role.SALES_STAFF, sales, post("/api/v1/design-project-quote-requests/" + request + "/quote"))
-                .andExpect(status().isCreated());
+        confirm(request).andExpect(status().isCreated());
         assertThat(requestStatus(request)).isEqualTo("CLOSED");
 
         JsonNode next = data(add(project, wanted, mug, 4).andExpect(status().isCreated()));
@@ -353,8 +354,7 @@ class DesignProjectQuoteRequestLinesIntegrationTest {
     void aDesignOnALiveQuoteIsAskedSeparately() throws Exception {
         UUID cup = approved(project);
         String request = data(add(project, wanted, cup, 10).andExpect(status().isCreated())).path("id").asText();
-        String quote = data(http.asRole(Role.SALES_STAFF, sales, post("/api/v1/design-project-quote-requests/"
-                + request + "/quote")).andExpect(status().isCreated())).path("id").asText();
+        String quote = drawQuote(UUID.fromString(request));
 
         addAt(null, null, null, cup, 12).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("QUOTE_REQUEST_DESIGN_ALREADY_ASKED"))
@@ -576,5 +576,19 @@ class DesignProjectQuoteRequestLinesIntegrationTest {
 
     private JsonNode data(ResultActions result) throws Exception {
         return json.readTree(result.andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8)).path("data");
+    }
+
+    /** Sales answer the request: a pricing request confirmed from it (ADR-0022). */
+    private ResultActions confirm(UUID request) throws Exception {
+        return new com.stockflow.support.QuoteRequestConfirmations(http, json, jdbc, tx).confirm(sales, request);
+    }
+
+    /** The quote of the request: confirmed, routed and costed, then drawn by Sales (ADR-0022). */
+    private String drawQuote(UUID request) throws Exception {
+        UUID pricing = UUID.fromString(data(confirm(request).andExpect(status().isCreated())).path("id").asText());
+        drawnQuotes.cost(pricing, Map.of());
+        return data(http.asRole(Role.SALES_STAFF, sales, post("/api/v1/pricing-requests/" + pricing + "/quote")
+                .contentType(org.springframework.http.MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isCreated())).path("id").asText();
     }
 }

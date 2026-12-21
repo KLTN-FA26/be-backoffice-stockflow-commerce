@@ -81,19 +81,72 @@ SELECT md5('qa-pf:set')::uuid, c.id, c.sku FROM product.customer_skus c WHERE c.
 INSERT INTO ordering.plate_set_change (id, plate_set_id, action, cost_after, changed_by, changed_at)
 SELECT gen_random_uuid(), md5('qa-pf:set')::uuid, 'CREATED', 1500000, user_id, NOW() FROM qa_ref;
 
--- A draft quote of DO, sendable in every other respect, with a plate fee of DO.
+-- A COSTED pricing request of `sku_code` (quote rework 18/12, ADR-0022: a quote is sent only from one), as the
+-- application writes it: confirmed, confirmed feasible (a producer of our own prints every method), costed at
+-- `unit_cost` a piece on one sheet with one break at 1 carton (no sheet when `unit_cost` is null). Ids: md5(k) the request, md5(k || ':line') its line,
+-- md5(k || ':sheet') its sheet. pg_temp.quoted(k) marks it QUOTED, as drawing a quote does.
+CREATE FUNCTION pg_temp.costed_request(k TEXT, sku_code TEXT, cartons INT, split INT[], unit_cost NUMERIC)
+    RETURNS UUID LANGUAGE plpgsql AS $$
+DECLARE
+    req UUID := md5(k)::uuid;
+    req_line UUID := md5(k || ':line')::uuid;
+    maker UUID := md5('qa:costed-request:producer')::uuid;
+    staff UUID := (SELECT id FROM identity.app_user ORDER BY id LIMIT 1);
+    own product.customer_skus%ROWTYPE;
+    unit_id UUID;
+    unit_factor INT;
+    today DATE := (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date;
+BEGIN
+    SELECT * INTO own FROM product.customer_skus WHERE sku = sku_code;
+    SELECT u.id, u.factor INTO unit_id, unit_factor FROM inventory.uom_conversions u
+     WHERE u.variant_id = own.variant_id AND u.active ORDER BY u.factor DESC LIMIT 1;
+    INSERT INTO ordering.producer (id, code, name, channel, status, address)
+    VALUES (maker, 'QA-COSTED', 'QA xuong in', 'PDF', 'ACTIVE', 'KCN Tan Binh') ON CONFLICT DO NOTHING;
+    INSERT INTO ordering.pricing_request (id, request_number, revision_no, root_id, customer_id, source, status,
+        batch_count, delivery_recipient_name, delivery_phone, delivery_line1, delivery_ward_code, delivery_ward_name,
+        delivery_province_code, delivery_province_name, delivery_country_code, confirmed_by, confirmed_at, route_due_at)
+    VALUES (req, 'YCG-20261221-' || lpad((abs(hashtext(k)) % 9000 + 1000)::text, 4, '0'), 1, req, own.customer_id,
+        'REORDER', 'AWAITING_ROUTE', cardinality(split), 'Nguyen Van QA', '0900000099', '1 QA', '26734',
+        'Phuong Ben Nghe', '79', 'TP. Ho Chi Minh', 'VN', staff, NOW(), NOW() + interval '8 hours');
+    INSERT INTO ordering.pricing_request_line (id, pricing_request_id, line_no, customer_sku_id, sku,
+        design_snapshot_id, uom_conversion_id, units_per_carton, cartons, batch_cartons)
+    VALUES (req_line, req, 1, own.id, own.sku, own.design_snapshot_id, unit_id, unit_factor, cartons, split);
+    UPDATE ordering.pricing_request SET status = 'AWAITING_COST', feasibility_confirmed_at = NOW(),
+           feasibility_confirmed_by = staff,
+           fingerprint = md5(k) || md5(k), cost_due_at = NOW() + interval '8 hours' WHERE id = req;
+    UPDATE ordering.pricing_request SET status = 'COSTED', costed_at = NOW(), costed_by = staff WHERE id = req;
+    IF unit_cost IS NOT NULL THEN
+        INSERT INTO ordering.sku_cost_sheet (id, customer_sku_id, sku, customer_id, status, valid_from, valid_until,
+            origin, entered_by, entered_at, version, created_at, pricing_request_id)
+        VALUES (md5(k || ':sheet')::uuid, own.id, own.sku, own.customer_id, 'ACTIVE', today, today + 90, 'ENTERED',
+            staff, NOW(), 0, NOW(), req);
+        INSERT INTO ordering.sku_cost_break (cost_sheet_id, min_cartons, unit_cost)
+        VALUES (md5(k || ':sheet')::uuid, 1, unit_cost);
+    END IF;
+    RETURN req;
+END $$;
+
+CREATE FUNCTION pg_temp.quoted(k TEXT) RETURNS void LANGUAGE sql AS $$
+    UPDATE ordering.pricing_request SET status = 'QUOTED', quoted_at = NOW() WHERE id = md5(k)::uuid;
+$$;
+
+-- A draft quote of DO, drawn from a QUOTED pricing request of its own (quote rework 18/12, ADR-0022) and sendable in
+-- every other respect, with a plate fee of DO.
 CREATE FUNCTION pg_temp.quote(label TEXT) RETURNS TEXT LANGUAGE sql AS $$
     SELECT format($f$
+        SELECT pg_temp.costed_request(%1$L || ':req', %3$L, 20, ARRAY[20], 1000);
+        SELECT pg_temp.quoted(%1$L || ':req');
         INSERT INTO ordering.quote (id, quote_number, request_id, customer_id, status, valid_until,
                                     planned_delivery_batches, delivery_province_code, delivery_province_name,
                                     delivery_line1, delivery_recipient_name, delivery_phone, delivery_ward_code,
-                                    delivery_ward_name, delivery_country_code, origin_warehouse_id)
+                                    delivery_ward_name, delivery_country_code, pricing_request_id)
         VALUES (md5(%1$L)::uuid, 'QT-QA-' || left(md5(%1$L), 8), gen_random_uuid(), %2$L, 'DRAFT',
                 NOW() + INTERVAL '7 days', 1, '79', 'TP. Ho Chi Minh', '1 QA', 'Nguyen Van QA', '0900000099', '26734',
-                'Phuong Ben Nghe', 'VN', md5('demo:wh:HCM')::uuid);
+                'Phuong Ben Nghe', 'VN', md5(%1$L || ':req')::uuid);
         INSERT INTO ordering.quote_line (id, quote_id, line_no, sku, uom_conversion_id, cartons, units_per_carton,
-                                         tax_class, tax_rate, batch_cartons, shipping_surcharge_per_carton)
-        VALUES (md5(%1$L || ':line')::uuid, md5(%1$L)::uuid, 1, %3$L, %4$L, 20, %5$s, 'STANDARD', 10, ARRAY[20], 0);
+                                         tax_class, tax_rate, batch_cartons, pricing_request_line_id)
+        VALUES (md5(%1$L || ':line')::uuid, md5(%1$L)::uuid, 1, %3$L, %4$L, 20, %5$s, 'STANDARD', 10, ARRAY[20],
+                md5(%1$L || ':req:line')::uuid);
         INSERT INTO ordering.quote_fee_line (id, quote_id, kind, sku, amount, tax_class, tax_rate)
         VALUES (md5(%1$L || ':fee')::uuid, md5(%1$L)::uuid, 'PLATE_FEE', %3$L, 1500000, 'STANDARD', 10) $f$,
         label, customer_id, sku, uom_id, factor)

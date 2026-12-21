@@ -36,19 +36,17 @@ class QuotePriceCheckController {
     }
 
     @PostMapping("/api/v1/quotes/price-check")
-    @Operation(summary = "Floor, suggested price and verdict per break (B2.3): each break is read at its cartons from "
-            + "the SKU's cost in force and the margin policy; BELOW_FLOOR waits for the Sales Manager when sent, NO_COST "
+    @Operation(summary = "Floor, suggested price and verdict per line of a pricing request (B2.3; quote rework 18/12): "
+            + "each line is read at its cartons from the request's own cost and the margin policy; BELOW_FLOOR waits for the Sales Manager when sent, NO_COST "
             + "/ COST_EXPIRED / BELOW_LOWEST_BREAK refuse the send. Nothing is saved. 404 CUSTOMER_NOT_FOUND / "
             + "VARIANT_NOT_FOUND, 409 CARTON_SPEC_MISSING")
     @RequiresPermission(resource = OrderResources.QUOTES, action = Action.READ)
     public ApiResponse<PriceCheckResponses.Response> check(@Valid @RequestBody PriceCheckRequests.Request request,
                                                            @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
-        PriceReferenceService.Result result = references.check(request.customerId(), request.lines().stream()
-                .map(l -> new PriceReferenceService.LineQuery(l.sku(), l.cartons(), l.cartonPrice(),
-                        l.tiers() == null ? List.of() : l.tiers().stream()
-                                .map(t -> new PriceReferenceService.TierQuery(t.cartons(), t.cartonPrice())).toList()))
-                .toList());
+        PriceReferenceService.Result result = references.checkRequest(request.pricingRequestId(),
+                request.lines() == null ? List.of() : request.lines().stream()
+                        .map(l -> new PriceReferenceService.RequestLinePrice(l.lineId(), l.cartonPrice())).toList());
         return ApiResponse.ok(new PriceCheckResponses.Response(result.customerId(), result.needsApproval(),
                 result.ready(), result.tiers().stream().map(t -> new PriceCheckResponses.TierResponse(t.lineNo(),
                         t.sku(), t.cartons(), t.floorCartonPrice(), t.suggestedCartonPrice(), t.costValidUntil(),

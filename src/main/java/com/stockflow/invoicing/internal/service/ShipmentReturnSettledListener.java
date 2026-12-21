@@ -17,10 +17,9 @@ import java.util.Optional;
  * (WF-05 BE-62, decision Q-19; {@link EInvoiceDrafts#drawUpShippingFeeRest}), as the closing of an order's rest does
  * ({@link OrderRemainderClosedListener}). Only a delivery's invoice ever took a plate fee, so an order whose goods all
  * came back kept the fee - the plates were made, a service done (NĐ 254/2026 Điều 9 khoản 2) - and invoiced it
- * nowhere: the money was collected with no invoice. The shipping fee is waived in proportion to the goods that came
- * back (Q-19, owner 2026-11-23; {@code DeliveredShipments} hands over the share waived): nothing delivered, all of it
- * is waived and none invoiced; something delivered, the rest of what is not waived is invoiced, which is what payment
- * keeps. Heard as {@link ShipmentReturnSettled}
+ * nowhere: the money was collected with no invoice. A legacy shipping fee line is owed whole - the Q-19 waiver went
+ * with the owner's decision of 18/12/2026 - and what no delivery's invoice carried goes on the same rest invoice. Heard
+ * as {@link ShipmentReturnSettled}
  * with {@code nothingMoreComing}; earlier closures of the same order draw nothing - a later delivery still carries
  * the fee.
  *

@@ -45,8 +45,12 @@ public class PriceReferenceService {
     private final MarginPolicyReader marginPolicies;
     private final Clock clock;
 
+    private final com.stockflow.order.internal.domain.PricingRequestRepository requests;
+
     PriceReferenceService(CustomerSkus customerSkus, CustomerService customers, UomConversionService units,
-                          MarginPolicyReader marginPolicies, Clock clock) {
+                          MarginPolicyReader marginPolicies, Clock clock,
+                          com.stockflow.order.internal.domain.PricingRequestRepository requests) {
+        this.requests = requests;
         this.customerSkus = customerSkus;
         this.customers = customers;
         this.units = units;
@@ -82,6 +86,33 @@ public class PriceReferenceService {
                              QuoteFloorCheck.Verdict verdict, boolean needsApproval) {
     }
 
+    /** One line of a pricing request at the carton price Sales typed (null: none yet). */
+    public record RequestLinePrice(UUID lineId, BigDecimal cartonPrice) {
+    }
+
+    /**
+     * Quote rework 18/12 (HOP-DONG-API 6.8): the price check of a quote drawn from {@code pricingRequestId} - each of its
+     * lines, at its own cartons, read against the request's own sheets; a line not named is read unpriced.
+     *
+     * @throws BusinessException 404 for an unknown request; {@code QUOTE_LINE_FROM_PRICING_REQUEST} for a line not of it
+     */
+    @Transactional(readOnly = true)
+    public Result checkRequest(UUID pricingRequestId, List<RequestLinePrice> prices) {
+        com.stockflow.order.internal.domain.PricingRequest request = requests.findById(pricingRequestId)
+                .orElseThrow(() -> new com.stockflow.common.error.NotFoundException("pricing-request",
+                        pricingRequestId));
+        Map<UUID, BigDecimal> byLine = new HashMap<>();
+        for (RequestLinePrice price : prices == null ? List.<RequestLinePrice>of() : prices) {
+            if (request.lines().stream().noneMatch(line -> line.id().equals(price.lineId()))) {
+                throw com.stockflow.order.internal.domain.Quote.lineNotFromRequest(price.lineId(), "Line "
+                        + price.lineId() + " is not a line of pricing request " + request.requestNumber());
+            }
+            byLine.put(price.lineId(), price.cartonPrice());
+        }
+        return check(request.customerId(), request.lines().stream()
+                .map(line -> new LineQuery(line.sku(), line.cartons(), byLine.get(line.id()))).toList(), request.id());
+    }
+
     /**
      * @param needsApproval a break is below its floor: sending would wait for the Sales Manager
      * @param ready         every break has a cost to price it from: sending would not be refused for it
@@ -94,8 +125,7 @@ public class PriceReferenceService {
      *         {@code CUSTOMER_NOT_FOUND}; {@code VARIANT_NOT_FOUND} for another customer's SKU (13 BR-02);
      *         {@code CARTON_SPEC_MISSING} for a SKU with no single carton unit
      */
-    @Transactional(readOnly = true)
-    public Result check(UUID customerId, List<LineQuery> lines) {
+    private Result check(UUID customerId, List<LineQuery> lines, UUID pricingRequestId) {
         Objects.requireNonNull(customerId, "customerId");
         if (lines == null || lines.isEmpty() || lines.size() > MAX_LINES) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Between 1 and " + MAX_LINES + " lines");
@@ -115,7 +145,8 @@ public class PriceReferenceService {
         List<String> skus = lines.stream().map(line -> line.sku().strip()).distinct().toList();
         customerSkus.requireVisibleTo(skus, customerId);
         Map<String, UomConversion> cartons = cartonUnits(skus);
-        CostBands bands = marginPolicies.bandsOf(skus, LocalDate.ofInstant(clock.instant(), BUSINESS_ZONE));
+        CostBands bands = marginPolicies.bandsOfRequest(pricingRequestId, skus,
+                LocalDate.ofInstant(clock.instant(), BUSINESS_ZONE));
         // SOAT-CODE-6 #3: the break a SKU's cartons over every line fall in is read there, as the send reads it.
         Map<String, Integer> skuCartons = new HashMap<>();
         lines.forEach(line -> skuCartons.merge(line.sku().strip(), line.cartons(), Math::addExact));

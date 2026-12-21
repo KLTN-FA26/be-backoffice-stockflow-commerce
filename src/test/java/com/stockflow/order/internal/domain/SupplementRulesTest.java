@@ -74,15 +74,18 @@ class SupplementRulesTest {
     }
 
     @Test
-    @DisplayName("refused for a line holding stock, or one without its cartons or surcharge")
+    @DisplayName("refused for a line holding stock, or one not in cartons; a line with no surcharge is fine (owner "
+            + "decision 18/12/2026: the unit price includes delivery)")
     void refusedForHeldOrUnplannedLines() {
         OrderLine held = line("LY-A", 20);
         Order holding = order(held);
         holding.attachReservations(held.id(), List.of(UUID.randomUUID()));
         assertThat(SupplementRules.refusal(holding, null)).isEqualTo(SupplementRules.ORDER_NOT_DRAFT);
-        Order unplanned = order(Order.line(UUID.randomUUID(), new Sku("LY-B"), 1000, Money.vnd(2_000), null)
+        Order unsurcharged = order(Order.line(UUID.randomUUID(), new Sku("LY-B"), 1000, Money.vnd(2_000), null)
                 .withCartons(UUID.randomUUID(), 20, 50));
-        assertThat(SupplementRules.refusal(unplanned, null)).isEqualTo(SupplementRules.ORDER_WITHOUT_SHIPPING_PLAN);
+        assertThat(SupplementRules.refusal(unsurcharged, null)).isNull();
+        Order loose = order(Order.line(UUID.randomUUID(), new Sku("LY-C"), 1000, Money.vnd(2_000), null));
+        assertThat(SupplementRules.refusal(loose, null)).isEqualTo(SupplementRules.ORDER_WITHOUT_SHIPPING_PLAN);
     }
 
     @Test

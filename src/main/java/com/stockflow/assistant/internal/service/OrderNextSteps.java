@@ -116,7 +116,7 @@ public class OrderNextSteps {
                     ? step(reason, WaitingOn.CUSTOMER, "installmentDueHidden", orderPage, batch)
                     : step(reason, WaitingOn.CUSTOMER, "installmentDue", orderPage, batch,
                     money(reason.amountDue(), reason.currency()));
-            case "NO_SHIPPING_WAREHOUSE" -> step(reason, WaitingOn.SALES, "noShippingWarehouse", orderPage);
+            case "NO_SHIPPING_WAREHOUSE" -> step(reason, WaitingOn.PRODUCTION, "noShippingWarehouse", orderPage);
             case "AWAITING_RELEASE" -> step(reason, WaitingOn.WAREHOUSE, "awaitingRelease", orderPage, batch);
             case "AWAITING_PICK" -> reason.pickTaskStatus() == null
                     ? step(reason, WaitingOn.WAREHOUSE, "awaitingPick", orderPage)

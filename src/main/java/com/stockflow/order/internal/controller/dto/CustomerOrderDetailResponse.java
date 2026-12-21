@@ -123,7 +123,8 @@ public record CustomerOrderDetailResponse(
                     allowableValues = {"OWN_TRIP", "WITH_NEXT_BATCH"}, nullable = true) String redeliveryMode,
             @Schema(description = "WITH_NEXT_BATCH: the seq of the batch the goods ride with", nullable = true)
             Integer travelsWithBatchSeq,
-            @Schema(description = "The redelivery fee, VND before VAT; 0 when free; null before a redelivery decision",
+            @Schema(description = "The redelivery fee owed, VND before VAT; null while none is (a current case: until "
+                    + "the Accountant entered one above 0)",
                     nullable = true) BigDecimal redeliveryFeeNet,
             @Schema(description = "Its VAT", nullable = true) BigDecimal redeliveryFeeTax,
             @Schema(description = "redeliveryFeeNet + redeliveryFeeTax: invoiced on the redelivery shipment's "

@@ -533,6 +533,12 @@ class PermissionMatrixTest {
                     Role.CUSTOMER, Role.SYSTEM_ADMIN)),
             Map.entry("payment-refunds:CREATE", Set.of(Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
             Map.entry("payment-refunds:UPDATE", Set.of(Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
+            // Owner decision 18/12/2026 (V20270421006100, V20270421006200): the two fees of the customer's fault are
+            // the Accountant's to enter - a redelivery's and an address change's after signing - and to list.
+            Map.entry("sales-redelivery-fees:READ", Set.of(Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
+            Map.entry("sales-redelivery-fees:CREATE", Set.of(Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
+            Map.entry("sales-address-change-fees:READ", Set.of(Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
+            Map.entry("sales-address-change-fees:CREATE", Set.of(Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
             // 2026-11-14 plan, BE2 (V20261126000100): the receipts' Excel file, for the accounting software (15 BR-06), is
             // the accountant's, as recording and voiding them are.
             Map.entry("payment-receipts:EXPORT", Set.of(Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
@@ -571,8 +577,9 @@ class PermissionMatrixTest {
                     Role.SYSTEM_ADMIN)),
             Map.entry("reporting-warehouse-floor:READ", Set.of(Role.WAREHOUSE_STAFF, Role.WAREHOUSE_MANAGER,
                     Role.SYSTEM_ADMIN)),
-            // 4B-7, kltn-docs 17 §4.2 step 2: Sales chooses the shipping warehouse; those who follow the order read it.
-            Map.entry("sales-order-shipping-warehouses:UPDATE", Set.of(Role.SALES_STAFF, Role.SYSTEM_ADMIN)),
+            // 4B-7, kltn-docs 17 §4.2 step 2; since V20270421003000 (quote rework 18/12) the coordinator chooses by hand,
+            // only for an order without a pricing request; those who follow the order read it.
+            Map.entry("sales-order-shipping-warehouses:UPDATE", Set.of(Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
             // WF04 G2 (V20261204006100; kltn-docs 17 §2, §3 "Khách / Sale ... đổi địa chỉ"): Sales change the address.
             Map.entry("sales-order-addresses:UPDATE", Set.of(Role.SALES_STAFF, Role.SYSTEM_ADMIN)),
             Map.entry("sales-order-shipping-warehouses:READ", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
@@ -740,12 +747,8 @@ class PermissionMatrixTest {
                     Role.SYSTEM_ADMIN)),
             Map.entry("einvoices:VIEW_PAGE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER, Role.ACCOUNTANT,
                     Role.SYSTEM_ADMIN)),
-            // V20270131000100 (HOP-DONG-API-2 SE): the shipping estimate of a quote is staff's who quote - never the
-            // customer's, never the warehouse's (whose estimate is fulfillment-load-estimates).
-            Map.entry("sales-quote-shipping-estimates:CREATE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
-                    Role.SYSTEM_ADMIN)),
-            Map.entry("sales-quote-shipping-estimates:READ", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
-                    Role.SYSTEM_ADMIN)),
+            // sales-quote-shipping-estimates:* went with the quote's shipping estimate (V20270421002000, quote rework
+            // 18/12 D8): the unit cost carries the freight.
             // V20270411000400 (design-3d-print plan §11): Sales see and decide the designs of their customers before
             // the coordinator; the Sales Manager also those of customers with no salesperson. Endpoints: task 2.14.
             Map.entry("design-sales-reviews:VIEW_PAGE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
@@ -771,10 +774,21 @@ class PermissionMatrixTest {
             Map.entry("production-plate-sets:READ", Set.of(Role.SALES_MANAGER, Role.ACCOUNTANT,
                     Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
             Map.entry("production-plate-sets:UPDATE", Set.of(Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
-            Map.entry("sales-cost-requests:READ", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER, Role.ACCOUNTANT,
+            // sales-cost-requests:* went with the per-SKU cost requests (V20270421002100).
+            // V20270421000700 (quote rework 18/12, owner 20/12): Sales confirm pricing requests; the coordinator
+            // confirms the delivery schedule can be met (code kept: production-pricing-routes); the Accountant costs
+            // them, reading the producers able to print. No Sales role reads that page: it names the producers.
+            Map.entry("sales-pricing-requests:VIEW_PAGE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
+                    Role.PRODUCTION_COORDINATOR, Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
+            Map.entry("sales-pricing-requests:READ", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
+                    Role.PRODUCTION_COORDINATOR, Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
+            Map.entry("sales-pricing-requests:CREATE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            Map.entry("sales-pricing-requests:UPDATE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            Map.entry("production-pricing-routes:VIEW_PAGE", Set.of(Role.PRODUCTION_COORDINATOR, Role.ACCOUNTANT,
                     Role.SYSTEM_ADMIN)),
-            Map.entry("sales-cost-requests:CREATE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
-            Map.entry("sales-cost-requests:UPDATE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            Map.entry("production-pricing-routes:READ", Set.of(Role.PRODUCTION_COORDINATOR, Role.ACCOUNTANT,
+                    Role.SYSTEM_ADMIN)),
+            Map.entry("production-pricing-routes:UPDATE", Set.of(Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
             Map.entry("reporting-margins:VIEW_PAGE", Set.of(Role.SALES_MANAGER, Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
             Map.entry("reporting-margins:READ", Set.of(Role.SALES_MANAGER, Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
             // V20270420002410 (review SOAT-LUONG-A A1, owner decision 16/12/2026): the customer history is Sales', the
@@ -783,7 +797,14 @@ class PermissionMatrixTest {
             Map.entry("sales-customer-history:READ", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER, Role.ACCOUNTANT,
                     Role.SYSTEM_ADMIN)),
             Map.entry("sales-customer-history-margins:READ", Set.of(Role.SALES_MANAGER, Role.ACCOUNTANT,
-                    Role.SYSTEM_ADMIN)));
+                    Role.SYSTEM_ADMIN)),
+            // V20270421009800 (owner 21/12/2026): the VAT rate periods are the Accountant's to keep, and the
+            // administrator's; others read rates through the quote and invoice services.
+            Map.entry("sales-tax-rate-periods:VIEW_PAGE", Set.of(Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
+            Map.entry("sales-tax-rate-periods:READ", Set.of(Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
+            Map.entry("sales-tax-rate-periods:CREATE", Set.of(Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
+            Map.entry("sales-tax-rate-periods:UPDATE", Set.of(Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
+            Map.entry("sales-tax-rate-periods:DELETE", Set.of(Role.ACCOUNTANT, Role.SYSTEM_ADMIN)));
 
     /** A valid body for the customer-reachable write handlers, so validation (400) cannot hide a missing owner check. */
     private Map<String, String> attackBodies() {
@@ -807,10 +828,10 @@ class PermissionMatrixTest {
                                 + "\"consent\":true}"),
                 Map.entry("PUT /api/v1/customers/{customerId}/addresses/{addressId}", address),
                 Map.entry("PUT /api/v1/customers/{customerId}", "{\"fullName\":\"Mallory\",\"version\":0}"),
-                // Pricing plan 2026-12-03 section 1: a well-formed price check about the victim, so the staff-only guard
-                // refuses it, not the body.
-                Map.entry("POST /api/v1/quotes/price-check", "{\"customerId\":\"" + victimCustomer
-                        + "\",\"lines\":[{\"sku\":\"LY-GIAY-DEMO-12OZ\",\"cartons\":1}]}"),
+                // Pricing plan 2026-12-03 section 1: a well-formed price check (of a pricing request since the quote
+                // rework 18/12), so the staff-only guard refuses it, not the body.
+                Map.entry("POST /api/v1/quotes/price-check", "{\"pricingRequestId\":\"" + UUID.randomUUID()
+                        + "\",\"lines\":[{\"lineId\":\"" + UUID.randomUUID() + "\",\"cartonPrice\":1000}]}"),
                 Map.entry("PUT /api/v1/customers/me", "{\"fullName\":\"Attacker renamed\",\"version\":0}"),
                 // Customer designs (2F-3): well-formed writes, so only the owner check can refuse the victim's design;
                 // a design is started in the victim's project (BR-23.2), which only the project's owner check refuses.
@@ -1298,6 +1319,14 @@ class PermissionMatrixTest {
                         "sales-order-holds:UPDATE"),
                 // Round 3/4: Accounting's worklist and record of redelivery fees paid and dropped, as every refund.
                 Map.entry("GET /api/v1/orders/delivery-failures/refunds-owed", "payment-refunds:READ"),
+                // Owner decision 18/12/2026: the redelivery fee and the address-change surcharge are entered by the
+                // Accountant, who lists what waits for them.
+                Map.entry("POST /api/v1/orders/{orderId}/delivery-failures/{caseId}/decisions/{decisionId}/fee",
+                        "sales-redelivery-fees:CREATE"),
+                Map.entry("GET /api/v1/orders/delivery-failures/fees-pending", "sales-redelivery-fees:READ"),
+                Map.entry("POST /api/v1/orders/{orderId}/address-changes/{changeId}/surcharge",
+                        "sales-address-change-fees:CREATE"),
+                Map.entry("GET /api/v1/orders/address-changes/surcharges-pending", "sales-address-change-fees:READ"),
                 // P7b, GT-43: shortfall cards - read with the order, chosen and carried out in one step under the
                 // permission deciding a delivery failure; the customer only reads their own (no choice, no reversal).
                 Map.entry("GET /api/v1/orders/{orderId}/shortfall-cards", "sales-orders:READ"),

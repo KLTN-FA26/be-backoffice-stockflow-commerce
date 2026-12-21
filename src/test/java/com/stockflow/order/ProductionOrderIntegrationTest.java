@@ -120,6 +120,9 @@ class ProductionOrderIntegrationTest {
     /** Created once per database, as in {@code ShippingWarehouseIntegrationTest}: more would only grow every list. */
     private static Warehouse a;
     private static Warehouse b;
+    @Autowired
+    com.stockflow.support.DrawnQuotes drawnQuotes;
+
 
     @Autowired ProductionOrderService productionOrders;
     @Autowired com.stockflow.order.internal.service.ProductionOrderLabels labels;
@@ -554,21 +557,19 @@ class ProductionOrderIntegrationTest {
 
     @Test
     @DisplayName("17 §4.3 step 6: only for a confirmed order of a contract with a shipping warehouse, from an active "
-            + "producer; before Sales chose the warehouse, PRODUCTION_ORDER_AWAITING_SHIPPING_WAREHOUSE (flow audit L6)")
+            + "producer; before the warehouse is chosen, PRODUCTION_ORDER_AWAITING_SHIPPING_WAREHOUSE (flow audit L6), "
+            + "telling nobody: the coordinator asking is the one who chooses it")
     void refusedWhereItDoesNotApply() {
         UUID unchosen = confirmedOrder();
         assertThatThrownBy(() -> drawUp(unchosen, 1))
                 .satisfies(e -> assertThat(code(e)).isEqualTo(ErrorCode.PRODUCTION_ORDER_AWAITING_SHIPPING_WAREHOUSE))
                 .hasMessageContaining("no shipping warehouse");
         assertThat(ErrorCode.PRODUCTION_ORDER_AWAITING_SHIPPING_WAREHOUSE.httpStatus()).isEqualTo(409);
-        assertThatThrownBy(() -> drawUp(unchosen, 1)).as("asked again: refused again, the notice is not repeated")
+        assertThatThrownBy(() -> drawUp(unchosen, 1)).as("asked again: refused again")
                 .extracting(ProductionOrderIntegrationTest::code)
                 .isEqualTo(ErrorCode.PRODUCTION_ORDER_AWAITING_SHIPPING_WAREHOUSE);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM notification.user_notification WHERE dedupe_key = ?",
-                Long.class, "production-awaits-warehouse:" + unchosen))
-                .as("L6: Sales are told once, though the refusal rolled the draw-up back").isPositive()
-                .isEqualTo(jdbc.queryForObject("SELECT count(DISTINCT recipient_id) FROM notification.user_notification "
-                        + "WHERE dedupe_key = ?", Long.class, "production-awaits-warehouse:" + unchosen));
+                Long.class, "production-awaits-warehouse:" + unchosen)).as("L6 no longer tells Sales").isZero();
 
         UUID pending = draftOrder();
         sign(pending, contractSent(pending, twoBatches(lineOf(pending)), depositOnSigning()));
@@ -1833,7 +1834,6 @@ class ProductionOrderIntegrationTest {
 
     @Autowired com.stockflow.order.internal.service.Quotes quotes;
     @Autowired com.stockflow.order.internal.service.QuoteSupplementService supplements;
-    @Autowired com.stockflow.order.internal.service.QuoteShippingFeeEstimateService freightBudgets;
 
     /** A supplement of a quoted order of another SKU, adding the test SKU, sent and waiting for the customer. */
     private record SentSupplement(UUID orderId, UUID quoteId, long version, CurrentUser portal) {
@@ -1848,25 +1848,20 @@ class ProductionOrderIntegrationTest {
         tx.executeWithoutResult(s -> com.stockflow.support.PlateSetRows.usable(jdbc, other.id()));
         CurrentUser portal = new CurrentUser(customerUser, "portal-" + customerUser, Set.of(Role.CUSTOMER), Set.of(),
                 DataScope.ALL, Set.of(), Set.of());
-        com.stockflow.support.SendableQuotes sendable = new com.stockflow.support.SendableQuotes(quotes,
-                freightBudgets, customerService, jdbc, tx, entityManager);
+        com.stockflow.support.SendableQuotes sendable = new com.stockflow.support.SendableQuotes(quotes);
         List<com.stockflow.order.internal.service.Quotes.Tier> tiers =
                 List.of(new com.stockflow.order.internal.service.Quotes.Tier(2, new BigDecimal("3000")));
-        com.stockflow.order.internal.service.Quotes.QuoteView draft = quotes.create(sales,
-                com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
+        com.stockflow.order.internal.service.Quotes.QuoteView draft = drawnQuotes.create(sales, customerId,
                         new com.stockflow.order.internal.service.Quotes.Draft(Instant.now().plus(
                                 java.time.Duration.ofDays(7)), null, List.of(new com.stockflow.order.internal.service
-                                .Quotes.Line(other.sku(), 3, tiers)), null, List.of())));
+                                .Quotes.Line(other.sku(), 3, tiers)), null, List.of()));
         var sent = sendable.send(sales, draft.id(), quotes.get(sales, draft.id()).version());
         var accepted = quotes.accept(portal, sent.id(), new com.stockflow.order.internal.service.Quotes.Acceptance(
                 quotes.get(portal, sent.id()).version(), Map.of()));
         UUID orderId = quotes.convert(sales, accepted.id(), new com.stockflow.order.internal.service.Quotes
                 .Conversion(accepted.version(), null, null)).convertedOrder().orderId();
-        var opened = supplements.open(sales, accepted.id(), UUID.randomUUID(), null);
-        var edited = quotes.edit(sales, opened.id(), opened.version(), new com.stockflow.order.internal.service.Quotes
-                .Draft(opened.validUntil(), opened.terms(), List.of(new com.stockflow.order.internal.service.Quotes
-                .Line(sku.sku(), 3, tiers, false, null, BigDecimal.ZERO, null, null)), null, List.of(), null, null,
-                null, null, com.stockflow.support.DemoData.WAREHOUSE_HCM, List.of()));
+        var edited = drawnQuotes.supplement(sales, accepted.id(), List.of(new com.stockflow.order.internal.service
+                .Quotes.Line(sku.sku(), 3, tiers)), List.of(), List.of());
         var waiting = sendable.send(sales, edited.id(), quotes.get(sales, edited.id()).version());
         return new SentSupplement(orderId, waiting.id(), quotes.get(portal, waiting.id()).version(), portal);
     }

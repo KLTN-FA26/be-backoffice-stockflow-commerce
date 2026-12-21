@@ -137,8 +137,6 @@ public class ProductionOrderService {
     private final DamagedWriteOffs damagedWriteOffs;
     private final com.stockflow.order.internal.domain.ProductionScheduleQuery schedule;
     /** A notice that must outlive the refusal it goes with (L6): its own transaction. */
-    private final TransactionTemplate notices;
-    private final SalesFollowUpService followUps;
     private final ProductionNeedBy needBy;
     private final ProducerPrintCapability printCapability;
     private final PlateSetService plateSets;
@@ -151,7 +149,7 @@ public class ProductionOrderService {
                            com.stockflow.order.internal.domain.DeliveryBatchRecords batchRecords,
                            WarehouseCapacityService capacity, DamagedWriteOffs damagedWriteOffs,
                            com.stockflow.order.internal.domain.ProductionScheduleQuery schedule,
-                           SalesFollowUpService followUps, ProductionNeedBy needBy,
+                           ProductionNeedBy needBy,
                            ProducerPrintCapability printCapability, PlateSetService plateSets) {
         this.plateSets = plateSets;
         this.needBy = needBy;
@@ -173,10 +171,6 @@ public class ProductionOrderService {
         this.dispatch = dispatch;
         this.clock = clock;
         this.tx = new TransactionTemplate(transactions);
-        this.notices = new TransactionTemplate(transactions);
-        this.notices.setPropagationBehavior(org.springframework.transaction.TransactionDefinition
-                .PROPAGATION_REQUIRES_NEW);
-        this.followUps = followUps;
     }
 
     /**
@@ -195,12 +189,9 @@ public class ProductionOrderService {
         Order order = orders.findByIdForUpdate(new OrderId(salesOrderId))
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "No order " + salesOrderId));
         if (order.paidByContract() && PRODUCIBLE.contains(order.status()) && order.shippingWarehouseId() == null) {
-            // Flow audit L6: the coordinator waits for Sales - who are told, in a transaction of its own, since the
-            // refusal rolls this one back. Once per order.
-            UUID customerId = order.customerId();
-            String number = order.orderNumber().value();
-            notices.executeWithoutResult(status -> followUps.productionAwaitsWarehouse(salesOrderId, number,
-                    customerId));
+            // Flow audit L6: production delivers to the shipping warehouse, which the coordinator chooses first (since
+            // 18/12 nobody else may). Nobody is told here: the coordinator asking is the one who chooses it, and the
+            // hourly reminder of a confirmed order with no warehouse (SalesFollowUpService, FLOW-2) already tells them.
             throw awaitingShippingWarehouse(order);
         }
         requireProducible(order);
@@ -986,11 +977,11 @@ public class ProductionOrderService {
 
     /**
      * Flow audit L6: production delivers to the order's shipping warehouse (17 §4.3 step 6), so a production order waits
-     * for Sales to choose it - a refusal of its own, which says whom the coordinator waits for.
+     * for it to be chosen - a refusal of its own, which tells the coordinator to choose it on the order first.
      */
     private static BusinessException awaitingShippingWarehouse(Order order) {
         return new BusinessException(ErrorCode.PRODUCTION_ORDER_AWAITING_SHIPPING_WAREHOUSE, ("Order %s has no shipping "
-                + "warehouse: Sales choose it and its stock is held first - production makes only what is missing there")
+                + "warehouse: choose it and hold its stock first - production makes only what is missing there")
                 .formatted(order.orderNumber())).localized("refusal.productionOrder.awaitingShippingWarehouse",
                 order.orderNumber().value());
     }

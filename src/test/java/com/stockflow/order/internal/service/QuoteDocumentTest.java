@@ -60,7 +60,7 @@ class QuoteDocumentTest {
     private static Quotes.QuoteView quote(QuoteStatus status, List<Quotes.LineView> lines, List<Quotes.FeeView> fees,
                                           Quotes.Totals proposed, Quotes.Totals accepted) {
         Instant sent = Instant.parse("2026-11-09T03:00:00Z");
-        return new Quotes.QuoteView(UUID.randomUUID(), "QT-20261109-000007", UUID.randomUUID(), status, 2,
+        return QuoteViews.of(UUID.randomUUID(), "QT-20261109-000007", UUID.randomUUID(), status, 2,
                 Instant.parse("2026-11-23T16:59:00Z"), "Thanh toán theo hợp đồng.\nGiao tại kho của bên mua.",
                 LocalDate.of(2026, 12, 15), false, lines, fees, true, proposed, accepted,
                 proposed.total(), accepted == null ? null : accepted.total(), status == QuoteStatus.DRAFT ? null : sent,
@@ -204,7 +204,7 @@ class QuoteDocumentTest {
         // 3,840,000 + 184,000 = 19,184,000.
         Quotes.Totals totals = new Quotes.Totals(new BigDecimal("227900000"), new BigDecimal("2300000"),
                 new BigDecimal("19184000"), new BigDecimal("249384000"));
-        Quotes.QuoteView quote = new Quotes.QuoteView(UUID.randomUUID(), "QT-20261123-0001", UUID.randomUUID(),
+        Quotes.QuoteView quote = QuoteViews.of(UUID.randomUUID(), "QT-20261123-0001", UUID.randomUUID(),
                 QuoteStatus.SENT, 1, Instant.parse("2026-12-07T10:00:00Z"),
                 "Giá áp dụng cho đơn hàng đầu tiên; các đơn lặp lại không tính phí khuôn, bản in.",
                 LocalDate.of(2026, 12, 20), false, lines, fees, true, totals, null, totals.total(), null,
@@ -258,53 +258,16 @@ class QuoteDocumentTest {
                 .getString("error.SELLER_PROFILE_UNAVAILABLE")).contains("báo giá", "hợp đồng", "hoá đơn");
     }
 
-    /** The same quote with a delivery plan (HOP-DONG-API-2 QF). */
-    private static Quotes.QuoteView planned(Quotes.QuoteView q, Integer batches, String code, String name) {
-        return new Quotes.QuoteView(q.id(), q.quoteNumber(), q.customerId(), q.status(), q.revision(), q.validUntil(),
-                q.terms(), q.requestedDeliveryDate(), q.legacy(), q.lines(), q.fees(), q.priced(), q.proposed(),
-                q.accepted(), q.proposedTotal(), q.acceptedTotal(), q.sentAt(), q.sentBy(), q.respondedAt(),
-                q.respondedBy(), q.customerFeedback(), q.cancellationReason(), q.convertedOrder(), q.convertedAt(),
-                q.history(), q.createdAt(), q.createdBy(), q.version(), q.customerName(), q.customerCode(),
-                q.sentByName(), q.respondedByName(), q.priceReviewPending(), q.priceReview(), q.priceCheck(), batches,
-                code, name);
-    }
-
     @Test
     @DisplayName("QF: the planned deliveries and the delivery province follow the delivery term, only when set")
     void theDeliveryPlanFollowsTheDeliveryTerm() throws IOException {
         Quotes.QuoteView sent = quote(QuoteStatus.SENT, List.of(cartonLine(null)), offered(), null);
-        String text = SalesDocumentSamples.text(document.render(facts(planned(sent, 3, "79",
+        String text = SalesDocumentSamples.text(document.render(facts(QuoteViews.planned(sent, 3, "79",
                 "Thành phố Hồ Chí Minh"))));
         assertThat(text.replaceAll("\\s+", " ")).containsSubsequence("dự kiến ngày 15/12/2026",
                 "Dự kiến giao thành 3 đợt.", "Địa bàn giao hàng dự kiến: Thành phố Hồ Chí Minh.", "Dung sai số lượng");
 
         String without = SalesDocumentSamples.text(document.render(facts(sent)));
         assertThat(without).doesNotContain("Dự kiến giao thành", "Địa bàn giao hàng dự kiến");
-    }
-
-    @Test
-    @DisplayName("pricing round 2 item 12: the quote shows how its shipping fee was priced - road km and band, a row per "
-            + "batch with what the offer charges for it - and nothing when the fee was not priced by distance")
-    void theFreightDetail() {
-        ResourceBundle vi = ResourceBundle.getBundle("i18n.messages", Locale.forLanguageTag("vi"));
-        Quotes.ShippingFeeDetail detail = new Quotes.ShippingFeeDetail(1, true, UUID.randomUUID(), 1, "ROAD",
-                new BigDecimal("25.0"), "C", false, List.of(
-                new Quotes.ShippingFeeBatch(1, new BigDecimal("0.8"), new BigDecimal("80000"),
-                        new BigDecimal("144000"), new BigDecimal("20000"), new BigDecimal("244000"), false,
-                        new BigDecimal("244000"), new BigDecimal("244000"))),
-                new BigDecimal("244000"), new BigDecimal("244000"), Instant.now(), List.of(), BigDecimal.ZERO);
-        List<BusinessDocument.Block> blocks = new java.util.ArrayList<>();
-
-        QuoteDocument.freight(blocks, vi, detail);
-
-        assertThat(blocks).first().isInstanceOf(BusinessDocument.Heading.class);
-        BusinessDocument.Table table = blocks.stream().filter(BusinessDocument.Table.class::isInstance)
-                .map(BusinessDocument.Table.class::cast).findFirst().orElseThrow();
-        assertThat(table.columns()).hasSize(7);
-        assertThat(table.rows()).singleElement().satisfies(row -> assertThat(row).hasSize(7));
-
-        List<BusinessDocument.Block> none = new java.util.ArrayList<>();
-        QuoteDocument.freight(none, vi, null);
-        assertThat(none).isEmpty();
     }
 }

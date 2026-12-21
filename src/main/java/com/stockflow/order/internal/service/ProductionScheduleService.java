@@ -209,7 +209,7 @@ public class ProductionScheduleService {
      *
      * @param total                     the short batches found ({@code truncated}: there were more)
      * @param awaitingShippingWarehouse of them, those whose order has no shipping warehouse yet - not drawn up until
-     *                                  Sales choose it (L6)
+     *                                  the coordinator chooses it (L6)
      * @param onHold                    of them, those with a shipping warehouse whose order is on hold - followed for
      *                                  their delays, but not drawn up until the hold is resolved ({@code PRODUCIBLE});
      *                                  so {@code total - awaitingShippingWarehouse - onHold} is what can be drawn up now

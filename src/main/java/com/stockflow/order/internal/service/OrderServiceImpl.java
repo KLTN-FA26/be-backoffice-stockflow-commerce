@@ -186,6 +186,10 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
      * variant each SKU was drawn on, so an order never exists whose SKU inventory does not know, and a conversion that
      * rolls back leaves no item behind. A SKU ordered before keeps its item. A retried conversion returns the order it
      * made before; its items were opened with it.</p>
+     *
+     * <p>An order from a pricing request (quote rework 18/12, D6) names the request and each line its request line. Its
+     * lines carry no shipping surcharge (owner decision 18/12/2026: the unit price includes delivery): a line keeps a
+     * surcharge only when an older quote line had one, and nothing downstream asks for one any more.</p>
      */
     @Override
     public OrderSummary placeQuotedOrder(PlaceOrderCommand command) {
@@ -230,6 +234,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
                 orderLine.withTax(line.taxRate());
             }
             orderLine.withRequestedDeliveryDate(line.requestedDeliveryDate());
+            orderLine.withPricingRequestLine(line.pricingRequestLineId());
             if (line.designSnapshotId() != null) {
                 orderLine.recordDesignChecksum(designs.verifySnapshotForSku(line.designSnapshotId(), command.customerId(), line.sku().code()).checksum());
             }
@@ -251,6 +256,9 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         } else {
             order = Order.draft(orderNumber, command.customerId(), command.requestId(),
                     lines, clock.instant());
+        }
+        if (command.pricingRequestId() != null) {
+            order.comeFromPricingRequest(command.pricingRequestId());
         }
         // 4B-3: the quote's fee lines (14 BR-09).
         order.attachFees(command.fees().stream().map(fee -> OrderFee.of(deterministicFeeId(command.requestId(),
@@ -833,7 +841,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
             // the case as the first part left it (DeliveryFailureCase.carriedOnAnotherVehicle).
             // Review lifecycle m1 / money M4 (owner decision 6c): nothing is charged at the handover - the fee falls due
             // when this trip's outcome is known (recordShipmentDelivered; DeliveryFailureService at its return receipt).
-            // P7a: a GT case stays REDELIVERY until this shipment's result (GT-30); its fee was due at the decision.
+            // P7a: a GT case stays REDELIVERY until this shipment's result (GT-30); its fee falls due when the Accountant enters it.
             if (failure.legacy()) {
                 failure.redelivered(handover.shipmentId(), handover.handedOverBy(), handover.handedOverAt());
             } else {
@@ -1652,16 +1660,13 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
     /**
      * WF-05 X-1 / X-2 (Q-2, Q-7, Q-12): the money of a shipment whose units the order just closed without delivering
      * them - at its return receipt, or as lost - settled by payment in this transaction, under the order's lock: the
-     * shipment's own batch first, then older debt, what was paid above that refundable (Q-2) - and the share of the
-     * shipping fee waived with it (Q-19), which payment works out from the order's fee and goods ({@link
-     * #shippingFeeOf}). Dated by this transaction's clock, never the carrier's (BE-32). The closure is an entry of the
+     * shipment's own batch first, then older debt, what was paid above that refundable (Q-2); no shipping fee is waived
+     * (owner decision 18/12/2026). Dated by this transaction's clock, never the carrier's (BE-32). The closure is an entry of the
      * order's history like a closure of the rest ({@code order_remainder_closure}, keyed by the closure id: written
      * once). {@code ShipmentReturnSettled}, registered by the aggregate, is published when the caller saves the order.
      *
-     * <p>The order is written before payment is asked: payment's triggers read the order's shipments
-     * ({@code tg_order_settlement_shipping_waiver}), and they must see the closure. Payment's waiver is then kept on
-     * the shipment, which the caller's save writes ({@code order_shipment.shipping_fee_waived}, 0 to its amount
-     * once).</p>
+     * <p>The order is written before payment is asked, so that what payment reads of the order in this transaction
+     * already shows the closure.</p>
      */
     void settleShipmentClosure(Order order, Order.ShipmentClosure closure,
                                com.stockflow.payment.api.SettleShipmentReturnCommand.Cause cause, String note, UUID by,
@@ -1673,51 +1678,10 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
             repository.save(order);
             paymentService.settleShipmentReturn(new com.stockflow.payment.api.SettleShipmentReturnCommand(orderId,
                     closure.shipmentId(), closure.deliveryBatchId(), closure.closureId(), closure.goodsValue(), cause,
-                    settledAt, by, HandedOverBatches.of(order), shippingFeeOf(order)))
-                    // Q-19: payment's answer is kept on the shipment, for invoicing to bill the fee less it.
-                    .ifPresent(settled -> order.recordShippingFeeWaived(closure.shipmentId(),
-                            settled.shippingFeeWaived()));
+                    settledAt, by, HandedOverBatches.of(order)));
         }
         log.info("Order {}: shipment {} closed ({}), goods worth {} {} settled; order {}", order.orderNumber(),
                 closure.shipmentId(), cause, closure.goodsValue(), order.total().currency(), order.status());
-    }
-
-    /**
-     * WF-05 Q-19 (owner, 23/11): what payment waives the shipping fee by - the order's shipping fee line with its VAT,
-     * and every goods line with its VAT as signed (never less the units closed since: the shares of the shipments
-     * brought back add up against one fixed whole, so all of them waive the whole fee). The plate fee lines are in
-     * neither. {@code NONE} for an order without a shipping fee line.
-     *
-     * <p>{@code endsWithNothingDelivered} (Q-19 edge, owner 23/11): read from the order as this return or closure left
-     * it - nothing of it delivered ({@link Order#deliveredSomething}, the definition the contract's liquidation (Q-6)
-     * and the customer's PARTIALLY_RETURNED read too) and nothing more coming ({@link Order#deliveriesOver}). Then the
-     * order is a whole return, and payment waives what is left of the fee, whichever came last - the shipment brought
-     * back, or the rest closed before it shipped.</p>
-     */
-    static com.stockflow.payment.api.SettleShipmentReturnCommand.ShippingFee shippingFeeOf(Order order) {
-        BigDecimal fee = order.fees().stream()
-                .filter(line -> line.kind() == com.stockflow.order.api.FeeKind.SHIPPING_FEE)
-                .map(line -> line.gross().amount()).reduce(BigDecimal.ZERO, BigDecimal::add);
-        if (fee.signum() == 0) {
-            return com.stockflow.payment.api.SettleShipmentReturnCommand.ShippingFee.NONE;
-        }
-        BigDecimal goods = order.lines().stream().map(line -> line.grossTotal().amount())
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
-        return new com.stockflow.payment.api.SettleShipmentReturnCommand.ShippingFee(fee, goods,
-                endsWithNothingDelivered(order));
-    }
-
-    /** {@link #shippingFeeOf}, never as a whole return: a return closed by a termination stays the customer's (A1). */
-    private static com.stockflow.payment.api.SettleShipmentReturnCommand.ShippingFee notAWholeReturn(Order order) {
-        var fee = shippingFeeOf(order);
-        return fee.fee().signum() == 0 ? fee
-                : new com.stockflow.payment.api.SettleShipmentReturnCommand.ShippingFee(fee.fee(),
-                        fee.orderGoodsValue(), false);
-    }
-
-    /** Q-19 edge: the order, as it stands now, ended with nothing of it delivered and nothing more coming. */
-    static boolean endsWithNothingDelivered(Order order) {
-        return !order.deliveredSomething() && order.deliveriesOver();
     }
 
     /** The note a closure at the return receipt is recorded with in the order's history. */
@@ -1917,41 +1881,29 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
      * left undelivered. The hold is lifted and, in the same transaction, the rest of the order is closed as
      * {@link #closeRemainder} closes it - the units that came back and those never shipped - with the fee agreed for
      * the goods already made, settled on the installments by payment. Never refunded by default: what was paid above
-     * the goods delivered and the fee is what becomes refundable.
+     * the goods delivered and the fee is what becomes refundable. As a termination of a delivery failure case (17
+     * §4.15 step 64 (c)) the labelled cartons of later batches are closed too - a customer who cancelled receives
+     * nothing more (review money M3).
      */
     OrderSummary closeUndelivered(UUID orderId, String note, com.stockflow.order.api.CancellationFee fee, UUID by,
                                   Instant at) {
-        return closeUndelivered(orderId, note, fee, null, by, at);
-    }
-
-    /**
-     * The same, as a termination of a delivery failure case (17 §4.15 step 64 (c)): the labelled cartons of later
-     * batches are closed too - a customer who cancelled receives nothing more (review money M3) - and the shipping fee
-     * share of the shipments named is waived as a carrier's return would have (Q-19), or none when the set is empty
-     * (A1, {@code DeliveryFailureService.waivesShippingFeeOnTermination}).
-     *
-     * @param returns the returns it closes, split by A1; null for a closure that decides none (the rules it had
-     *                before)
-     */
-    OrderSummary closeUndelivered(UUID orderId, String note, com.stockflow.order.api.CancellationFee fee,
-                                  ReturnsClosed returns, UUID by, Instant at) {
         Order order = lockOrder(orderId);
         String heldFor = order.holdNote();
         order.resolveDeliveryFailure(note, by, at);
         resolveHoldRow(order, heldFor, note, by, at, true);
-        return closeRest(order, CancellationReasonCode.DELIVERY_FAILED, note, fee, returns, true, by, at);
+        return closeRest(order, CancellationReasonCode.DELIVERY_FAILED, note, fee, true, by, at);
     }
 
     /**
      * The rest of an order no longer held for its failed delivery closed by Sales' termination, as
-     * {@link #closeUndelivered(UUID, String, com.stockflow.order.api.CancellationFee, java.util.Set, UUID, Instant)}
-     * closes it, at the moment the cases were decided.
+     * {@link #closeUndelivered(UUID, String, com.stockflow.order.api.CancellationFee, UUID, Instant)} closes it, at
+     * the moment the cases were decided.
      */
     OrderSummary closeRemainderOfReturn(UUID orderId, String note, com.stockflow.order.api.CancellationFee fee,
-                                        ReturnsClosed returns, UUID by, Instant at) {
+                                        UUID by, Instant at) {
         Order order = lockOrder(orderId);
         heldMeanwhile(orderId).forEach(row -> resolveWithTermination(row, note, by, at));
-        return closeRest(order, CancellationReasonCode.DELIVERY_FAILED, note, fee, returns, true, by, at);
+        return closeRest(order, CancellationReasonCode.DELIVERY_FAILED, note, fee, true, by, at);
     }
 
     /** The note the system resolves a DELIVERY_FAILED hold with when the failure it stood on was undone. */
@@ -2155,37 +2107,18 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
                             c.status() == com.stockflow.order.internal.domain.DeliveryFailureCase.Status.OPEN
                                     ? "waiting for Sales" : "to deliver again"));
                 });
-        return closeRest(order, reasonCode, note, fee, null, false, by, clock.instant());
-    }
-
-    /**
-     * The shipments a termination closes that came back for a reason Sales decided (redelivery spec R1), split by A1
-     * ({@code DeliveryFailureService.waivesShippingFeeOnTermination}): those whose Q-19 share of the shipping fee is
-     * waived, and those whose share stays owed.
-     */
-    record ReturnsClosed(java.util.Set<UUID> waived, java.util.Set<UUID> kept) {
-
-        ReturnsClosed {
-            waived = java.util.Set.copyOf(waived);
-            kept = java.util.Set.copyOf(kept);
-        }
-
-        boolean any() {
-            return !waived.isEmpty() || !kept.isEmpty();
-        }
+        return closeRest(order, reasonCode, note, fee, false, by, clock.instant());
     }
 
     /**
      * The closure of the rest of a locked order: its units closed, their holds freed, the money settled, saved.
      *
-     * @param returns     the returns a termination closes, by A1; null for a closure that decides none - the rules it
-     *                    had before (Q-19 edge included)
      * @param termination a termination of a failed delivery (17 §4.15 step 64 (c)): the cartons labelled for later
      *                    batches are closed too, and the warehouse cancels them as a cancelled order's (money M3)
      */
     private OrderSummary closeRest(Order order, CancellationReasonCode reasonCode, String note,
-                                   com.stockflow.order.api.CancellationFee fee, ReturnsClosed returns,
-                                   boolean termination, UUID by, java.time.Instant now) {
+                                   com.stockflow.order.api.CancellationFee fee, boolean termination, UUID by,
+                                   java.time.Instant now) {
         UUID orderId = order.id().value();
         // Owner decision 12/12/2026: a make-up not handed over is cancelled with the rest and its cartons reduced
         // instead; one on its way refuses the closure until its result (SHORTFALL_MAKE_UP_ON_ITS_WAY).
@@ -2198,11 +2131,6 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
                 return saved(order);
             }
         }
-        boolean decided = returns != null && returns.any();
-        // Measured before the closure, at the order's prices: the goods whose trip failed, for Q-19's share. Review
-        // money M2: once A1 decided a termination, payment waives exactly that share - zero when none - and never the
-        // Q-19 "whole return" edge when a return closed here stays owed, whatever carrier returns came before.
-        BigDecimal broughtBack = decided ? order.goodsValueOf(returns.waived()) : null;
         java.util.Map<UUID, Integer> closedBefore = order.lines().stream()
                 .collect(Collectors.toMap(OrderLine::id, OrderLine::cancelledQuantity));
         // WF4-CLOSE-REST (owner decision 2026-11-13, 17 §4.8 step 33): the cartons checked and labelled for it and not
@@ -2226,33 +2154,25 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         // carton surcharge of the cartons closed is in it (D136, proposed rule: collected = liquidation = invoices); money
         // paid above the order's new worth pays the fee first and the rest is to refund. In this transaction, under the
         // order's lock. WF-05 TT-5: the batches whose goods left are named, so the installments of those closed go first.
-        // WF-05 Q-19 edge (owner 23/11): a closure that ends, after a carrier return, an order with nothing delivered
-        // waives what the shipments brought back left of the shipping fee (shippingFeeOf, read after the closure).
-        // The order is written first: payment's trigger reads its shipments (tg_order_settlement_shipping_waiver).
+        // No shipping fee is waived (owner decision 18/12/2026). The order is written first, so payment reads it closed.
         // Audit r3 LM-3: the batches still delivering are named too - only the one in flight, and only when labelled
         // cartons of it stay on the order (everything else still wanted was closed just now) - so payment carries what
         // the installments before delivery of the batches closed whole still owe onto the closure's fee item.
-        BigDecimal waived = BigDecimal.ZERO;
         if (order.paidByContract() && closed.signum() > 0) {
             repository.save(order);
             java.util.Set<UUID> delivering = order.outstandingUnits() == 0 ? java.util.Set.of()
                     : batches.inFlight(order).map(com.stockflow.order.internal.domain.BatchInFlight::batchId)
                             .map(java.util.Set::of).orElse(java.util.Set.of());
-            waived = paymentService.settleRemainderClosure(new com.stockflow.payment.api.SettleRemainderClosureCommand(
+            paymentService.settleRemainderClosure(new com.stockflow.payment.api.SettleRemainderClosureCommand(
                     orderId, order.lastClosureId(), closed, fee == null ? null : fee.amount(),
                     fee == null ? null : fee.reason(), fee == null ? null : fee.detail(), by, now,
-                    HandedOverBatches.of(order), decided && !returns.kept().isEmpty() ? notAWholeReturn(order)
-                            : shippingFeeOf(order), delivering,
-                    fee == null ? null : paymentBearer(fee.bearer()), broughtBack))
-                    .map(com.stockflow.payment.api.OrderSettlementResult::shippingFeeWaived)
-                    .orElse(BigDecimal.ZERO);
+                    HandedOverBatches.of(order), delivering, fee == null ? null : paymentBearer(fee.bearer())));
         }
         // WF4-CLOSE-HIST-SCHEMA: the closure is an entry of the order's history of its own, written whether or not it moved
         // the order's status (the checked cartons stay and it remains PARTIALLY_FULFILLED); a refused closure threw above.
-        // Append-only, so written once payment answered: it keeps the shipping fee waived with it (Q-19 edge), which
-        // invoicing reads (ShippingFeeWaivers).
+        // Append-only, written once payment answered.
         remainderClosures.save(new OrderRemainderClosureJpaEntity(Identifiers.newId(), orderId, order.lastClosureId(),
-                reasonCode.name(), note, by, now, waived, order.lastClosureFeeAmount(), order.lastClosureFeeBearer()));
+                reasonCode.name(), note, by, now, order.lastClosureFeeAmount(), order.lastClosureFeeBearer()));
         log.info("Order {}: rest closed ({}), {} {} worth; now {}", order.orderNumber(), reasonCode, closed,
                 order.total().currency(), order.status());
         OrderSummary summary = saved(order);

@@ -30,10 +30,19 @@ public class RequestOutcomes {
     /** Flow audit 2026-12-03 §4.1: Sales merged the request into a quote (the one it asked, or its supplement). */
     public static final String MERGED = "MERGED";
 
-    /** @param closedOutcome null while the request is open, and for one the system closed */
-    public record Outcome(String closedOutcome, UUID quoteId, String quoteNumber) {
+    /**
+     * @param closedOutcome null while the request is open, and for one the system closed
+     * @param pricingRequestId the pricing request Sales confirmed from it (quote rework 2026-12-18), null on the
+     *                         customer's copy and when none
+     */
+    public record Outcome(String closedOutcome, UUID quoteId, String quoteNumber, UUID pricingRequestId,
+                          String pricingRequestNumber, String pricingStatus) {
 
         public static final Outcome NONE = new Outcome(null, null, null);
+
+        public Outcome(String closedOutcome, UUID quoteId, String quoteNumber) {
+            this(closedOutcome, quoteId, quoteNumber, null, null, null);
+        }
     }
 
     /** A request as far as its outcome goes. */
@@ -75,13 +84,23 @@ public class RequestOutcomes {
                 continue;
             }
             RequestQuotes.Answer answer = answers.get(request.requestId());
-            if (answer != null && answer.withdrawn()) {
+            if (answer != null && answer.quoteId() == null) {
+                // Quote rework 2026-12-18 (HOP-DONG-API §10): Sales confirmed a pricing request from it - answered,
+                // as by a quote, unless that request was cancelled with no quote drawn.
+                boolean cancelled = "CANCELLED".equals(answer.pricingStatus());
+                outcomes.put(request.requestId(), new Outcome(cancelled ? CLOSED_BY_STAFF : QUOTED, null, null,
+                        forCustomer ? null : answer.pricingRequestId(),
+                        forCustomer ? null : answer.pricingRequestNumber(),
+                        forCustomer ? null : answer.pricingStatus()));
+            } else if (answer != null && answer.withdrawn()) {
                 // LC-3: a draft cancelled before it was sent answered nothing; Sales closed the request.
                 outcomes.put(request.requestId(), new Outcome(CLOSED_BY_STAFF, null, null));
             } else if (answer != null) {
                 boolean shown = !forCustomer || answer.sent();
                 outcomes.put(request.requestId(), new Outcome(QUOTED, shown ? answer.quoteId() : null,
-                        shown ? answer.quoteNumber() : null));
+                        shown ? answer.quoteNumber() : null, forCustomer ? null : answer.pricingRequestId(),
+                        forCustomer ? null : answer.pricingRequestNumber(),
+                        forCustomer ? null : answer.pricingStatus()));
             } else if (request.closedBy() != null) {
                 outcomes.put(request.requestId(), new Outcome(CLOSED_BY_STAFF, null, null));
             }

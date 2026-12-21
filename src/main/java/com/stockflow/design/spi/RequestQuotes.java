@@ -16,8 +16,18 @@ public interface RequestQuotes {
      *             customer cannot open
      * @param withdrawn the quote was cancelled before it was ever sent: Sales closed the request without answering it
      *                  (LC-3)
+     * @param pricingRequestId the pricing request Sales confirmed from the request (quote rework 2026-12-18), its
+     *                  newest live revision - or, with none live, its newest; null when none. With no quote yet
+     *                  ({@code quoteId} null) the request is answered by it
+     * @param pricingStatus that pricing request's status
      */
-    record Answer(UUID quoteId, String quoteNumber, boolean sent, boolean withdrawn) {
+    record Answer(UUID quoteId, String quoteNumber, boolean sent, boolean withdrawn, UUID pricingRequestId,
+                  String pricingRequestNumber, String pricingStatus) {
+
+        /** A quote, with no pricing request named. */
+        public Answer(UUID quoteId, String quoteNumber, boolean sent, boolean withdrawn) {
+            this(quoteId, quoteNumber, sent, withdrawn, null, null, null);
+        }
     }
 
     /**

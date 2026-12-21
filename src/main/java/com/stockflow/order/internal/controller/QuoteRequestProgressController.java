@@ -40,8 +40,9 @@ class QuoteRequestProgressController {
     }
 
     @GetMapping("/design-project-quote-requests/{requestId}/progress")
-    @Operation(summary = "Where a quote request stands: seven steps, who holds each (the salesperson by name), since "
-            + "when, overdue, and \"done/total\" designs on the design and costing steps. 403 for a portal customer; "
+    @Operation(summary = "Where a quote request stands: nine steps (designs, Sales' confirmation, route, costs, "
+            + "drafting, price review, sent, answer), who holds each (the salesperson by name), since when, overdue, "
+            + "\"done/total\" designs on the design steps, and the pricing request confirmed from it. 403 for a portal customer; "
             + "404 no such request; 409 CUSTOMER_OWNED_BY_OTHER_SALES for a customer the reader does not act for")
     @RequiresPermission(resource = OrderResources.QUOTES, action = Action.READ)
     public ApiResponse<QuoteRequestProgressResponse.Staff> staff(@PathVariable UUID requestId,
@@ -49,19 +50,20 @@ class QuoteRequestProgressController {
         StaffProgress found = progress.forStaff(user, requestId);
         return ApiResponse.ok(new QuoteRequestProgressResponse.Staff(found.requestId(), found.requestStatus(),
                 found.quoteId(), found.quoteNumber(), found.quoteStatus(), found.steps().stream()
-                .map(s -> staffStep(s.step(), s.holderUserName())).toList()));
+                .map(s -> staffStep(s.step(), s.holderUserName())).toList(), found.pricingRequestId(),
+                found.pricingRequestNumber()));
     }
 
     @GetMapping("/design-project-quote-requests/mine/{requestId}/progress")
-    @Operation(summary = "Portal: where my quote request stands, in five steps (the pricing and drafting of the quote "
-            + "are one step, PREPARING_QUOTE). 403 for a staff reader; 404 for no such request or another customer's")
+    @Operation(summary = "Portal: where my quote request stands, in five steps (confirming, pricing and drafting the "
+            + "quote are one step, PREPARING_QUOTE). 403 for a staff reader; 404 for no such request or another customer's")
     @RequiresPermission(resource = OrderResources.QUOTES, action = Action.READ)
     public ApiResponse<QuoteRequestProgressResponse.Customer> mine(@PathVariable UUID requestId,
                                                                    @AuthenticatedUser CurrentUser user) {
         CustomerProgress found = progress.forCustomer(user, requestId);
         return ApiResponse.ok(new QuoteRequestProgressResponse.Customer(found.requestId(), found.requestStatus(),
                 found.quoteId(), found.quoteNumber(), found.quoteStatus(), found.steps().stream()
-                .map(QuoteRequestProgressController::customerStep).toList()));
+                .map(QuoteRequestProgressController::customerStep).toList(), null, null));
     }
 
     private static QuoteRequestProgressResponse.StaffStep staffStep(QuoteRequestProgress.Step step, String userName) {

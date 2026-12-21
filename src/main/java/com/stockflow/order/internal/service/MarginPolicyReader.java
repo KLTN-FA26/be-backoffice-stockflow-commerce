@@ -59,9 +59,13 @@ public class MarginPolicyReader {
     private final CustomerSkus customerSkus;
     private final PrintProductTypes printProductTypes;
 
+    private final com.stockflow.order.internal.domain.PricingRequestRepository requests;
+
     MarginPolicyReader(PricingPolicyJpaRepository policies, MarginPolicyProductTypeJpaRepository typePairs,
                        SkuMarginOverrideJpaRepository bands, SkuCostSheetJpaRepository sheets,
-                       CustomerSkus customerSkus, PrintProductTypes printProductTypes) {
+                       CustomerSkus customerSkus, PrintProductTypes printProductTypes,
+                       com.stockflow.order.internal.domain.PricingRequestRepository requests) {
+        this.requests = requests;
         this.policies = policies;
         this.typePairs = typePairs;
         this.bands = bands;
@@ -122,16 +126,31 @@ public class MarginPolicyReader {
     }
 
     /**
-     * {@link #bandsOf}, read under the cost sheets' locks of {@code skus} (D1: a price approval decides on the costs of
-     * the moment it approves). Takes {@code cost-sheet:<sku>} in sorted order - the lock an entry, an extension and a
-     * parent's copy of a sheet take first ({@link CostSheetService#LOCK}) - so no new sheet of these SKUs replaces the
-     * one read before the caller commits; a sheet lapses by its date, read against {@code day}. The caller holds its
-     * quote's row lock already: quote, then sheets, never the reverse.
+     * Quote rework 18/12 (THIET-KE-BE §4 L2): the bands of a quote drawn from pricing request {@code requestId} - the
+     * request's own sheets in force on {@code day}, one per SKU, never another request's nor a SKU-level one (D4). A
+     * quote of before has no request and reads none: its bands are the snapshots it was sent with.
+     */
+    @Transactional(readOnly = true)
+    public CostBands bandsOfRequest(UUID requestId, Collection<String> skus, LocalDate day) {
+        Set<String> asked = Set.copyOf(skus);
+        List<CostSheet> ofRequest = requestId == null || asked.isEmpty() ? List.of()
+                : sheets.findActiveOfRequest(requestId).stream().filter(row -> asked.contains(row.getSku()))
+                        .map(CostSheetPersistenceMapper::toDomain).toList();
+        return bandsOfSheets(ofRequest, types(asked), day);
+    }
+
+    /**
+     * {@link #bandsOfRequest} under the pricing request's row lock (D1: a price approval decides on the costs of the
+     * moment it approves): every write of a request's costs - an entry, an extension, a close - locks that row first
+     * ({@link CostSheetService}), so no sheet of the request changes before the caller commits. The caller holds its
+     * quote's row lock already: quote, then request, never the reverse.
      */
     @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
-    public CostBands bandsUnderLock(Collection<String> skus, LocalDate day) {
-        new java.util.TreeSet<>(skus).forEach(sku -> sheets.lockKey(CostSheetService.LOCK + sku));
-        return bandsOf(skus, day);
+    public CostBands bandsOfRequestUnderLock(UUID requestId, Collection<String> skus, LocalDate day) {
+        if (requestId != null) {
+            requests.findForUpdate(requestId);
+        }
+        return bandsOfRequest(requestId, skus, day);
     }
 
     /** The bands of sheets already read, with their SKUs' types. */

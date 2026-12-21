@@ -32,7 +32,8 @@ import java.util.UUID;
  * from the back office; the portal customer is never granted it.
  *
  * <p>The options carry each warehouse's capacity board figures only for a caller who may read the board
- * ({@code warehouse-capacity:READ}; role screens W-1, QUYET-DINH B3): Sales choose with the board's one warning and the
+ * ({@code warehouse-capacity:READ}; role screens W-1, QUYET-DINH B3): the chooser - the Production Coordinator since the
+ * quote rework (V20270421003000) - chooses with the board's one warning and the
  * reason a change is locked, and the m³ figures are left out of what they are sent, not merely hidden by the
  * screen.</p>
  *
@@ -50,7 +51,7 @@ import java.util.UUID;
         actions = {Action.READ, Action.UPDATE})
 class ShippingWarehouseController {
 
-    /** The warehouse Sales chooses. */
+    /** The warehouse the Production Coordinator chooses. */
     @Schema(name = "ChooseShippingWarehouseRequest")
     record ChooseRequest(@NotNull(message = "warehouseId is required") UUID warehouseId) {
     }
@@ -82,7 +83,7 @@ class ShippingWarehouseController {
             + "holding every line; then those with room for what is still to be produced, larger projected free first; "
             + "then more available cartons; then code. quotedWarehouse {warehouseId, warehouseCode, warehouseName}: "
             + "the warehouse the order's quote priced its freight from (owner decision 2026-12-06) - chosen by the "
-            + "system when the order was confirmed, and the route the fee stays priced on whatever Sales choose; null "
+            + "system when the order was confirmed, and the route the fee stays priced on whatever is chosen; null "
             + "for an order no quote became or a quote without one")
     @RequiresPermission(resource = OrderResources.SHIPPING_WAREHOUSES, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<ShippingWarehouseService.Options> options(@PathVariable UUID orderId,
@@ -104,7 +105,8 @@ class ShippingWarehouseController {
     }
 
     @PutMapping("/{orderId}/shipping-warehouse")
-    @Operation(summary = "Choose the warehouse a confirmed order of a contract ships from (Sales): its stock is held "
+    @Operation(summary = "Choose the warehouse a confirmed order of a contract ships from (the Production "
+            + "Coordinator since 18/12; owner 20/12: freely, an order drawn from a pricing request too): its stock is held "
             + "there by SKU, in whole cartons, as much as is available, with no deadline; the rest is topped up when "
             + "stock arrives. 409 ORDER_SHIPPING_WAREHOUSE_LOCKED for another warehouse once stock is held. The system "
             + "chooses the quote's warehouse itself when the order is confirmed (owner decision 2026-12-06); this "

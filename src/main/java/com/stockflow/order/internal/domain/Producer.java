@@ -4,6 +4,8 @@ import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.id.Identifiers;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Locale;
@@ -43,7 +45,10 @@ public final class Producer {
     /** The default standard lead time (open question B44). */
     public static final int DEFAULT_LEAD_DAYS = 14;
 
-    private static final Pattern CODE = Pattern.compile("[A-Z0-9][A-Z0-9_-]{1,31}");
+    private static final BigDecimal MAX_LATITUDE = BigDecimal.valueOf(90);
+    private static final BigDecimal MAX_LONGITUDE = BigDecimal.valueOf(180);
+
+    private static final Pattern CODE =Pattern.compile("[A-Z0-9][A-Z0-9_-]{1,31}");
 
     private final UUID id;
     private final String code;
@@ -55,13 +60,34 @@ public final class Producer {
     private int standardLeadDays;
     private Status status;
     private String note;
+    /**
+     * Where it prints (V20270421000200): what the Accountant prices a pricing request's freight from, so a route names
+     * only a producer that has one. Null for a producer registered before it was asked; set by {@link #changeAddress} with its point.
+     */
+    private String address;
+    /**
+     * The point of {@link #address} as picked with Goong (V20270421009300), decimal degrees at 6 places: both or neither,
+     * and only with an address ({@code ck_producer_coordinates_*}). Kept for the freight distance worked out later;
+     * nothing reads them yet. Null for a producer whose address was given before they were asked.
+     */
+    private BigDecimal latitude;
+    private BigDecimal longitude;
     /** The methods it declares, each with what it states for it; insertion order kept for a stable answer. */
     private Map<UUID, ProducerPrintTerms> printMethods;
     private final long version;
 
-    /** Restores one as stored. */
+    /** Restores one as stored, with no address. */
     public Producer(UUID id, String code, String name, String contactName, String contactPhone, String email,
                     Channel channel, int standardLeadDays, Status status, String note,
+                    Map<UUID, ProducerPrintTerms> printMethods, long version) {
+        this(id, code, name, contactName, contactPhone, email, channel, standardLeadDays, status, note, null, null,
+                null, printMethods, version);
+    }
+
+    /** Restores one as stored. */
+    public Producer(UUID id, String code, String name, String contactName, String contactPhone, String email,
+                    Channel channel, int standardLeadDays, Status status, String note, String address,
+                    BigDecimal latitude, BigDecimal longitude,
                     Map<UUID, ProducerPrintTerms> printMethods, long version) {
         this.id = Objects.requireNonNull(id, "id");
         this.code = Objects.requireNonNull(code, "code");
@@ -73,6 +99,9 @@ public final class Producer {
         this.standardLeadDays = standardLeadDays;
         this.status = Objects.requireNonNull(status, "status");
         this.note = note;
+        this.address = address;
+        this.latitude = latitude;
+        this.longitude = longitude;
         this.printMethods = copy(Objects.requireNonNull(printMethods, "printMethods"));
         this.version = version;
     }
@@ -185,6 +214,37 @@ public final class Producer {
         return printMethods.isEmpty() || printMethods.containsKey(methodId);
     }
 
+    /**
+     * Where it prints from now on: 1 to 500 characters ({@code ck_producer_address}), with the point Goong gave it -
+     * both coordinates or neither ({@code ck_producer_coordinates_pair}), latitude -90..90 and longitude -180..180
+     * ({@code ck_producer_coordinates_range}), kept at 6 decimal places as stored. A producer's address is never taken
+     * away once given - the costing facts of pricing requests show it - so a blank one is refused, not stored as none. A new address replaces
+     * the point too: a point kept from the old text would place the new one wrongly.
+     *
+     * @throws BusinessException {@code VALIDATION_FAILED}
+     */
+    public void changeAddress(String newAddress, BigDecimal newLatitude, BigDecimal newLongitude) {
+        String given = text(newAddress, 500);
+        if (given == null) {
+            throw invalid("A producer's address is 1 to 500 characters");
+        }
+        if (newLatitude == null && newLongitude == null) {
+            this.address = given;
+            this.latitude = null;
+            this.longitude = null;
+            return;
+        }
+        if (newLatitude == null || newLongitude == null) {
+            throw invalid("A producer's address has both coordinates or neither");
+        }
+        if (newLatitude.abs().compareTo(MAX_LATITUDE) > 0 || newLongitude.abs().compareTo(MAX_LONGITUDE) > 0) {
+            throw invalid("Latitude is -90 to 90 and longitude -180 to 180 degrees");
+        }
+        this.address = given;
+        this.latitude = newLatitude.setScale(6, RoundingMode.HALF_UP);
+        this.longitude = newLongitude.setScale(6, RoundingMode.HALF_UP);
+    }
+
     /** Takes no new production order while INACTIVE; those it has are kept. */
     public void changeStatus(Status newStatus) {
         this.status = Objects.requireNonNull(newStatus, "status");
@@ -254,6 +314,9 @@ public final class Producer {
     public int standardLeadDays() { return standardLeadDays; }
     public Status status() { return status; }
     public String note() { return note; }
+    public String address() { return address; }
+    public BigDecimal latitude() { return latitude; }
+    public BigDecimal longitude() { return longitude; }
     /** The print methods it declares; empty when it takes every method. */
     public Set<UUID> printMethodIds() { return printMethods.keySet(); }
     /** The print methods it declares with what it states for each; empty when it takes every method. */

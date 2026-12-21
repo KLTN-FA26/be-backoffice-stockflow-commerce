@@ -21,6 +21,9 @@ import java.util.UUID;
  *
  * <p>Plan 2 of 2026-12-04, section C: {@code desiredDeliveryDates}, every delivery date the customer suggested when they
  * want several deliveries, ascending, the first being {@code desiredDeliveryDate}; left out when they did not.</p>
+ *
+ * <p>Quote rework 2026-12-18 (HOP-DONG-API §10): {@code desiredBatchCount}, how many deliveries they would like, and -
+ * staff only, null on the customer's copy - {@code pricingRequest}, the pricing request Sales confirmed from it.</p>
  */
 public record DesignProjectQuoteRequestResponse(UUID id, UUID projectId, String projectName, UUID customerId,
                                                 String customerName, LocalDate desiredDeliveryDate, UUID requestedBy,
@@ -29,7 +32,12 @@ public record DesignProjectQuoteRequestResponse(UUID id, UUID projectId, String 
                                                 String quoteNumber, String closeReason, int approvedCount,
                                                 int lineCount, long version, UUID deliveryAddressId,
                                                 String deliveryAddressLabel, Merge merge,
-                                                List<LocalDate> desiredDeliveryDates) {
+                                                List<LocalDate> desiredDeliveryDates, Integer desiredBatchCount,
+                                                PricingRequest pricingRequest) {
+
+    /** The pricing request Sales confirmed from the request: its newest live revision. */
+    public record PricingRequest(UUID id, String requestNumber, String status) {
+    }
 
     /**
      * Flow audit 2026-12-03 §4: the merge ask this request is - null on an ordinary request. {@code state} PENDING,

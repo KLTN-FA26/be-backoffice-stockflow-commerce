@@ -6,13 +6,17 @@ import com.stockflow.chat.internal.domain.Actor;
 import com.stockflow.chat.internal.domain.CardKind;
 import com.stockflow.chat.internal.domain.CardState;
 import com.stockflow.chat.internal.domain.ConversationRepository;
+import com.stockflow.chat.internal.service.CardActions;
 import com.stockflow.chat.internal.service.ChatCards;
 import com.stockflow.chat.internal.service.ChatLifecycle;
 import com.stockflow.chat.internal.service.ConversationWriter;
 import com.stockflow.chat.internal.service.DocumentCards;
+import com.stockflow.chat.internal.service.PricingRequestCardAnswers;
+import com.stockflow.chat.internal.service.QuoteRequestAnswers;
 import com.stockflow.common.id.Identifiers;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.Role;
+import com.stockflow.contracts.PricingRequestCreated;
 import com.stockflow.contracts.QuoteStatusChanged;
 import com.stockflow.contracts.ShipmentStatusChanged;
 import com.stockflow.design.api.QuoteRequests;
@@ -28,7 +32,6 @@ import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -88,6 +91,7 @@ class ChatCardsIntegrationTest {
     @Autowired ChatLifecycle lifecycle;
     @Autowired ConversationWriter writer;
     @Autowired ConversationRepository conversations;
+    @Autowired PricingRequestCardAnswers pricingCards;
 
     private SecuredMvc http;
     private Portal alice;
@@ -110,8 +114,9 @@ class ChatCardsIntegrationTest {
     }
 
     @Test
-    @DisplayName("TC-F13-02: a quote request card is the system's; Sales draw up a quote from it only once every design "
-            + "on it is approved")
+    @DisplayName("TC-F13-02, quote rework: a quote request card is the system's; Sales are offered CONFIRM_REQUEST "
+            + "(navigation only) once every design is approved; the pricing request confirmed from it ACTS the card, "
+            + "which keeps it through the request's refresh")
     void quoteRequestCard() throws Exception {
         UUID project = project(alice);
         UUID design = design(alice);
@@ -132,133 +137,48 @@ class ChatCardsIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT first_response_due_at IS NOT NULL FROM chat.conversation WHERE id = ?",
                 Boolean.class, conversation)).as("a quote request asks Sales: the clock runs").isTrue();
         claim(sales, conversation);
+        assertThat(staffCard(conversation, card).path("staffActions")).as("a design still in review").isEmpty();
 
-        // The design waits for review: Sales cannot quote it yet.
-        cardAction(Role.SALES_STAFF, sales, conversation, card, "{\"action\":\"CREATE_QUOTE\"}")
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("CHAT_DESIGN_NOT_APPROVED"));
-        verify(quotes, never()).draft(any(), any());
-
-        // Approved (the design module's decision): the card follows, and Sales draw up the draft from it.
+        // Approved (the design module's decision): the card follows and offers Sales the confirmation.
         when(quoteRequests.projectRequest(requestId)).thenReturn(Optional.of(oneLine(requestId, project, design,
                 alice, "APPROVED", "ACME-CUP-01")));
         when(quoteRequests.openProjectRequestsOf(design)).thenReturn(List.of(requestId));
         documentCards.designChanged(design);
-        UUID quote = quoteRow(alice);
-        when(quotes.draft(any(), any())).thenReturn(quoteCard(quote, alice, "DRAFT", 1));
-        String acted = body(cardAction(Role.SALES_STAFF, sales, conversation, card,
-                "{\"action\":\"CREATE_QUOTE\"}").andExpect(status().isOk()));
-        JsonNode view = json.readTree(acted).path("data").path("card");
-        assertThat(view.path("state").asText()).isEqualTo("ACTED");
-        assertThat(view.path("payload").path("quoteId").asText()).isEqualTo(quote.toString());
-        ArgumentCaptor<QuoteCards.Draft> drafted = ArgumentCaptor.forClass(QuoteCards.Draft.class);
-        verify(quotes).draft(any(), drafted.capture());
-        assertThat(drafted.getValue().requestId()).as("a retried click, or the request inbox, draws up the same quote")
-                .isEqualTo(draftId("PROJECT", requestId));
-        assertThat(drafted.getValue().customerId()).isEqualTo(alice.customer());
-        assertThat(drafted.getValue().lines()).containsExactly(new QuoteCards.DraftLine("ACME-CUP-01", 40));
-        assertThat(drafted.getValue().requestedDeliveryDate()).isEqualTo(LocalDate.now().plusDays(30));
-        verify(quoteRequests).closeProject(requestId, sales);
-        assertThat(log(conversation)).contains("CARD_SENT", "CARD_ACTION");
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM chat.conversation_context WHERE conversation_id = ?"
-                + " AND quote_id = ?", Long.class, conversation, quote)).as("the quote's card will land here").isEqualTo(1L);
+        assertThat(staffCard(conversation, card).path("staffActions").toString())
+                .isEqualTo("[\"" + CardActions.CONFIRM_REQUEST + "\"]");
 
-        // The customer has no such action; nor is there an endpoint that posts this card from a person.
+        // Sales confirmed a pricing request from it in the back office: the card ACTED with the request on it.
+        UUID pricingId = Identifiers.newId();
+        PricingRequestCreated confirmed = new PricingRequestCreated(pricingId, "YCG-20261218-0001", 1,
+                alice.customer(), "QUOTE_REQUEST", requestId, Instant.now().plusSeconds(3600), Instant.now());
+        List<QuoteRequestAnswers.RequestCard> located = pricingCards.cardsOf(confirmed);
+        assertThat(located).extracting(QuoteRequestAnswers.RequestCard::cardId).containsExactly(card);
+        located.forEach(c -> pricingCards.answerCard(confirmed, c));
+        located.forEach(c -> pricingCards.answerCard(confirmed, c));
+        JsonNode view = staffCard(conversation, card);
+        assertThat(view.path("state").asText()).isEqualTo("ACTED");
+        assertThat(view.path("payload").path("pricingRequestId").asText()).isEqualTo(pricingId.toString());
+        assertThat(view.path("payload").path("pricingRequestNumber").asText()).isEqualTo("YCG-20261218-0001");
+        assertThat(view.path("payload").path("status").asText()).isEqualTo("CLOSED");
+        assertThat(view.path("staffActions")).isEmpty();
+        // The system answered it (no person acted), so it is logged as the card's state change, with the action.
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM chat.conversation_event WHERE conversation_id = ? AND "
+                + "note = ?", Long.class, conversation, CardActions.REQUEST_CONFIRMED))
+                .as("answered once, a redelivery changes nothing").isEqualTo(1L);
+
+        // The design request closed by the confirmation: the refresh keeps the pricing request on the card.
+        when(quoteRequests.projectRequest(requestId)).thenReturn(Optional.of(projectRequest(requestId, project, alice,
+                "CLOSED")));
+        documentCards.designChanged(design);
+        assertThat(staffCard(conversation, card).path("payload").path("pricingRequestId").asText())
+                .isEqualTo(pricingId.toString());
+
+        // The customer has no such action; Sales have no card endpoint to act on (they confirm in the back office).
         cardAction(null, alice.account(), conversation, card, "{\"action\":\"CREATE_QUOTE\"}")
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("CHAT_CARD_ACTION_NOT_ALLOWED"));
-    }
-
-    @Test
-    @DisplayName("AUTH-2: a supervisor who took the conversation over (CHAT-HOP-DONG D6.3) but lacks "
-            + "sales-quotes:CREATE draws up nothing from the card -> 403; the request stays open")
-    void quoteRequestCardNeedsQuoteCreate() throws Exception {
-        UUID project = project(alice);
-        UUID requestId = Identifiers.newId();
-        when(quoteRequests.projectRequest(requestId)).thenReturn(Optional.of(oneLine(requestId, project,
-                design(alice), alice, "APPROVED", "ACME-CUP-01")));
-        documentCards.projectQuoteRequested(requestId);
-        Map<String, Object> posted = jdbc.queryForMap("SELECT id, conversation_id FROM chat.message WHERE"
-                + " card_kind = 'QUOTE_REQUEST' AND card_payload ->> 'requestId' = ?", requestId.toString());
-        UUID conversation = (UUID) posted.get("conversation_id");
-        claim(sales, conversation);
-        UUID manager = new StaffFixtures(jdbc, tx, entityManager).staff("SALES_MANAGER");
-        // 16 BR-12 (D6.3): a supervisor acts towards the customer once they have it - "Tiếp quản".
-        cardAction(Role.SALES_MANAGER, manager, conversation, (UUID) posted.get("id"), "{\"action\":\"CREATE_QUOTE\"}")
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("CHAT_NOT_ASSIGNEE"));
-        http.asRole(Role.SALES_MANAGER, manager, post(STAFF + "/" + conversation + "/assignment")
-                .contentType(MediaType.APPLICATION_JSON).content("{\"agentId\":\"" + manager + "\"}"))
-                .andExpect(status().isOk());
-
-        cardAction(Role.SALES_MANAGER, manager, conversation, (UUID) posted.get("id"), "{\"action\":\"CREATE_QUOTE\"}")
-                .andExpect(status().isForbidden()).andExpect(jsonPath("$.errorCode").value("FORBIDDEN"));
-        verify(quotes, never()).draft(any(), any());
-        verify(quoteRequests, never()).closeProject(any(), any());
-    }
-
-    @Test
-    @DisplayName("owner decision 2026-12-01: an old card of a single design's request (scope DESIGN), still open, draws "
-            + "up nothing -> 409 DESIGN_QUOTE_REQUEST_CLOSED")
-    void anOldCardOfADesignsRequestDrawsUpNothing() throws Exception {
-        UUID conversation = openAsCustomer(alice, "Bao gia coc giay");
-        UUID card = systemCard(conversation, CardKind.QUOTE_REQUEST, "{\"scope\":\"DESIGN\",\"requestId\":\""
-                + Identifiers.newId() + "\",\"designId\":\"" + design(alice) + "\",\"requestStatus\":\"OPEN\","
-                + "\"cartons\":40}");
-        claim(sales, conversation);
-
-        cardAction(Role.SALES_STAFF, sales, conversation, card, "{\"action\":\"CREATE_QUOTE\"}")
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("DESIGN_QUOTE_REQUEST_CLOSED"));
-        verify(quotes, never()).draft(any(), any());
-        verify(quoteRequests, never()).closeProject(any(), any());
-    }
-
-    @Test
-    @DisplayName("TC-F13-02 (14 BR-22): a project's quote request card becomes one quote of every design, and the request "
-            + "closes; a closed request is not quoted")
-    void projectQuoteRequestCard() throws Exception {
-        UUID project = project(alice);
-        UUID requestId = Identifiers.newId();
-        when(quoteRequests.projectRequest(requestId)).thenReturn(Optional.of(projectRequest(requestId, project, alice,
-                "OPEN")));
-        documentCards.projectQuoteRequested(requestId);
-        Map<String, Object> posted = jdbc.queryForMap("SELECT id, conversation_id FROM chat.message WHERE card_kind ="
-                + " 'QUOTE_REQUEST' AND conversation_id IN (SELECT id FROM chat.conversation WHERE customer_id = ?)",
-                alice.customer());
-        UUID conversation = (UUID) posted.get("conversation_id");
-        UUID card = (UUID) posted.get("id");
-        claim(sales, conversation);
-
-        UUID quote = quoteRow(alice);
-        when(quotes.draft(any(), any())).thenReturn(quoteCard(quote, alice, "DRAFT", 1));
-        String acted = body(cardAction(Role.SALES_STAFF, sales, conversation, card,
-                "{\"action\":\"CREATE_QUOTE\"}").andExpect(status().isOk()));
-        JsonNode view = json.readTree(acted).path("data").path("card");
-        assertThat(view.path("state").asText()).isEqualTo("ACTED");
-        assertThat(view.path("payload").path("quoteId").asText()).isEqualTo(quote.toString());
-        assertThat(view.path("payload").path("status").asText()).as("the card says the request is answered")
-                .isEqualTo("CLOSED");
-        ArgumentCaptor<QuoteCards.Draft> drafted = ArgumentCaptor.forClass(QuoteCards.Draft.class);
-        verify(quotes).draft(any(), drafted.capture());
-        assertThat(drafted.getValue().lines()).as("one quote line per design of the project").containsExactly(
-                new QuoteCards.DraftLine("ACME-CUP-01", 40), new QuoteCards.DraftLine("ACME-CUP-02", 60));
-        verify(quoteRequests).closeProject(requestId, sales);
-
-        // Another card of a request already closed (by Sales from the request inbox): nothing is drawn up from it.
-        UUID closedId = Identifiers.newId();
-        when(quoteRequests.projectRequest(closedId)).thenReturn(Optional.of(projectRequest(closedId, project, alice,
-                "OPEN")));
-        documentCards.projectQuoteRequested(closedId);
-        Map<String, Object> other = jdbc.queryForMap("SELECT id, conversation_id FROM chat.message WHERE card_kind ="
-                + " 'QUOTE_REQUEST' AND id <> ? AND conversation_id IN (SELECT id FROM chat.conversation WHERE"
-                + " customer_id = ?)", card, alice.customer());
-        UUID secondConversation = (UUID) other.get("conversation_id");
-        if (!secondConversation.equals(conversation)) {
-            claim(sales, secondConversation);
-        }
-        when(quoteRequests.projectRequest(closedId)).thenReturn(Optional.of(projectRequest(closedId, project, alice,
-                "CLOSED")));
-        cardAction(Role.SALES_STAFF, sales, secondConversation, (UUID) other.get("id"), "{\"action\":\"CREATE_QUOTE\"}")
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("CHAT_CARD_ACTION_NOT_ALLOWED"));
-        verify(quotes).draft(any(), any());
+        perform(Role.SALES_STAFF, sales, post(STAFF + "/" + conversation + "/cards/" + card + "/actions")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"action\":\"CONFIRM_REQUEST\"}"))
+                .andExpect(status().is4xxClientError());
     }
 
     @Test
@@ -280,8 +200,9 @@ class ChatCardsIntegrationTest {
         String shown = body(http.asCustomer(alice.account(), get(MINE + "/" + conversation + "/messages")));
         assertThat(shown).contains("\"customerActions\":[\"ACCEPT\",\"REQUEST_CHANGES\"]");
 
+        // Sales have no card endpoint at all (HOP-DONG-API 6.9): they work in the back office, never on a card.
         cardAction(Role.SALES_STAFF, sales, conversation, card, "{\"action\":\"ACCEPT\"}")
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("CHAT_CARD_ACTION_NOT_ALLOWED"));
+                .andExpect(status().isNotFound());
         UUID line = quoteCard(quote, alice, "SENT", 1).lines().get(0).id();
         when(quotes.accept(any(CurrentUser.class), eq(quote), eq(3L), any()))
                 .thenReturn(quoteCard(quote, alice, "ACCEPTED", 1));
@@ -376,8 +297,9 @@ class ChatCardsIntegrationTest {
         UUID round = Identifiers.newId();
         UUID card = systemCard(conversation, CardKind.SAMPLE_APPROVAL, "{\"roundId\":\"" + round
                 + "\",\"status\":\"WAITING\",\"roundNo\":1}");
+        // Sales have no card endpoint at all (HOP-DONG-API 6.9): they work in the back office, never on a card.
         cardAction(Role.SALES_STAFF, sales, conversation, card, "{\"action\":\"APPROVE\"}")
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("CHAT_CARD_ACTION_NOT_ALLOWED"));
+                .andExpect(status().isNotFound());
         cardAction(null, alice.account(), conversation, card, "{\"action\":\"REQUEST_REPRINT\"}")
                 .andExpect(status().isBadRequest());
         when(samples.answer(alice.customer(), alice.account(), round, null, false, "Lech mau logo"))
@@ -665,11 +587,6 @@ class ChatCardsIntegrationTest {
                 null, Actor.system()).messageId());
     }
 
-    /** The quote's request id the order module derives from the quote request's (QuoteFromRequestService). */
-    private static UUID draftId(String scope, UUID request) {
-        return UUID.nameUUIDFromBytes(("quote-from-request:" + scope + ":" + request).getBytes(StandardCharsets.UTF_8));
-    }
-
     private UUID openAsCustomer(Portal who, String text) throws Exception {
         String answer = body(http.asCustomer(who.account(), post(MINE).contentType(MediaType.APPLICATION_JSON)
                 .content("{\"text\":\"" + text + "\"}")).andExpect(status().isCreated()));
@@ -689,6 +606,18 @@ class ChatCardsIntegrationTest {
 
     private ResultActions perform(Role role, UUID user, MockHttpServletRequestBuilder request) throws Exception {
         return http.asRole(role, user, request);
+    }
+
+    /** The card {@code card} as Sales read it in the conversation's messages. */
+    private JsonNode staffCard(UUID conversation, UUID card) throws Exception {
+        JsonNode items = json.readTree(body(perform(Role.SALES_STAFF, sales, get(STAFF + "/" + conversation
+                + "/messages").param("limit", "100")).andExpect(status().isOk()))).path("data").path("items");
+        for (JsonNode item : items) {
+            if (card.toString().equals(item.path("id").asText())) {
+                return item.path("card");
+            }
+        }
+        throw new AssertionError("no card " + card + " in " + items);
     }
 
     private String log(UUID conversation) {

@@ -35,14 +35,6 @@ class SkuComparisonController {
         this.comparisons = comparisons;
     }
 
-    @GetMapping("/api/v1/cost-requests/{id}/comparison")
-    @Operation(summary = "The request's SKU beside the one it revises, with that one's last cost sheet. 404 NOT_FOUND")
-    @RequiresPermission(resource = OrderResources.COST_SHEETS, action = Action.READ)
-    public ApiResponse<CostComparison> ofRequest(@PathVariable UUID id, @AuthenticatedUser CurrentUser user) {
-        ScopeGuards.requireBackOffice(user);
-        return ApiResponse.ok(comparisons.ofRequest(id));
-    }
-
     @GetMapping("/api/v1/cost-sheets/{id}/comparison")
     @Operation(summary = "The sheet's SKU beside the one it revises, with that one's last cost sheet. 404 "
             + "COST_SHEET_NOT_FOUND")

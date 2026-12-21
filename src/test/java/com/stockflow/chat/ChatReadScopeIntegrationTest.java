@@ -192,8 +192,6 @@ class ChatReadScopeIntegrationTest {
                             .content("{\"text\":\"Chen ngang\"}"),
                     multipart(STAFF + "/" + conversation + "/attachments")
                             .file(new MockMultipartFile("file", "a.png", "image/png", new byte[] {1, 2, 3})),
-                    post(STAFF + "/" + conversation + "/cards/" + UUID.randomUUID() + "/actions")
-                            .contentType(MediaType.APPLICATION_JSON).content("{\"action\":\"CREATE_QUOTE\"}"),
                     post(STAFF + "/" + conversation + "/cards/transfer-details")
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("{\"installmentId\":\"" + UUID.randomUUID() + "\"}"),

@@ -4,22 +4,17 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stockflow.common.domain.BusinessCalendar;
 import com.stockflow.common.id.Identifiers;
-import com.stockflow.common.security.CurrentUser;
-import com.stockflow.common.security.DataScope;
 import com.stockflow.common.security.Role;
-import com.stockflow.customer.api.CustomerService;
-import com.stockflow.order.internal.domain.QuoteStatus;
-import com.stockflow.order.internal.service.QuoteShippingFeeEstimateService;
-import com.stockflow.order.internal.service.Quotes;
-import com.stockflow.support.CostSheetRows;
+import com.stockflow.order.internal.domain.PricingRequestRepository;
+import com.stockflow.order.internal.repository.SkuCostSheetJpaRepository;
 import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
+import com.stockflow.support.PricingRequests;
 import com.stockflow.support.RedisContainer;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.SalesOwners;
 import com.stockflow.support.SecuredMvc;
-import com.stockflow.support.SendableQuotes;
 import com.stockflow.support.StaffFixtures;
 import com.stockflow.support.ThreadStatements;
 import jakarta.persistence.EntityManager;
@@ -30,15 +25,16 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Import;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.time.Duration;
@@ -50,7 +46,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -60,10 +55,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * The progress of a quote request end to end (B4.1; KE-HOACH 8.1; THIET-KE k.6), over HTTP with security on: the
- * seven steps as the designs are reviewed, the SKUs priced, the quote drawn, sent and accepted, with who holds each,
- * since when and whether it is overdue; the customer's five steps with no word of cost; who may read which; and a
- * fixed number of statements whatever the number of designs.
+ * The progress of a quote request end to end (B4.1; KE-HOACH 8.1; HOP-DONG-API §7, quote rework 18/12), over HTTP
+ * with security on: the nine steps as the designs are reviewed and the pricing request is confirmed, confirmed feasible and costed,
+ * with who holds each, since when and whether it is overdue; the customer's five steps with no word of cost; who may
+ * read which; and a fixed number of statements whatever the number of designs. The steps after drafting (review, sent,
+ * answer) are the domain test's ({@code QuoteRequestProgressTest}).
  */
 @IntegrationTest
 @Import({PostgresContainer.class, RedisContainer.class})
@@ -79,15 +75,18 @@ class QuoteRequestProgressIntegrationTest {
     @Autowired TransactionTemplate tx;
     @Autowired EntityManager entityManager;
     @Autowired ApplicationContext context;
-    @Autowired Quotes quotes;
-    @Autowired QuoteShippingFeeEstimateService budgets;
-    @Autowired CustomerService customers;
+    @Autowired PricingRequestRepository pricingRequests;
+    @Autowired SkuCostSheetJpaRepository sheets;
 
     private SecuredMvc http;
     private UUID owner;
     private UUID account;
     private UUID customer;
     private LocalDate wanted;
+    private UUID address;
+    private UUID coordinator;
+    private UUID accountant;
+    private UUID producer;
 
     @BeforeEach
     void setUp() {
@@ -100,15 +99,19 @@ class QuoteRequestProgressIntegrationTest {
                 customer));
         owners.own(customer, owner);
         wanted = LocalDate.now(BusinessCalendar.ZONE).plusDays(30);
+        address = shippingAddress(customer);
+        StaffFixtures staff = new StaffFixtures(jdbc, tx, entityManager);
+        coordinator = staff.staff("PRODUCTION_COORDINATOR");
+        accountant = staff.staff("ACCOUNTANT");
+        producer = new PricingRequests(pricingRequests, sheets, tx, jdbc, entityManager).producer();
     }
 
     @Test
-    @DisplayName("From a design with Sales to the customer's acceptance: every step's state, holder, since and "
+    @DisplayName("From a design with Sales to the costed pricing request: every step's state, holder, since and "
             + "overdue as it moves; the customer's version follows with no cost word and no name")
     void stepsFromDesignsToTheAnswer() throws Exception {
         CustomerSkuRows.Issued a = CustomerSkuRows.issueApproved(jdbc, tx, entityManager, customer, 50);
         CustomerSkuRows.Issued c = CustomerSkuRows.issueApproved(jdbc, tx, entityManager, customer, 50);
-        CostSheetRows.cover(jdbc, tx, entityManager, a.sku());
         UUID designC = CustomerSkuRows.designOf(jdbc, c);
         Instant submitted = Instant.now().minus(Duration.ofHours(3)).truncatedTo(ChronoUnit.SECONDS);
         UUID project = project();
@@ -122,19 +125,19 @@ class QuoteRequestProgressIntegrationTest {
 
         // 1. A design waits for Sales.
         JsonNode staff = staff(request);
-        assertThat(staff.path("steps")).hasSize(7);
-        assertThat(keys(staff)).containsExactly("SALES_REVIEW", "TECHNICAL_REVIEW", "COSTING", "DRAFTING",
-                "PRICE_REVIEW", "SENT", "CUSTOMER_ANSWER");
+        assertThat(keys(staff)).containsExactly("SALES_REVIEW", "TECHNICAL_REVIEW", "SALES_CONFIRM", "ROUTING",
+                "COSTING", "DRAFTING", "PRICE_REVIEW", "SENT", "CUSTOMER_ANSWER");
         assertStep(step(staff, "SALES_REVIEW"), "CURRENT", "SALES", 1, 2);
         assertThat(step(staff, "SALES_REVIEW").path("holder").path("userName").asText()).isEqualTo(ownerName);
         assertThat(instant(step(staff, "SALES_REVIEW").path("since"))).isEqualTo(submitted);
         assertStep(step(staff, "TECHNICAL_REVIEW"), "TODO", "PRODUCTION_COORDINATOR", 1, 2);
-        assertStep(step(staff, "COSTING"), "TODO", "ACCOUNTANT", 1, 2);
-        for (String later : List.of("DRAFTING", "PRICE_REVIEW", "SENT", "CUSTOMER_ANSWER")) {
+        for (String later : List.of("SALES_CONFIRM", "ROUTING", "COSTING", "DRAFTING", "PRICE_REVIEW", "SENT",
+                "CUSTOMER_ANSWER")) {
             assertThat(step(staff, later).path("state").asText()).as(later).isEqualTo("TODO");
         }
         assertThat(absent(step(staff, "COSTING").path("holder").path("userName"))).isTrue();
         assertThat(absent(staff.path("quoteId"))).isTrue();
+        assertThat(absent(staff.path("pricingRequestId"))).isTrue();
         assertThat(staff.path("requestStatus").asText()).isEqualTo("OPEN");
         JsonNode mine = mine(request);
         assertThat(keys(mine)).containsExactly("SALES_REVIEW", "TECHNICAL_REVIEW", "PREPARING_QUOTE", "SENT",
@@ -151,83 +154,71 @@ class QuoteRequestProgressIntegrationTest {
         assertThat(instant(step(staff, "TECHNICAL_REVIEW").path("since"))).isEqualTo(forwarded);
         assertThat(absent(step(staff, "SALES_REVIEW").path("since"))).isTrue();
 
-        // 3. Approved, its pricing request past due: the Accountant's, overdue.
+        // 3. Approved: Sales confirm the request ("chốt yêu cầu"), since the last approval.
         Instant approvedAt = Instant.now().minus(Duration.ofHours(2)).truncatedTo(ChronoUnit.SECONDS);
         approve(designC, approvedAt);
-        openCostRequest(c.sku(), approvedAt, Instant.now().minus(Duration.ofMinutes(1)));
         staff = staff(request);
         assertStep(step(staff, "TECHNICAL_REVIEW"), "DONE", "PRODUCTION_COORDINATOR", 2, 2);
-        assertStep(step(staff, "COSTING"), "CURRENT", "ACCOUNTANT", 1, 2);
-        assertThat(step(staff, "COSTING").path("overdue").asBoolean()).isTrue();
-        assertThat(instant(step(staff, "COSTING").path("since"))).isEqualTo(approvedAt);
-        assertThat(step(staff, "DRAFTING").path("state").asText()).isEqualTo("TODO");
+        JsonNode confirm = step(staff, "SALES_CONFIRM");
+        assertThat(confirm.path("state").asText()).isEqualTo("CURRENT");
+        assertThat(confirm.path("holder").path("userName").asText()).isEqualTo(ownerName);
+        assertThat(step(mine(request), "PREPARING_QUOTE").path("phase").asText()).isEqualTo("CONFIRMING");
+
+        // 4. Confirmed: the design request closed, the feasibility check the coordinator's since the confirmation.
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("requestId", Identifiers.newId());
+        body.put("source", "QUOTE_REQUEST");
+        body.put("customerId", customer);
+        body.put("sourceQuoteRequestId", request);
+        body.put("batchCount", 1);
+        body.put("requestedDeliveryDate", wanted.toString());
+        body.put("deliveryAddressId", address);
+        body.put("lines", List.of(Map.of("sku", a.sku(), "cartons", 40, "batchCartons", List.of(40)),
+                Map.of("sku", c.sku(), "cartons", 20, "batchCartons", List.of(20))));
+        JsonNode confirmed = data(send(Role.SALES_STAFF, owner, post("/api/v1/pricing-requests"), body)
+                .andExpect(status().isCreated()));
+        String pricingId = confirmed.path("id").asText();
+        staff = staff(request);
+        assertThat(staff.path("requestStatus").asText()).isEqualTo("CLOSED");
+        assertThat(staff.path("pricingRequestId").asText()).isEqualTo(pricingId);
+        assertThat(staff.path("pricingRequestNumber").asText()).isEqualTo(confirmed.path("requestNumber").asText());
+        assertThat(step(staff, "SALES_CONFIRM").path("state").asText()).isEqualTo("DONE");
+        JsonNode routing = step(staff, "ROUTING");
+        assertThat(routing.path("state").asText()).isEqualTo("CURRENT");
+        assertThat(routing.path("holder").path("role").asText()).isEqualTo("PRODUCTION_COORDINATOR");
+        assertThat(routing.path("overdue").asBoolean()).isFalse();
+        assertThat(absent(routing.path("since"))).isFalse();
         mine = mine(request);
         JsonNode preparing = step(mine, "PREPARING_QUOTE");
         assertThat(preparing.path("state").asText()).isEqualTo("CURRENT");
         assertThat(preparing.path("phase").asText()).isEqualTo("PRICING");
         assertThat(preparing.path("holder").path("role").asText()).isEqualTo("SALES");
-        assertThat(preparing.path("overdue").asBoolean()).as("the customer is not shown the company late (LUONG 5)")
-                .isFalse();
+        assertThat(absent(mine.path("pricingRequestId"))).as("the customer reads no pricing request").isTrue();
         assertNoInternals(mine, ownerName);
 
-        // 4. Priced: Sales draft it.
-        CostSheetRows.cover(jdbc, tx, entityManager, c.sku());
+        // 5. Confirmed feasible by the coordinator (owner 20/12): the costing the Accountant's.
+        JsonNode routed = data(send(Role.PRODUCTION_COORDINATOR, coordinator,
+                post("/api/v1/pricing-requests/" + pricingId + "/feasibility-confirmation"), Map.of("version",
+                        confirmed.path("version").asLong())).andExpect(status().isOk()));
         staff = staff(request);
-        assertStep(step(staff, "COSTING"), "DONE", "ACCOUNTANT", 2, 2);
+        assertThat(step(staff, "ROUTING").path("state").asText()).isEqualTo("DONE");
+        assertThat(step(staff, "COSTING").path("state").asText()).isEqualTo("CURRENT");
+        assertThat(step(staff, "COSTING").path("holder").path("role").asText()).isEqualTo("ACCOUNTANT");
+        assertThat(step(mine(request), "PREPARING_QUOTE").path("phase").asText()).isEqualTo("PRICING");
+
+        // 6. Costed: Sales draft the quote from it.
+        List<Map<String, Object>> costLines = new ArrayList<>();
+        routed.path("lines").forEach(l -> costLines.add(Map.of("lineId", l.path("id").asText(), "unitCost", 1500)));
+        send(Role.ACCOUNTANT, accountant, post("/api/v1/pricing-requests/" + pricingId + "/costs"),
+                Map.of("version", routed.path("version").asLong(), "lines", costLines)).andExpect(status().isOk());
+        staff = staff(request);
+        assertThat(step(staff, "COSTING").path("state").asText()).isEqualTo("DONE");
         assertThat(step(staff, "DRAFTING").path("state").asText()).isEqualTo("CURRENT");
         assertThat(step(staff, "DRAFTING").path("holder").path("userName").asText()).isEqualTo(ownerName);
-        assertThat(absent(step(staff, "DRAFTING").path("since"))).as("since the last sheet").isFalse();
-
-        // 5. The quote drawn: Sales still draft; the customer is not shown a first draft.
-        JsonNode drawn = data(http.asRole(Role.SALES_STAFF, owner,
-                post("/api/v1/design-project-quote-requests/" + request + "/quote")).andExpect(status().isCreated()));
-        UUID quoteId = UUID.fromString(drawn.path("id").asText());
-        staff = staff(request);
-        assertThat(staff.path("quoteId").asText()).isEqualTo(quoteId.toString());
-        assertThat(staff.path("quoteStatus").asText()).isEqualTo("DRAFT");
-        assertThat(staff.path("requestStatus").asText()).isEqualTo("CLOSED");
-        assertThat(step(staff, "DRAFTING").path("state").asText()).isEqualTo("CURRENT");
+        assertThat(absent(step(staff, "DRAFTING").path("since"))).as("since the costs").isFalse();
         mine = mine(request);
-        assertThat(absent(mine.path("quoteId"))).isTrue();
-        assertThat(absent(mine.path("quoteNumber"))).isTrue();
         assertThat(step(mine, "PREPARING_QUOTE").path("phase").asText()).isEqualTo("DRAFTING");
-
-        // 6. Sent: the customer holds it; the price review was not needed.
-        CurrentUser sales = SalesOwners.caller(owner, Role.SALES_STAFF);
-        Quotes.QuoteView draft = quotes.get(sales, quoteId);
-        List<Quotes.Line> priced = new ArrayList<>();
-        draft.lines().forEach(line -> priced.add(new Quotes.Line(line.sku(), line.cartons(),
-                List.of(new Quotes.Tier(1, new BigDecimal("500000"))))));
-        Quotes.QuoteView edited = quotes.edit(sales, quoteId, draft.version(), new Quotes.Draft(
-                Instant.now().plus(Duration.ofDays(7)), null, priced));
-        Quotes.QuoteView sent = new SendableQuotes(quotes, budgets, customers, jdbc, tx, entityManager).send(sales, quoteId, edited.version());
-        assertThat(sent.status()).isEqualTo(QuoteStatus.SENT);
-        staff = staff(request);
-        assertThat(step(staff, "DRAFTING").path("state").asText()).isEqualTo("DONE");
-        assertThat(step(staff, "PRICE_REVIEW").path("state").asText()).isEqualTo("SKIPPED");
-        JsonNode sentStep = step(staff, "SENT");
-        assertThat(sentStep.path("state").asText()).isEqualTo("CURRENT");
-        assertThat(sentStep.path("holder").path("role").asText()).isEqualTo("CUSTOMER");
-        assertThat(absent(sentStep.path("holder").path("userName"))).isTrue();
-        assertThat(sentStep.path("overdue").asBoolean()).isFalse();
-        assertThat(absent(sentStep.path("since"))).isFalse();
-        mine = mine(request);
-        assertThat(mine.path("quoteId").asText()).isEqualTo(quoteId.toString());
-        assertThat(step(mine, "PREPARING_QUOTE").path("state").asText()).isEqualTo("DONE");
-        assertThat(step(mine, "SENT").path("state").asText()).isEqualTo("CURRENT");
         assertNoInternals(mine, ownerName);
-
-        // 7. Accepted: Sales act on it.
-        CurrentUser portal = new CurrentUser(account, "portal-" + account, Set.of(Role.CUSTOMER), Set.of(),
-                DataScope.ALL, Set.of(), Set.of());
-        quotes.accept(portal, quoteId, new Quotes.Acceptance(quotes.get(portal, quoteId).version(), Map.of()));
-        staff = staff(request);
-        assertThat(step(staff, "SENT").path("state").asText()).isEqualTo("DONE");
-        JsonNode answer = step(staff, "CUSTOMER_ANSWER");
-        assertThat(answer.path("state").asText()).isEqualTo("CURRENT");
-        assertThat(answer.path("outcome").asText()).isEqualTo("ACCEPTED");
-        assertThat(answer.path("holder").path("userName").asText()).isEqualTo(ownerName);
-        assertThat(step(mine(request), "CUSTOMER_ANSWER").path("outcome").asText()).isEqualTo("ACCEPTED");
     }
 
     @Test
@@ -282,16 +273,13 @@ class QuoteRequestProgressIntegrationTest {
 
     // ---- helpers ------------------------------------------------------------------------------------------------------
 
-    /** A request of {@code approved} priced designs and {@code waiting} designs with the coordinator. */
+    /** A request of {@code approved} designs and {@code waiting} designs with the coordinator. */
     private UUID requestOf(int approved, int waiting) {
         UUID project = project();
         Map<UUID, Integer> lines = new LinkedHashMap<>();
         for (int i = 0; i < approved + waiting; i++) {
             CustomerSkuRows.Issued issued = CustomerSkuRows.issueApproved(jdbc, tx, entityManager, customer, 50);
             UUID design = inProject(CustomerSkuRows.designOf(jdbc, issued), project);
-            if (i < approved) {
-                CostSheetRows.cover(jdbc, tx, entityManager, issued.sku());
-            }
             lines.put(design, 10 + i);
         }
         UUID request = projectRequest(project, lines);
@@ -398,21 +386,20 @@ class QuoteRequestProgressIntegrationTest {
         });
     }
 
-    /** A pricing request Sales asked for, open since {@code openedAt}, due at {@code dueAt}. */
-    private void openCostRequest(String sku, Instant openedAt, Instant dueAt) {
+    private ResultActions send(Role role, UUID user, MockHttpServletRequestBuilder request, Object body)
+            throws Exception {
+        return http.asRole(role, user, request.contentType(MediaType.APPLICATION_JSON)
+                .content(mapper.writeValueAsString(body)));
+    }
+
+    private UUID shippingAddress(UUID of) {
         UUID id = Identifiers.newId();
-        tx.executeWithoutResult(s -> {
-            jdbc.update("""
-                    INSERT INTO ordering.cost_request (id, customer_sku_id, sku, customer_id, status, opened_at, due_at,
-                        version, created_at)
-                    SELECT ?, c.id, c.sku, c.customer_id, 'OPEN', ?, ?, 0, NOW() FROM product.customer_skus c
-                     WHERE c.sku = ?""", id, Timestamp.from(openedAt), Timestamp.from(dueAt), sku);
-            jdbc.update("""
-                    INSERT INTO ordering.cost_request_source (id, cost_request_id, kind, cartons, requested_by,
-                        requested_at, version, created_at)
-                    VALUES (?, ?, 'SALES_ASK', '{20}', ?, ?, 0, NOW())""", Identifiers.newId(), id, owner,
-                    Timestamp.from(openedAt));
-        });
+        tx.executeWithoutResult(s -> jdbc.update("""
+                INSERT INTO customer.address (id, customer_id, type, recipient_name, phone, line1, ward, ward_code,
+                                              province, province_code, country, is_default, version, created_at)
+                VALUES (?, ?, 'SHIPPING', 'Nguyen Van An', '0901234567', '12 Le Loi', 'Phuong Ben Nghe', '26734',
+                        'TP HCM', '79', 'VN', TRUE, 0, NOW())""", id, of));
+        return id;
     }
 
     private UUID project() {
@@ -434,8 +421,8 @@ class QuoteRequestProgressIntegrationTest {
         tx.executeWithoutResult(s -> {
             jdbc.update("""
                     INSERT INTO design.design_project_quote_request (id, project_id, requested_by,
-                        desired_delivery_date, status, created_at)
-                    VALUES (?, ?, ?, ?, 'OPEN', NOW())""", id, project, account, wanted);
+                        desired_delivery_date, status, delivery_address_id, address_key, created_at)
+                    VALUES (?, ?, ?, ?, 'OPEN', ?, ?, NOW())""", id, project, account, wanted, address, address);
             cartons.forEach((design, n) -> jdbc.update("INSERT INTO design.design_project_quote_request_line"
                     + " (request_id, draft_id, cartons) VALUES (?, ?, ?)", id, design, n));
         });

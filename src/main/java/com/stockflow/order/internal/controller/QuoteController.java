@@ -94,19 +94,6 @@ class QuoteController {
         this.reach = reach;
     }
 
-    @PostMapping
-    @ResponseStatus(HttpStatus.CREATED)
-    @Operation(summary = "Draft a quote; idempotent on requestId")
-    @RequiresPermission(resource = OrderResources.QUOTES, action = Action.CREATE)
-    public ApiResponse<QuoteResponse> create(@Valid @RequestBody QuoteRequests.Create request,
-                                             @AuthenticatedUser CurrentUser user) {
-        return ApiResponse.ok(QuoteWebMapper.toResponse(quotes.create(user, new Quotes.Create(request.requestId(),
-                request.customerId(), request.projectId(), new Quotes.Draft(request.validUntil(), request.terms(), QuoteWebMapper.lines(request.lines()),
-                request.requestedDeliveryDate(), QuoteWebMapper.fees(request.fees()), request.plannedDeliveryBatches(),
-                request.deliveryProvinceCode(), request.deliveryProvinceName(), request.deliveryAddressId(),
-                request.originWarehouseId())))));
-    }
-
     @GetMapping
     @Operation(summary = "Quotes, changed last first; a portal customer sees only their own, once sent")
     @RequiresPermission(resource = OrderResources.QUOTES, action = Action.READ)
@@ -193,18 +180,29 @@ class QuoteController {
     }
 
     @PutMapping("/{quoteId}")
-    @Operation(summary = "Replace the offer of a DRAFT quote, requested delivery date, delivery plan, delivery address "
-            + "and origin warehouse included (omitted clears them). The SHIPPING_FEE line is computed from the lines' "
-            + "surcharges (VC-1); 400 QUOTE_SHIPPING_FEE_DERIVED when one is typed beside them")
+    @Operation(summary = "Price a DRAFT quote drawn from a pricing request (HOP-DONG-API 6.2): per line one carton "
+            + "price and an optional surcharge, the plate fees, the validity and terms. Lines, cartons, batches, "
+            + "address and project are the request's: 422 QUOTE_LINE_FROM_PRICING_REQUEST for a line not of it or "
+            + "left out")
     @RequiresPermission(resource = OrderResources.QUOTES, action = Action.UPDATE)
     public ApiResponse<QuoteResponse> edit(@PathVariable UUID quoteId, @Valid @RequestBody QuoteRequests.Edit request,
                                            @AuthenticatedUser CurrentUser user) {
         return ApiResponse.ok(QuoteWebMapper.toResponse(quotes.edit(user, quoteId, request.version(),
-                request.projectId(), new Quotes.Draft(request.validUntil(), request.terms(), QuoteWebMapper.lines(request.lines()), request.requestedDeliveryDate(),
-                        QuoteWebMapper.fees(request.fees()), request.plannedDeliveryBatches(),
-                        request.deliveryProvinceCode(), request.deliveryProvinceName(), request.deliveryAddressId(),
-                        request.originWarehouseId(), request.removedOrderLineIds() == null ? List.of()
-                        : request.removedOrderLineIds()))));
+                new Quotes.PricedEdit(request.validUntil(), request.terms(), request.lines().stream()
+                        .map(l -> new Quotes.PricedLine(l.lineId(), l.cartonPrice(), l.cartonSurchargePerCarton(),
+                                l.cartonSurchargeReason())).toList(),
+                        QuoteWebMapper.plateFees(request.fees()), request.removedOrderLineIds()))));
+    }
+
+    @PostMapping("/{quoteId}/pricing-request")
+    @Operation(summary = "HOP-DONG-API 6.3: take a DRAFT quote onto a newer COSTED revision of its pricing request; "
+            + "prices of SKUs still on it are kept. 409 PRICING_REQUEST_NOT_COSTED, "
+            + "QUOTE_PRICING_REQUEST_NOT_A_REVISION, QUOTE_NOT_EDITABLE, OPTIMISTIC_LOCK")
+    @RequiresPermission(resource = OrderResources.QUOTES, action = Action.UPDATE)
+    public ApiResponse<QuoteResponse> rebase(@PathVariable UUID quoteId, @Valid @RequestBody QuoteRequests.Rebase request,
+                                             @AuthenticatedUser CurrentUser user) {
+        return ApiResponse.ok(QuoteWebMapper.toResponse(quotes.rebase(user, quoteId, request.version(),
+                request.pricingRequestId())));
     }
 
     @PostMapping("/{baseQuoteId}/supplements")
@@ -218,7 +216,7 @@ class QuoteController {
                                                      @Valid @RequestBody QuoteRequests.SupplementOpening request,
                                                      @AuthenticatedUser CurrentUser user) {
         return ApiResponse.ok(QuoteWebMapper.toResponse(supplements.open(user, baseQuoteId, request.requestId(),
-                request.validUntil())));
+                request.validUntil(), request.pricingRequestId())));
     }
 
     @PostMapping("/{quoteId}/sending")
@@ -226,10 +224,9 @@ class QuoteController {
             + "stays a DRAFT waiting for the Sales Manager instead: priceReviewPending says which (B2.3, BR-Q11); each "
             + "break keeps the band it was sent with. A break with no cost to price it from answers 409 "
             + "QUOTE_PRICING_NOT_READY (details.lines: lineNo, sku, cartons, reason). Refused "
-            + "without its delivery address (422 QUOTE_DELIVERY_ADDRESS_REQUIRED), origin warehouse (422 "
-            + "QUOTE_ORIGIN_WAREHOUSE_REQUIRED, 409 QUOTE_ORIGIN_WAREHOUSE_INACTIVE), every line's surcharge (422 "
-            + "QUOTE_SHIPPING_SURCHARGE_MISSING) or a budget estimated for exactly this offer (409 "
-            + "QUOTE_SHIPPING_ESTIMATE_STALE)")
+            + "without its pricing request (409 PRICING_REQUEST_NOT_COSTED), when a newer revision replaced that "
+            + "request (409 QUOTE_PRICING_REQUEST_SUPERSEDED: rebase first) or without a delivery address (422 "
+            + "QUOTE_DELIVERY_ADDRESS_REQUIRED)")
     @RequiresPermission(resource = OrderResources.QUOTES, action = Action.UPDATE)
     public ApiResponse<QuoteResponse> send(@PathVariable UUID quoteId, @Valid @RequestBody QuoteRequests.Version request,
                                            @AuthenticatedUser CurrentUser user) {

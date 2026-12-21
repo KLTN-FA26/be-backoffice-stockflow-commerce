@@ -21,7 +21,6 @@ import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PlateSetRows;
 import com.stockflow.support.PostgresContainer;
-import com.stockflow.support.QuoteProjects;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.SendableQuotes;
 import com.stockflow.support.WithCurrentUser;
@@ -64,9 +63,11 @@ class PlateFeeMakingsIntegrationTest {
     private static final Duration ASYNC = Duration.ofSeconds(20);
     private static final BigDecimal KEPT_COST = new BigDecimal("1500000");
     private static final ZoneId VIETNAM = ZoneId.of("Asia/Ho_Chi_Minh");
+    @Autowired
+    com.stockflow.support.DrawnQuotes drawnQuotes;
+
 
     @Autowired Quotes quotes;
-    @Autowired com.stockflow.order.internal.service.QuoteShippingFeeEstimateService freightBudgets;
     @Autowired CustomerService customers;
     @Autowired OrderService orders;
     @Autowired PlateSetService plateSets;
@@ -139,11 +140,11 @@ class PlateFeeMakingsIntegrationTest {
     }
 
     private Quotes.QuoteView drafted(String sku, List<Quotes.Fee> fees) {
-        return quotes.create(sales, QuoteProjects.create(jdbc, UUID.randomUUID(), customerId, draft(sku, fees)));
+        return drawnQuotes.create(sales, customerId, draft(sku, fees));
     }
 
     private SendableQuotes sendable() {
-        return new SendableQuotes(quotes, freightBudgets, customers, jdbc, tx, entityManager);
+        return new SendableQuotes(quotes);
     }
 
     private Quotes.QuoteView accepted(Quotes.QuoteView draft) {
@@ -176,7 +177,7 @@ class PlateFeeMakingsIntegrationTest {
         UUID set = liveSetOf(sku);
         Quotes.QuoteView second = drafted(sku, List.of());
         UUID carrying = converted(accepted(drafted(sku, List.of())));
-        Quotes.QuoteView withoutFee = quotes.edit(sales, second.id(), second.version(), draft(sku, List.of()));
+        Quotes.QuoteView withoutFee = drawnQuotes.edit(sales, second.id(), second.version(), draft(sku, List.of()));
         assertThat(withoutFee.fees()).as("the making is carried by the first order").isEmpty();
         UUID stillPrinting = converted(accepted(withoutFee));
         assertThat(feeOrderOf(set)).isEqualTo(carrying);
@@ -233,7 +234,7 @@ class PlateFeeMakingsIntegrationTest {
         });
 
         plateSets.correctCost(set, versionOf(set), new BigDecimal("700000"), "cost of the plates on file", coordinator);
-        Quotes.QuoteView edited = quotes.edit(sales, draft.id(), draft.version(), draft(sku, List.of()));
+        Quotes.QuoteView edited = drawnQuotes.edit(sales, draft.id(), draft.version(), draft(sku, List.of()));
         assertThat(edited.fees()).singleElement().satisfies(fee ->
                 assertThat(fee.amount()).isEqualByComparingTo("700000"));
         UUID orderId = converted(accepted(edited));
@@ -407,12 +408,8 @@ class PlateFeeMakingsIntegrationTest {
         // An order of another SKU: the parent's own quote would charge the base made again.
         UUID orderId = converted(accepted(drafted(newDesign(), List.of())));
 
-        Quotes.QuoteView opened = supplements.open(sales, quotes.get(sales, quoteOf(orderId)).id(), UUID.randomUUID(),
-                null);
-        Quotes.QuoteView edited = quotes.edit(sales, opened.id(), opened.version(), new Quotes.Draft(
-                opened.validUntil(), opened.terms(), List.of(new Quotes.Line(revision.sku(), 3,
-                List.of(new Quotes.Tier(2, new BigDecimal("3000"))), false, null, BigDecimal.ZERO, null, null)), null,
-                List.of(), null, null, null, null, com.stockflow.support.DemoData.WAREHOUSE_HCM, List.of()));
+        Quotes.QuoteView edited = drawnQuotes.supplement(sales, quoteOf(orderId), List.of(new Quotes.Line(
+                revision.sku(), 3, List.of(new Quotes.Tier(2, new BigDecimal("3000"))))), List.of(), List.of());
         assertThat(edited.fees()).filteredOn(f -> revision.sku().equals(f.sku())).singleElement()
                 .satisfies(f -> assertThat(f.amount()).isEqualByComparingTo("1600000"));
         accepted(edited);
@@ -425,10 +422,10 @@ class PlateFeeMakingsIntegrationTest {
 
     /** A quote of two SKUs, three cartons each, with {@code fees}. */
     private Quotes.QuoteView draftedTwo(String first, String second, List<Quotes.Fee> fees) {
-        return quotes.create(sales, QuoteProjects.create(jdbc, UUID.randomUUID(), customerId, new Quotes.Draft(
+        return drawnQuotes.create(sales, customerId, new Quotes.Draft(
                 Instant.now().plus(Duration.ofDays(7)), null, List.of(
                 new Quotes.Line(first, 3, List.of(new Quotes.Tier(2, new BigDecimal("3000")))),
-                new Quotes.Line(second, 3, List.of(new Quotes.Tier(2, new BigDecimal("3000"))))), null, fees)));
+                new Quotes.Line(second, 3, List.of(new Quotes.Tier(2, new BigDecimal("3000"))))), null, fees));
     }
 
     /** A SKU of the customer whose plates are made, paid for and usable: it never carries a plate fee. */
@@ -445,9 +442,7 @@ class PlateFeeMakingsIntegrationTest {
 
     /** The order's supplement, opened and drawn up: {@code lines} asked (changed or added), {@code removed} taken off. */
     private Quotes.QuoteView supplement(UUID orderId, List<Quotes.Line> lines, List<UUID> removed) {
-        Quotes.QuoteView opened = supplements.open(sales, quoteOf(orderId), UUID.randomUUID(), null);
-        return quotes.edit(sales, opened.id(), opened.version(), new Quotes.Draft(opened.validUntil(), opened.terms(),
-                lines, null, List.of(), null, null, null, null, com.stockflow.support.DemoData.WAREHOUSE_HCM, removed));
+        return drawnQuotes.supplement(sales, quoteOf(orderId), lines, removed, List.of());
     }
 
     private List<String> plateFeeSkusOf(UUID orderId) {

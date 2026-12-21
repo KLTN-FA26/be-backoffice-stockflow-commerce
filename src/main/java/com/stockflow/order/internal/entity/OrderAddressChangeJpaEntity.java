@@ -77,6 +77,13 @@ public class OrderAddressChangeJpaEntity extends BaseEntity {
     @Column(name = "surcharge_tax_amount", precision = 19, scale = 4, updatable = false)
     private BigDecimal surchargeTaxAmount;
     @Column(name = "fee_installment_id", updatable = false) private UUID feeInstallmentId;
+    /**
+     * Owner decision 18/12/2026: the surcharge of a change after signing is entered by the Accountant, once, later; these
+     * and the surcharge columns are then written by {@code OrderAddressChangeJpaRepository.enterSurcharge}, never by an
+     * entity update ({@code tg_order_address_change_surcharge_entry}).
+     */
+    @Column(name = "surcharge_entered_at", updatable = false) private Instant surchargeEnteredAt;
+    @Column(name = "surcharge_entered_by", updatable = false) private UUID surchargeEnteredBy;
 
     protected OrderAddressChangeJpaEntity() {
     }
@@ -130,4 +137,9 @@ public class OrderAddressChangeJpaEntity extends BaseEntity {
     public BigDecimal getSurchargeTaxRate() { return surchargeTaxRate; }
     public BigDecimal getSurchargeTaxAmount() { return surchargeTaxAmount; }
     public UUID getFeeInstallmentId() { return feeInstallmentId; }
+    public Instant getSurchargeEnteredAt() { return surchargeEnteredAt; }
+    public UUID getSurchargeEnteredBy() { return surchargeEnteredBy; }
+
+    /** A change after signing whose surcharge the Accountant has still to enter (owner decision 18/12/2026). */
+    public boolean surchargePending() { return contractSigned && surchargeEnteredAt == null; }
 }

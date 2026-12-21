@@ -75,22 +75,21 @@ class DeliveryInvoicesAdapterTest {
     }
 
     @Test
-    @DisplayName("WF-05 Q-19: a share of the fee waived for a shipment that came back is owed by nobody - the order "
-            + "does not wait for it; X-6: an unissued return adjustment is reported as it stands")
-    void aWaivedShareIsNotWaitedFor() {
+    @DisplayName("owner 18/12/2026: nothing of the fee is waived for a shipment that came back - the share it would "
+            + "have carried is still owed and the order waits for its rest; X-6: an unissued return adjustment is "
+            + "reported as it stands")
+    void theShareOfAShipmentBackIsStillWaitedFor() {
         when(queries.shippingFeeInvoiceUnissued(ORDER)).thenReturn(false);
-        // 2,000 of 3,000 pieces delivered and invoiced with 66,667; the third shipment came back: payment waived
-        // 36,667 of the 110,000 with VAT, so 100,000 - round(100,000 x 36,667 / 110,000) = 66,666 is owed - which
-        // the invoices carry already (a dong of the pieces' rounding over it): no rest is waited for.
+        // 2,000 of 3,000 pieces delivered and invoiced with 66,667; the third shipment came back and was closed: the
+        // order now means to deliver 2,000, and 33,333 of the fee is on no invoice.
         when(shipments.orderFees(any(), any())).thenReturn(Optional.of(new OrderShippingFee(ORDER, "SO-1",
                 UUID.randomUUID(), "HD-1", "VND", new DeliveredShipment.Fee(FeeKind.SHIPPING_FEE, null,
                 new BigDecimal("100000"), new BigDecimal("10.00"), new BigDecimal("10.00")), 2000, NOW,
-                java.util.List.of(), new com.stockflow.order.api.ShippingFeeWaiver(new BigDecimal("36667"),
-                new BigDecimal("110000")))));
+                java.util.List.of())));
         when(invoices.invoicedOfOrder(ORDER))
                 .thenReturn(new FeeAllocation.Invoiced(2000, new BigDecimal("66667"), Set.of()));
 
-        assertThat(adapter.shippingFeeUnissued(ORDER)).isFalse();
+        assertThat(adapter.shippingFeeUnissued(ORDER)).isTrue();
 
         when(invoices.returnAdjustmentUnissued(ORDER)).thenReturn(true);
         assertThat(adapter.returnAdjustmentUnissued(ORDER)).isTrue();
@@ -120,9 +119,8 @@ class DeliveryInvoicesAdapterTest {
     }
 
     @Test
-    @DisplayName("audit r3 LM-2: an issued rest invoice carries 50,000 of shipping fee payment waived since, and the "
-            + "plate fee is on no invoice - the order waits, by the draw-up's own rule; once the plate fee is on an "
-            + "invoice and the shipping fee taken off by a reduction (a draft: information only), it does not")
+    @DisplayName("audit r3 LM-2: an issued rest invoice carries the whole 50,000 shipping fee and the plate fee is on "
+            + "no invoice - the order waits, by the draw-up's own rule; once the plate fee is on an invoice, it does not")
     void anIssuedRestInvoiceDecidedAgain() {
         EInvoice rest = EInvoice.drawUpOriginal(UUID.randomUUID(), "EINV-20261117-0001",
                 new EInvoice.Delivery(ORDER, "SO-1", "HD-1", null, null, null, UUID.randomUUID(),
@@ -135,9 +133,8 @@ class DeliveryInvoicesAdapterTest {
         when(queries.shippingFeeInvoiceUnissued(ORDER)).thenReturn(false);
         when(shipments.orderFees(any(), any())).thenReturn(Optional.of(new OrderShippingFee(ORDER, "SO-1",
                 UUID.randomUUID(), "HD-1", "VND", new DeliveredShipment.Fee(FeeKind.SHIPPING_FEE, null,
-                new BigDecimal("100000"), new BigDecimal("10.00"), new BigDecimal("10.00")), 0, null,
-                java.util.List.of(plate("SKU-A")), new com.stockflow.order.api.ShippingFeeWaiver(
-                new BigDecimal("110000"), new BigDecimal("110000")))));
+                new BigDecimal("50000"), new BigDecimal("10.00"), new BigDecimal("10.00")), 0, null,
+                java.util.List.of(plate("SKU-A")))));
         when(invoices.findIssuedShippingFeeInvoices(ORDER)).thenReturn(java.util.List.of(rest));
         when(invoices.invoicedOfOrder(ORDER)).thenReturn(new FeeAllocation.Invoiced(0, new BigDecimal("50000"),
                 Set.of()));
@@ -146,8 +143,6 @@ class DeliveryInvoicesAdapterTest {
 
         when(invoices.invoicedOfOrder(ORDER)).thenReturn(new FeeAllocation.Invoiced(0, new BigDecimal("50000"),
                 Set.of("SKU-A")));
-        assertThat(adapter.shippingFeeUnissued(ORDER)).as("the shipping fee still to take off").isTrue();
-        when(invoices.shippingFeeReducedOf(rest.id())).thenReturn(new BigDecimal("-50000"));
         assertThat(adapter.shippingFeeUnissued(ORDER)).isFalse();
         when(invoices.deliveryReductionUnissued(ORDER)).thenReturn(true);
         assertThat(adapter.deliveryReductionUnissued(ORDER)).as("audit r3 EINV-7: information").isTrue();
