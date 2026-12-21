@@ -74,7 +74,11 @@ public record QuoteResponse(UUID id, String quoteNumber, UUID customerId, String
                                     + "/quotes/{baseQuoteId}/merge-asks/{requestId}/decline. Empty on a standard quote "
                                     + "and on the customer's copy")
                             List<com.stockflow.order.internal.service.Quotes.BaseQuotePendingMergeAsk>
-                                    baseQuotePendingMergeAsks) {
+                                    baseQuotePendingMergeAsks,
+                            @io.swagger.v3.oas.annotations.media.Schema(description = "B3.1: the quote or order this "
+                                    + "draft was drawn up again from (\"Báo giá lại\"), exactly one of the two; null "
+                                    + "on a quote drawn up afresh and on the customer's copy")
+                            com.stockflow.order.internal.service.Quotes.RequotedFromView requotedFrom) {
 
     /**
      * Pricing plan 2026-12-03 section 2 (Q3): the shipping fee by distance band x m3 behind the quote's SHIPPING_FEE -
@@ -184,32 +188,49 @@ public record QuoteResponse(UUID id, String quoteNumber, UUID customerId, String
     public record Totals(BigDecimal subtotal, BigDecimal fees, BigDecimal tax, BigDecimal total) {
     }
 
-    /** From {@code minQuantity} cartons (units on a legacy line) up, {@code unitPrice} VND per piece. */
     /**
-     * 14 BR-10: one price break measured against its reference.
+     * B2.3: one price break against its band, as Sales read it - no cost, no margin, no percent.
      *
-     * @param source {@code CUSTOMER_PRICE} or {@code STANDARD_PRICE}; null with no reference
+     * @param verdict {@code AT_OR_ABOVE_SUGGESTED}, {@code DISCRETION}, {@code BELOW_FLOOR}, {@code NO_COST},
+     *                {@code COST_EXPIRED}, {@code BELOW_LOWEST_BREAK} or {@code NOT_PRICED}
      */
-    public record PriceCheckTier(int minQuantity, BigDecimal unitPrice, BigDecimal referencePrice, String source,
-                                 BigDecimal discountPercent, boolean needsApproval) {
+    public record PriceCheckTier(int minQuantity, BigDecimal unitPrice, BigDecimal floorUnitPrice,
+                                 BigDecimal suggestedUnitPrice, java.time.LocalDate costValidUntil, String verdict,
+                                 boolean needsApproval) {
     }
 
     public record PriceCheckLine(int lineNo, String sku, int cartons, boolean needsApproval,
                                  List<PriceCheckTier> tiers) {
     }
 
-    /** 14 BR-10: a draft's prices as they stand; null once sent and on the customer's copy. */
-    public record PriceCheck(BigDecimal thresholdPercent, boolean needsApproval, List<PriceCheckLine> lines) {
+    /**
+     * B2.3: the quote's prices against their bands; null on the customer's copy.
+     *
+     * @param ready    every break has a cost to measure it by (else sending answers QUOTE_PRICING_NOT_READY)
+     * @param snapshot read from the bands it was sent with, not worked out now
+     */
+    public record PriceCheck(boolean needsApproval, boolean ready, boolean snapshot, List<PriceCheckLine> lines,
+                             List<PlateFeeCheck> plateFees) {
     }
 
     /**
-     * 14 BR-10: the latest submission of the prices to the Sales Manager; null when none and on the customer's copy.
+     * B2.5: one SKU's plate fee - required, refused or waiting, the floor below which it waits for approval and the
+     * prefill; never labelled a cost (R5).
+     */
+    public record PlateFeeCheck(String sku, String decision, String reason, BigDecimal floorAmount,
+                                BigDecimal prefillAmount, BigDecimal amount, String verdict, boolean needsApproval,
+                                String cause, String plateStatus, java.time.LocalDate keepUntil) {
+    }
+
+    /**
+     * B2.3: the latest submission of the prices to the Sales Manager; null when none and on the customer's copy.
      *
      * @param outcome {@code PENDING}, {@code APPROVED}, {@code REJECTED} or {@code WITHDRAWN}
+     * @param note    a rejection's reason; an approval's note only when the approver showed it to Sales
      */
-    public record PriceReview(UUID id, int revision, String outcome, BigDecimal thresholdPercent, Instant submittedAt,
-                              UUID submittedBy, String submittedByName, Instant decidedAt, UUID decidedBy,
-                              String decidedByName, String reason, List<PriceCheckLine> lines) {
+    public record PriceReview(UUID id, int revision, String outcome, Instant submittedAt, UUID submittedBy,
+                              String submittedByName, Instant dueAt, Instant decidedAt, UUID decidedBy,
+                              String decidedByName, String note, List<PriceCheckLine> lines) {
     }
 
     public record Tier(int minQuantity, BigDecimal unitPrice) {

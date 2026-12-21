@@ -851,8 +851,8 @@ stockflow:
       # How long a quote drawn up from a customer's quote request - on the chat's card or in the request inbox - is
       # valid until Sales change it.
       draft-from-request-validity: ${QUOTE_DRAFT_FROM_REQUEST_VALIDITY:P14D}
-      # (The price-approval threshold of 14 BR-10 is no longer configured here: the Sales Manager keeps it on screen,
-      # ordering.price_approval_setting, pricing plan 2026-12-03 Q6.)
+      # (No price-approval threshold: since B2.3 a quote waits for the Sales Manager when a price is below its margin
+      # band's floor, ADR-0021.)
     contract:
       # Print-sample rounds a new contract offers without charge (14 BR-18, decided 2026-11-05); Sales may change it.
       free-sample-rounds: ${CONTRACT_FREE_SAMPLE_ROUNDS:2}

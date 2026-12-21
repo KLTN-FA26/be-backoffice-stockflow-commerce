@@ -94,6 +94,13 @@ public interface CustomerSkus {
     Map<String, UUID> ownersOf(Collection<String> skus);
 
     /**
+     * The codes of every SKU of {@code customerId}, whatever its status, in one read bounded by that customer: what a
+     * list filtered by customer matches against (the plate sets', SOAT-CODE-2 #10) instead of reading every SKU's owner.
+     * Empty for null or a customer with none.
+     */
+    List<String> codesOf(UUID customerId);
+
+    /**
      * The variant (quy cách) each of {@code skus} was drawn on, by SKU as stored: whose standard price a quote line of
      * the SKU starts from and is measured against when the customer has no price of its own (kltn-docs 13 BR-04, 14
      * BR-10 as changed on 2026-11-26), and whose carton it is packed in. Catalogue and unknown SKUs are absent.

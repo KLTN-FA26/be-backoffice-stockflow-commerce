@@ -282,6 +282,49 @@ class PrintMethodIntegrationTest {
     }
 
     @Test
+    @DisplayName("SOAT-CODE-2 #12: the plates' storage months, life in pieces and per-run flag go through the same save: "
+            + "left out kept, 0 removes a limit, a per-run method keeps none")
+    void plateFields() throws Exception {
+        Map<String, Object> body = newMethod();
+        body.put("plateReuse", "REUSABLE");
+        body.put("plateIdleMonths", 18);
+        body.put("plateLifeUnits", 50000);
+        JsonNode created = api.data("SALES_MANAGER", api.body(post("/api/v1/print-methods"), body), 201);
+        UUID id = UUID.fromString(created.path("id").asText());
+        assertThat(created.path("plateReuse").asText()).isEqualTo("REUSABLE");
+        assertThat(created.path("plateIdleMonths").asInt()).isEqualTo(18);
+        assertThat(created.path("plateLifeUnits").asLong()).isEqualTo(50000);
+
+        JsonNode longer = api.data("SALES_MANAGER", api.body(put("/api/v1/print-methods/" + id),
+                Map.of("version", created.path("version").asLong(), "plateIdleMonths", 24)), 200);
+        assertThat(longer.path("plateIdleMonths").asInt()).isEqualTo(24);
+        assertThat(longer.path("plateLifeUnits").asLong()).as("left out: kept").isEqualTo(50000);
+
+        JsonNode unlimited = api.data("SALES_MANAGER", api.body(put("/api/v1/print-methods/" + id),
+                Map.of("version", longer.path("version").asLong(), "plateLifeUnits", 0)), 200);
+        assertThat(unlimited.has("plateLifeUnits")).as("0 removes the limit").isFalse();
+        assertThat(jdbc.queryForMap("SELECT plate_reuse, plate_idle_months, plate_life_units FROM product.print_methods "
+                + "WHERE id = ?", id)).containsEntry("plate_reuse", "REUSABLE")
+                .containsEntry("plate_idle_months", 24).containsEntry("plate_life_units", null);
+
+        long version = unlimited.path("version").asLong();
+        JsonNode tooLong = api.call("SALES_MANAGER", api.body(put("/api/v1/print-methods/" + id),
+                Map.of("version", version, "plateIdleMonths", 121)), 400);
+        assertThat(PrintRuleApi.code(tooLong)).isEqualTo("PRINT_RULE_INVALID");
+        assertThat(tooLong.path("fieldErrors").get(0).path("field").asText()).isEqualTo("plateIdleMonths");
+        JsonNode perRunKept = api.call("SALES_MANAGER", api.body(put("/api/v1/print-methods/" + id),
+                Map.of("version", version, "plateReuse", "PER_RUN", "plateIdleMonths", 12)), 400);
+        assertThat(perRunKept.path("fieldErrors").get(0).path("field").asText()).isEqualTo("plateIdleMonths");
+
+        JsonNode perRun = api.data("SALES_MANAGER", api.body(put("/api/v1/print-methods/" + id),
+                Map.of("version", version, "plateReuse", "PER_RUN")), 200);
+        assertThat(perRun.path("plateReuse").asText()).isEqualTo("PER_RUN");
+        assertThat(perRun.has("plateIdleMonths")).as("a per-run method keeps no limit").isFalse();
+        assertThat(jdbc.queryForMap("SELECT plate_reuse, plate_idle_months FROM product.print_methods WHERE id = ?", id))
+                .containsEntry("plate_reuse", "PER_RUN").containsEntry("plate_idle_months", null);
+    }
+
+    @Test
     @DisplayName("The minimum and lead time are no print rule: options keep their fingerprints, the impact is none")
     void figuresDoNotStaleRenderedFiles() throws Exception {
         UUID screen = PrintRuleApi.method("SCREEN");

@@ -151,6 +151,7 @@ the short version:
 
 | | |
 |---|---|
+| `domain` | `Money`, `Sku`, `AggregateRoot`; `BusinessCalendar` (the Vietnam day of an instant) and `BusinessHours`, the one working calendar (Mon–Sat 08:00–17:30, no holidays): N working hours / days on, working days, the next working day at a time |
 | `id` | `Identifiers.newId()` — time-ordered UUIDv7, so inserts append instead of scattering the index |
 | `persistence` | `BaseEntity`, `SoftDeletableEntity`, `MoneyEmbeddable`, `SkuConverter`, `BaseJpaRepository`, `Specs`, `Pages`, `SortWhitelist` |
 | `security` | permission matrix **and** row-level `DataScope` — `ScopedEntity` + `ScopedJpaRepository`; permissions resolved per request, not read from the token (ADR-0008) |

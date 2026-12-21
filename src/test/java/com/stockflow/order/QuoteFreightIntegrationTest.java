@@ -84,6 +84,8 @@ class QuoteFreightIntegrationTest {
                 false, null)).addressId();
         CustomerSkuRows.Issued issued = CustomerSkuRows.issue(jdbc, tx, entityManager, customerId, 10);
         sku = issued.sku();
+        // B2.3: a cost to price the quote from, below every price these tests type.
+        com.stockflow.support.CostSheetRows.cover(jdbc, tx, entityManager, sku);
         tx.executeWithoutResult(s -> jdbc.update("UPDATE inventory.uom_conversions SET length_cm = 50, width_cm = 40, "
                 + "height_cm = 30, weight_kg = 6.5 WHERE id = ?", issued.uomConversionId()));
     }

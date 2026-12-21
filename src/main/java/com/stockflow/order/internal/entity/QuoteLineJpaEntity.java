@@ -15,6 +15,7 @@ import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -31,6 +32,10 @@ import java.util.UUID;
 @Table(name = "quote_line", schema = "ordering")
 public class QuoteLineJpaEntity {
 
+    /**
+     * A price break, with the band it was sent with (B2.3, THIET-KE c.9): the band columns are all null on a draft, a
+     * KEEP line and a legacy line ({@code ck_quote_price_tier_band_all}), all set from the send on.
+     */
     @Embeddable
     public static class Tier {
 
@@ -40,6 +45,19 @@ public class QuoteLineJpaEntity {
         @Column(name = "unit_price", nullable = false, precision = 19, scale = 4)
         private BigDecimal unitPrice;
 
+        @Column(name = "cost_sheet_id") private UUID costSheetId;
+        @Column(name = "cost_break_cartons") private Integer costBreakCartons;
+        @Column(name = "unit_cost", precision = 19, scale = 0) private BigDecimal unitCost;
+        @Column(name = "min_markup_percent", precision = 6, scale = 2) private BigDecimal minMarkupPercent;
+        @Column(name = "target_markup_percent", precision = 6, scale = 2) private BigDecimal targetMarkupPercent;
+        @Column(name = "floor_unit_price", precision = 19, scale = 0) private BigDecimal floorUnitPrice;
+        @Column(name = "suggested_unit_price", precision = 19, scale = 0) private BigDecimal suggestedUnitPrice;
+        @Column(name = "suggested_price_step") private Integer suggestedPriceStep;
+        @Column(name = "band_layer", length = 16) private String bandLayer;
+        @Column(name = "print_product_type_id") private UUID printProductTypeId;
+        @Column(name = "price_zone", length = 24) private String priceZone;
+        @Column(name = "band_snapshot_at") private Instant bandSnapshotAt;
+
         protected Tier() {
         }
 
@@ -48,8 +66,68 @@ public class QuoteLineJpaEntity {
             this.unitPrice = unitPrice;
         }
 
+        /** A break with its band; every band argument null for none. */
+        public Tier(int minQuantity, BigDecimal unitPrice, UUID costSheetId, Integer costBreakCartons,
+                    BigDecimal unitCost, BigDecimal minMarkupPercent, BigDecimal targetMarkupPercent,
+                    BigDecimal floorUnitPrice, BigDecimal suggestedUnitPrice, Integer suggestedPriceStep,
+                    String bandLayer, UUID printProductTypeId, String priceZone, Instant bandSnapshotAt) {
+            this(minQuantity, unitPrice);
+            this.costSheetId = costSheetId;
+            this.costBreakCartons = costBreakCartons;
+            this.unitCost = unitCost;
+            this.minMarkupPercent = minMarkupPercent;
+            this.targetMarkupPercent = targetMarkupPercent;
+            this.floorUnitPrice = floorUnitPrice;
+            this.suggestedUnitPrice = suggestedUnitPrice;
+            this.suggestedPriceStep = suggestedPriceStep;
+            this.bandLayer = bandLayer;
+            this.printProductTypeId = printProductTypeId;
+            this.priceZone = priceZone;
+            this.bandSnapshotAt = bandSnapshotAt;
+        }
+
+        /**
+         * Whether {@code other} holds the same break and band: a save that changes neither leaves the rows alone, one
+         * that takes or clears a band rewrites them (the send stores the band with no other change).
+         */
+        boolean sameAs(Tier other) {
+            return minQuantity == other.minQuantity && unitPrice.compareTo(other.unitPrice) == 0
+                    && java.util.Objects.equals(costSheetId, other.costSheetId)
+                    && java.util.Objects.equals(costBreakCartons, other.costBreakCartons)
+                    && same(unitCost, other.unitCost) && same(minMarkupPercent, other.minMarkupPercent)
+                    && same(targetMarkupPercent, other.targetMarkupPercent)
+                    && same(floorUnitPrice, other.floorUnitPrice) && same(suggestedUnitPrice, other.suggestedUnitPrice)
+                    && java.util.Objects.equals(suggestedPriceStep, other.suggestedPriceStep)
+                    && java.util.Objects.equals(bandLayer, other.bandLayer)
+                    && java.util.Objects.equals(printProductTypeId, other.printProductTypeId)
+                    && java.util.Objects.equals(priceZone, other.priceZone)
+                    && (bandSnapshotAt == null ? other.bandSnapshotAt == null
+                            : other.bandSnapshotAt != null && micros(bandSnapshotAt) == micros(other.bandSnapshotAt));
+        }
+
+        /** To the microsecond, as timestamptz keeps it: a band read back is the band written. */
+        private static long micros(Instant at) {
+            return at.getEpochSecond() * 1_000_000 + at.getNano() / 1_000;
+        }
+
+        private static boolean same(BigDecimal a, BigDecimal b) {
+            return a == null ? b == null : b != null && a.compareTo(b) == 0;
+        }
+
         public int getMinQuantity() { return minQuantity; }
         public BigDecimal getUnitPrice() { return unitPrice; }
+        public UUID getCostSheetId() { return costSheetId; }
+        public Integer getCostBreakCartons() { return costBreakCartons; }
+        public BigDecimal getUnitCost() { return unitCost; }
+        public BigDecimal getMinMarkupPercent() { return minMarkupPercent; }
+        public BigDecimal getTargetMarkupPercent() { return targetMarkupPercent; }
+        public BigDecimal getFloorUnitPrice() { return floorUnitPrice; }
+        public BigDecimal getSuggestedUnitPrice() { return suggestedUnitPrice; }
+        public Integer getSuggestedPriceStep() { return suggestedPriceStep; }
+        public String getBandLayer() { return bandLayer; }
+        public UUID getPrintProductTypeId() { return printProductTypeId; }
+        public String getPriceZone() { return priceZone; }
+        public Instant getBandSnapshotAt() { return bandSnapshotAt; }
     }
 
     @Id
@@ -224,12 +302,14 @@ public class QuoteLineJpaEntity {
         this.acceptedUnitPrice = acceptedUnitPrice;
     }
 
-    /** Rewrites the tiers only when they changed, so saving the quote for another reason leaves their rows alone. */
+    /**
+     * Rewrites the tiers only when they changed - a price, or a band taken or cleared - so saving the quote for another
+     * reason leaves their rows alone (once the quote is not a draft, tg_quote_price_tier_band_frozen refuses any rewrite).
+     */
     private void replaceTiers(List<Tier> next) {
         boolean same = next.size() == tiers.size();
         for (int i = 0; same && i < next.size(); i++) {
-            same = next.get(i).getMinQuantity() == tiers.get(i).getMinQuantity()
-                    && next.get(i).getUnitPrice().compareTo(tiers.get(i).getUnitPrice()) == 0;
+            same = next.get(i).sameAs(tiers.get(i));
         }
         if (!same) {
             this.tiers.clear();

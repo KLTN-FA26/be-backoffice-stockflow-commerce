@@ -37,10 +37,14 @@ BEGIN
 END $$;
 
 -- The production order replaced: a demo one whose sales order is signed and ships from a warehouse, and one of its
--- lines. Its draft copies are drawn up for the same batch, received where the order ships.
+-- lines. Its draft copies are drawn up for the same batch, received where the order ships, printing with a live set
+-- of the line's SKU (the set the old line names may have been replaced since: V20270420002890).
 CREATE TEMP TABLE base ON COMMIT DROP AS
 SELECT p.id AS po, p.code, p.sales_order_id, p.delivery_batch_id, p.customer_id, p.producer_id,
-       o.shipping_warehouse_id, l.order_line_id, l.sku, l.units_per_carton, l.design_snapshot_id, l.print_file_checksum
+       o.shipping_warehouse_id, l.order_line_id, l.sku, l.units_per_carton, l.design_snapshot_id, l.print_file_checksum,
+       (SELECT s.id FROM ordering.plate_set_sku k JOIN ordering.plate_set s ON s.id = k.plate_set_id
+         WHERE k.sku = l.sku AND s.status <> 'RETIRED'
+         ORDER BY (s.holder_producer_id IS NOT DISTINCT FROM p.producer_id) DESC, s.id LIMIT 1) AS plate_set_id
   FROM ordering.production_order p
   JOIN ordering.customer_order o ON o.id = p.sales_order_id
   JOIN LATERAL (SELECT * FROM ordering.production_order_line x WHERE x.production_order_id = p.id
@@ -92,9 +96,9 @@ CREATE FUNCTION pg_temp.draft(po_id UUID, po_code TEXT, po_kind TEXT, replaces U
 $$;
 CREATE FUNCTION pg_temp.line(po_id UUID, cartons INTEGER) RETURNS void LANGUAGE sql AS $$
     INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku, cartons, units_per_carton,
-                                                design_snapshot_id, print_file_checksum)
+                                                design_snapshot_id, print_file_checksum, plate_set_id)
     SELECT gen_random_uuid(), po_id, order_line_id, sku, cartons, units_per_carton, design_snapshot_id,
-           print_file_checksum
+           print_file_checksum, plate_set_id
       FROM base
 $$;
 CREATE FUNCTION pg_temp.write_off(po_id UUID, adjustment TEXT) RETURNS void LANGUAGE sql AS $$

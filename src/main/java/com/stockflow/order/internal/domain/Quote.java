@@ -27,10 +27,11 @@ import java.util.UUID;
  * customer's own SKUs, which replaces every line; anything else about it ends as its status allows (cancelled,
  * expired).</p>
  *
- * <p>A draft priced too far below its reference waits for the Sales Manager (kltn-docs 14 BR-10 as changed on
- * 2026-11-26): {@link #submitForPriceReview} keeps it a DRAFT - so the customer, who never sees a draft, sees nothing of
+ * <p>A draft with a price below its floor waits for the Sales Manager (kltn-docs 14 BR-10 as changed on 2026-11-26;
+ * B2.3): {@link #submitForPriceReview} keeps it a DRAFT - so the customer, who never sees a draft, sees nothing of
  * it - and locks it; {@link #approvePrice} sends it, {@link #rejectPrice} and {@link #withdrawPriceReview} hand it back
- * to Sales. Which prices need it is the service's to measure ({@code QuotePriceCheck}); the quote only holds the state.</p>
+ * to Sales. Which prices need it is the service's to measure ({@code QuoteFloorCheck}); the quote holds the state and
+ * the bands each break was sent with ({@link #takeBands}).</p>
  *
  * <p>Every method checks before it changes anything, so a refused call leaves the quote as it was. The
  * CHECK constraints of {@code ordering.quote} mirror each invariant here.</p>
@@ -97,6 +98,12 @@ public final class Quote {
         public Offer(Instant validUntil, String terms, java.time.LocalDate requestedDeliveryDate,
                      List<QuoteLine> lines) {
             this(validUntil, terms, requestedDeliveryDate, lines, List.of());
+        }
+
+        /** The same offer with {@code fees} instead of its own (B2.5: the plate charges taken or cleared). */
+        public Offer withFees(List<QuoteFee> fees) {
+            return new Offer(validUntil, terms, requestedDeliveryDate, lines, fees, plannedDeliveryBatches,
+                    deliveryProvinceCode, deliveryProvinceName, deliveryAddress, originWarehouseId);
         }
 
         /** An offer without a requested delivery date. */
@@ -642,16 +649,122 @@ public final class Quote {
         clearRevisionCause();
     }
 
-    /** 14 BR-10: the Sales Manager rejected the prices; the draft is Sales' to edit again. */
+    /** 14 BR-10: the Sales Manager rejected the prices; the draft is Sales' to edit again, its bands cleared. */
     public void rejectPrice() {
         requirePriceReview();
         priceReviewPending = false;
+        clearBands();
     }
 
-    /** 14 BR-10: Sales takes the draft back from the Sales Manager to change it. */
+    /** 14 BR-10: Sales takes the draft back from the Sales Manager to change it, its bands cleared. */
     public void withdrawPriceReview() {
         requirePriceReview();
         priceReviewPending = false;
+        clearBands();
+    }
+
+    /**
+     * B2.3: the band each break is sent with (THIET-KE c.9), by line id then by the break's first carton - taken while
+     * the quote is still a DRAFT not waiting for review, and stored before its status moves
+     * ({@code tg_quote_send_ready} reads them at that move; the breaks are frozen after it). A line not named takes
+     * none: a KEEP line of a supplement, which is not measured.
+     */
+    public void takeBands(Map<UUID, Map<Integer, BandSnapshot>> byLine) {
+        Objects.requireNonNull(byLine, "byLine");
+        requireStatus(QuoteStatus.DRAFT, "send");
+        requireNoPriceReview("sent");
+        for (QuoteLine line : offer.lines()) {
+            line.takeBands(byLine.getOrDefault(line.id(), Map.of()));
+        }
+    }
+
+    /**
+     * B2.5 (THIET-KE c.13): the plate set each plate fee is charged for, by fee id, taken with the bands - while the
+     * quote is a DRAFT not waiting for review, stored before its status moves ({@code tg_quote_send_ready} reads them).
+     * A fee not named takes none: one a supplement carries from its order, or one of a SKU no plate set makes yet.
+     */
+    public void takePlateCharges(Map<UUID, QuoteFee.PlateCharge> byFee) {
+        Objects.requireNonNull(byFee, "byFee");
+        requireStatus(QuoteStatus.DRAFT, "send");
+        requireNoPriceReview("sent");
+        offer = offer.withFees(offer.fees().stream().map(fee -> fee.withPlate(byFee.get(fee.id()))).toList());
+    }
+
+    /**
+     * SOAT-CODE-8 #2: each plate fee Sales left as prefilled takes what its plates cost now ({@code floorBySku}, the
+     * plate fee rule's floor), before the quote is sent - a cost the coordinator corrected since the draft was edited
+     * reaches the quote; a fee Sales typed is kept and judged against the new floor. On a DRAFT not waiting for review.
+     */
+    public void followPlateCosts(Map<String, java.math.BigDecimal> floorBySku) {
+        Objects.requireNonNull(floorBySku, "floorBySku");
+        requireStatus(QuoteStatus.DRAFT, "send");
+        requireNoPriceReview("sent");
+        offer = offer.withFees(offer.fees().stream().map(fee -> fee.kind() == com.stockflow.order.api.FeeKind.PLATE_FEE
+                && fee.sku() != null ? fee.followingFloor(floorBySku.get(fee.sku().code())) : fee).toList());
+    }
+
+    /**
+     * SOAT-CODE-12 F4 (QUYET-DINH-16-12 C5): at the approval each plate fee Sales left as prefilled follows the makings
+     * still to charge ({@code floorBySku}: what they cost now) - another order may have carried one meanwhile, or the
+     * coordinator corrected a cost, and the customer is charged what is still owed. A fee Sales typed is kept, and judged
+     * against the floor of the makings still to charge. A fee with no making left is not dropped here: the approval
+     * measures the breaks Sales submitted, so the manager returns the quote instead (QuoteService.approvePrice). On a
+     * DRAFT waiting for review, before {@link #retakeBands}.
+     */
+    public void followPlateFeesAtApproval(Map<String, java.math.BigDecimal> floorBySku) {
+        Objects.requireNonNull(floorBySku, "floorBySku");
+        requireStatus(QuoteStatus.DRAFT, "approve");
+        requirePriceReview();
+        offer = offer.withFees(offer.fees().stream()
+                .map(fee -> fee.kind() == com.stockflow.order.api.FeeKind.PLATE_FEE && fee.sku() != null
+                        ? fee.followingFloor(floorBySku.get(fee.sku().code())) : fee)
+                .toList());
+    }
+
+    /**
+     * Owner decision D1: the bands and plate charges measured again at the approval, in place of those taken at the
+     * submission - while the quote still waits for review, a DRAFT, and stored before {@link #approvePrice} moves its
+     * status (the freeze triggers refuse them on a quote that is not a draft). Only the bands move: the breaks, their
+     * prices and the fees' amounts are what was submitted.
+     */
+    public void retakeBands(Map<UUID, Map<Integer, BandSnapshot>> byLine, Map<UUID, QuoteFee.PlateCharge> byFee) {
+        Objects.requireNonNull(byLine, "byLine");
+        Objects.requireNonNull(byFee, "byFee");
+        requireStatus(QuoteStatus.DRAFT, "approve");
+        requirePriceReview();
+        for (QuoteLine line : offer.lines()) {
+            line.takeBands(byLine.getOrDefault(line.id(), Map.of()));
+        }
+        offer = offer.withFees(offer.fees().stream().map(fee -> fee.withPlate(byFee.get(fee.id()))).toList());
+    }
+
+    /**
+     * B2.3 (KE-HOACH 3.5): a line still unpriced takes its suggested price once its SKU has a cost - on a draft not
+     * waiting for approval only; a line Sales priced is never touched.
+     *
+     * @return whether the line was priced (false: it is priced already, or not on the quote)
+     */
+    public boolean priceUnpricedLine(UUID lineId, PriceTier tier) {
+        requireStatus(QuoteStatus.DRAFT, "price");
+        requireNoPriceReview("priced");
+        for (QuoteLine line : offer.lines()) {
+            if (line.id().equals(lineId) && !line.priced() && !line.legacy()) {
+                line.priceFrom(tier);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The bands cleared: the quote is a draft again - reopened, taken back, its review rejected or withdrawn - and is
+     * measured afresh against the costs and the policy of its next send (BR-Q12: a draft follows a change at once).
+     */
+    private void clearBands() {
+        offer.lines().forEach(QuoteLine::clearBands);
+        if (offer.fees().stream().anyMatch(fee -> fee.plate() != null)) {
+            offer = offer.withFees(offer.fees().stream().map(fee -> fee.withPlate(null)).toList());
+        }
     }
 
     /**
@@ -859,6 +972,7 @@ public final class Quote {
         respondedBy = null;
         customerFeedback = null;
         offer.lines().forEach(QuoteLine::clearAcceptance);
+        clearBands();
         revisionCause = RevisionCause.CUSTOMER_CHANGES;
         revisionNote = null;
     }
@@ -886,6 +1000,7 @@ public final class Quote {
         move(QuoteStatus.DRAFT, "withdraw");
         revision = Math.incrementExact(revision);
         offer.lines().forEach(QuoteLine::clearAcceptance);
+        clearBands();
         revisionCause = RevisionCause.SALES_WITHDRAWN;
         revisionNote = text;
     }
@@ -956,6 +1071,52 @@ public final class Quote {
 
     /** §6: the order lines a supplement removes; empty on a standard quote. */
     public List<QuoteLineRemoval> removals() { return removals; }
+
+    /**
+     * B3.1 (BR-Q23; THIET-KE c.11): the earlier quote or order of the same customer a new draft was drawn up again from
+     * ("Báo giá lại") - exactly one of the two. {@code ck_quote_requote_source} says it again.
+     */
+    public record RequotedFrom(UUID quoteId, UUID orderId) {
+
+        public RequotedFrom {
+            if ((quoteId == null) == (orderId == null)) {
+                throw new IllegalArgumentException("A quote is drawn up again from one quote or one order");
+            }
+        }
+
+        public static RequotedFrom quote(UUID quoteId) {
+            return new RequotedFrom(Objects.requireNonNull(quoteId, "quoteId"), null);
+        }
+
+        public static RequotedFrom order(UUID orderId) {
+            return new RequotedFrom(null, Objects.requireNonNull(orderId, "orderId"));
+        }
+    }
+
+    /** B3.1: null unless the quote was drawn up again from an earlier one. */
+    private RequotedFrom requotedFrom;
+
+    /** B3.1: where the quote was drawn up again from; null for a quote drawn up afresh. */
+    public RequotedFrom requotedFrom() { return requotedFrom; }
+
+    /**
+     * B3.1: names the source a new draft was drawn up again from - and the source a quote read back carries. Set once,
+     * never changed ({@code tg_quote_requote_source_fixed}); a supplement is never one, nor is a quote its own source.
+     */
+    public Quote requotedFrom(RequotedFrom from) {
+        Objects.requireNonNull(from, "from");
+        if (requotedFrom != null && !requotedFrom.equals(from)) {
+            throw new IllegalStateException("Quote " + quoteNumber + " was drawn up again from another source");
+        }
+        if (supplement != null) {
+            throw new IllegalArgumentException("A supplement is not drawn up again from a quote or an order");
+        }
+        if (id.equals(from.quoteId())) {
+            throw new IllegalArgumentException("A quote is not drawn up again from itself");
+        }
+        this.requotedFrom = from;
+        return this;
+    }
 
     /** ACCEPTED → CONVERTED: the one sales order this quote became. */
     public void convert(UUID orderId, Instant now) {

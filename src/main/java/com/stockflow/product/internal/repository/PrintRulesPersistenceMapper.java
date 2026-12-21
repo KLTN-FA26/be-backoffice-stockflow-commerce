@@ -1,5 +1,6 @@
 package com.stockflow.product.internal.repository;
 
+import com.stockflow.product.internal.domain.PlateLife;
 import com.stockflow.product.internal.domain.PrintCellValues;
 import com.stockflow.product.internal.domain.PrintMethod;
 import com.stockflow.product.internal.domain.PrintMethodRule;
@@ -42,7 +43,8 @@ public final class PrintRulesPersistenceMapper {
                 row.isWhiteInk(), row.isWhiteCounts(), row.isWhiteUnderbase(), row.getToneMode(), row.getMinLineMm(),
                 row.getMinTextPt(), row.getMinReverseLineMm(), row.getMinReverseTextPt(), row.isSpecialInks(),
                 row.getOverLimitPolicy(), row.getTaperedCupArtwork(), row.getCustomerNote(), row.getSortOrder(),
-                row.getMinOrderQuantity(), row.getLeadTimeDays());
+                row.getMinOrderQuantity(), row.getLeadTimeDays(),
+                new PlateLife(row.getPlateReuse(), row.getPlateIdleMonths(), row.getPlateLifeUnits()));
         return new PrintMethod(row.getId(), row.getCode(), spec, row.getStatus(), row.getVersion(),
                 row.getCells().stream().map(PrintRulesPersistenceMapper::toDomain).toList());
     }
@@ -93,6 +95,7 @@ public final class PrintRulesPersistenceMapper {
                 s.specialInks(), s.overLimitPolicy(), s.taperedCupArtwork(), s.customerNote(), method.status(),
                 s.sortOrder());
         row.applyTerms(s.minOrderQuantity(), s.leadTimeDays());
+        row.applyPlateLife(s.plateLife().reuse(), s.plateLife().idleMonths(), s.plateLife().lifeUnits());
     }
 
     private static void apply(PrintCellValues v, PrintMethodRuleJpaEntity row) {

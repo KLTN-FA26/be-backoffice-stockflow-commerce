@@ -70,18 +70,20 @@ final class QuoteWebMapper {
                 q.createdAt(), q.createdBy(), q.version(), q.customerName(), q.customerCode(), q.sentByName(),
                 q.respondedByName(), q.priceReviewPending(),
                 q.priceReview() == null ? null : new QuoteResponse.PriceReview(q.priceReview().id(),
-                        q.priceReview().revision(), q.priceReview().outcome(), q.priceReview().thresholdPercent(),
-                        q.priceReview().submittedAt(), q.priceReview().submittedBy(),
-                        q.priceReview().submittedByName(), q.priceReview().decidedAt(), q.priceReview().decidedBy(),
-                        q.priceReview().decidedByName(), q.priceReview().reason(),
-                        checkLines(q.priceReview().lines())),
-                q.priceCheck() == null ? null : new QuoteResponse.PriceCheck(q.priceCheck().thresholdPercent(),
-                        q.priceCheck().needsApproval(), checkLines(q.priceCheck().lines())),
+                        q.priceReview().revision(), q.priceReview().outcome(), q.priceReview().submittedAt(),
+                        q.priceReview().submittedBy(), q.priceReview().submittedByName(), q.priceReview().dueAt(),
+                        q.priceReview().decidedAt(), q.priceReview().decidedBy(), q.priceReview().decidedByName(),
+                        q.priceReview().reason(), checkLines(q.priceReview().lines())),
+                q.priceCheck() == null ? null : new QuoteResponse.PriceCheck(q.priceCheck().needsApproval(),
+                        q.priceCheck().ready(), q.priceCheck().snapshot(), checkLines(q.priceCheck().lines()),
+                        q.priceCheck().plateFees().stream().map(p -> new QuoteResponse.PlateFeeCheck(p.sku(),
+                                p.decision(), p.reason(), p.floorAmount(), p.prefillAmount(), p.amount(), p.verdict(),
+                                p.needsApproval(), p.cause(), p.plateStatus(), p.keepUntil())).toList()),
                 q.plannedDeliveryBatches(), q.deliveryProvinceCode(), q.deliveryProvinceName(), q.deliveryAddressId(),
                 address(q.deliveryAddress()), q.originWarehouseId(), q.originWarehouseName(), q.shippingFeeDerived(),
                 freight(q.freight()), q.projectId(), q.projectName(), q.noProject(), q.revising(), q.revisionCause(),
                 q.revisionNote(), q.pendingMergeAsks(), q.supplement(), shippingFeeDetail(q.shippingFeeDetail()),
-                q.pendingMergeAskCount(), q.baseQuotePendingMergeAsks());
+                q.pendingMergeAskCount(), q.baseQuotePendingMergeAsks(), q.requotedFrom());
     }
 
     private static QuoteResponse.ShippingFeeDetail shippingFeeDetail(Quotes.ShippingFeeDetail d) {
@@ -107,8 +109,8 @@ final class QuoteWebMapper {
     private static List<QuoteResponse.PriceCheckLine> checkLines(List<Quotes.PriceCheckLine> lines) {
         return lines.stream().map(line -> new QuoteResponse.PriceCheckLine(line.lineNo(), line.sku(), line.cartons(),
                 line.needsApproval(), line.tiers().stream().map(tier -> new QuoteResponse.PriceCheckTier(
-                        tier.minQuantity(), tier.unitPrice(), tier.referencePrice(), tier.source(),
-                        tier.discountPercent(), tier.needsApproval())).toList())).toList();
+                        tier.minQuantity(), tier.unitPrice(), tier.floorUnitPrice(), tier.suggestedUnitPrice(),
+                        tier.costValidUntil(), tier.verdict(), tier.needsApproval())).toList())).toList();
     }
 
     static QuoteRowResponse toResponse(Quotes.Row r) {

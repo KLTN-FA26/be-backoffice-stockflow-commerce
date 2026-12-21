@@ -4,6 +4,7 @@ import com.stockflow.common.audit.AuditAction;
 import com.stockflow.common.audit.Auditable;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
+import com.stockflow.contracts.CustomerSkuStatusChanged;
 import com.stockflow.product.api.CustomerSku;
 import com.stockflow.product.api.CustomerSkus;
 import com.stockflow.product.api.ProductStatus;
@@ -16,10 +17,12 @@ import com.stockflow.product.internal.repository.CustomerSkuJpaRepository;
 import com.stockflow.product.internal.repository.ProductChangeLogRepository;
 import com.stockflow.product.internal.repository.ProductJpaRepository;
 import com.stockflow.product.internal.repository.VariantJpaRepository;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -45,11 +48,13 @@ public class CustomerSkuLifecycleService {
     private final ProductJpaRepository products;
     private final ProductChangeLogRepository history;
     private final CustomerSkus reads;
+    private final ApplicationEventPublisher events;
     private final Clock clock;
 
     public CustomerSkuLifecycleService(CustomerSkuJpaRepository customerSkus, VariantJpaRepository variants,
                                        ProductJpaRepository products, ProductChangeLogRepository history,
-                                       CustomerSkus reads, Clock clock) {
+                                       CustomerSkus reads, ApplicationEventPublisher events, Clock clock) {
+        this.events = events;
         this.customerSkus = customerSkus;
         this.variants = variants;
         this.products = products;
@@ -109,10 +114,16 @@ public class CustomerSkuLifecycleService {
             throw new BusinessException(ErrorCode.INVALID_CUSTOMER_SKU_TRANSITION,
                     "Customer SKU %s cannot go from %s to %s".formatted(sku.getSku(), from, target));
         }
-        sku.moveTo(target, clock.instant());
+        Instant now = clock.instant();
+        sku.moveTo(target, now);
         customerSkus.saveAndFlush(sku);
         history.record(sku.getProductId(), ProductChangeType.VARIANT_STATUS, sku.getId(), from.name(), target.name(),
                 null, List.of());
+        if (target != CustomerSkuStatus.ACTIVE) {
+            // Off sale: order retires the plate sets only this SKU printed with (SOAT-THIET-KE #9), after commit.
+            events.publishEvent(new CustomerSkuStatusChanged(sku.getId(), sku.getSku(), sku.getCustomerId(),
+                    target.name(), now));
+        }
         return reads.findById(sku.getId()).orElseThrow();
     }
 }

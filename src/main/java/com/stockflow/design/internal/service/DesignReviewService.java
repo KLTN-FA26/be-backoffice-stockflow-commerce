@@ -39,6 +39,7 @@ import com.stockflow.design.internal.repository.DesignDocumentJpaRepository;
 import com.stockflow.design.internal.repository.DesignDraftJpaRepository;
 import com.stockflow.design.internal.repository.DesignSnapshotJpaRepository;
 import com.stockflow.inventory.api.UomConversion;
+import com.stockflow.design.spi.PlateSets;
 import com.stockflow.inventory.api.UomConversionService;
 import com.stockflow.product.api.CustomerSku;
 import com.stockflow.product.api.CustomerSkus;
@@ -61,6 +62,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
@@ -122,10 +124,11 @@ public class DesignReviewService {
     private final Clock clock;
     private final PrintRules printRules;
     private final DesignReturns returns;
-
-    @SuppressWarnings("java:S107")
+    /** {@code order}'s plate sets; absent only in a test that starts the design module alone. */
+    private final ObjectProvider<PlateSets> plateSets;
     private final com.stockflow.identity.api.IdentityService identities;
 
+    @SuppressWarnings("java:S107")
     public DesignReviewService(DesignDraftJpaRepository drafts, DesignDocumentJpaRepository documents,
                                DesignAssetJpaRepository assets, DesignArtifactJpaRepository artifacts,
                                DesignSnapshotJpaRepository snapshots, DesignDecisionJpaRepository decisions,
@@ -136,7 +139,9 @@ public class DesignReviewService {
                                DesignProjectQuoteRequestService projectQuoteRequests, DesignReviewRounds reviewRounds,
                                DesignSourceFileService sourceFiles, EntityManager entityManager,
                                TransactionOperations tx, Clock clock, PrintRules printRules,
-                               DesignReturns returns, com.stockflow.identity.api.IdentityService identities) {
+                               DesignReturns returns, ObjectProvider<PlateSets> plateSets,
+                               com.stockflow.identity.api.IdentityService identities) {
+        this.plateSets = plateSets;
         this.identities = identities;
         this.printRules = printRules;
         this.returns = returns;
@@ -176,9 +181,37 @@ public class DesignReviewService {
      * why a design over its colour limit is approved, required exactly then and only under a {@code REVIEW} rule
      * ({@link DesignSnapshotPrint#confirmed}). Frozen into the snapshot and printed on the production instruction.
      */
-    public record Confirmation(Integer colourCount, Integer plateCount, String overLimitReason) {
-        /** Nothing typed: the machine's colours and the derived plates, within the limit. */
-        public static final Confirmation AS_COUNTED = new Confirmation(null, null, null);
+    public record Confirmation(Integer colourCount, Integer plateCount, String overLimitReason, Plates plates) {
+        /** Nothing typed and no plates chosen: refused by an approval, which needs {@link #plates}. */
+        public static final Confirmation AS_COUNTED = new Confirmation(null, null, null, null);
+
+        /** The machine's colours and the derived plates, within the limit, with the plates chosen. */
+        public static Confirmation asCounted(Plates plates) {
+            return new Confirmation(null, null, null, plates);
+        }
+    }
+
+    /**
+     * The coordinator's plate choice (KE-HOACH 3.11.3; LUONG-NGHIEP-VU 4.1), written by {@code order} with the SKU.
+     *
+     * @param cost          NEW, PARTIAL, PER_RUN: whole dong above 0; REUSE_PARENT: none
+     * @param partialPlates PARTIAL: the plates made again; null for every plate
+     */
+    public record Plates(PlateSets.Choice choice, java.math.BigDecimal cost, Integer partialPlates) {
+    }
+
+    /**
+     * What the coordinator may choose for the plates of a design waiting for review ({@code GET
+     * /designs/{id}/plate-options}): read without a lock, answered again by the approval.
+     */
+    public PlateSets.Options plateOptions(UUID id) {
+        DesignDraftJpaEntity draft = drafts.findById(id).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        PlateSets sets = plateSets.getIfAvailable();
+        if (draft.getStatus() != DesignStatus.PENDING_REVIEW || draft.getTemplateId() == null || sets == null
+                || draft.getPrintMethodCode() == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND);
+        }
+        return sets.optionsFor(draft.getPrintMethodCode(), draft.getParentSnapshotId());
     }
 
     /**
@@ -291,6 +324,7 @@ public class DesignReviewService {
         // Checked before the slow stamping, and again under the lock: the rule, and what the coordinator confirms.
         PrintRules.Rule rule = printRuleToApprove(draft);
         confirmedPrint(draft, rule, template, layout.getDocument(), confirmation);
+        requirePlateChoice(draft, confirmation.plates());
         for (DesignArtifactRole role : SUBMITTED) {
             DesignArtifactJpaEntity file = submitted.get(role) == null ? null
                     : artifacts.findById(submitted.get(role)).orElse(null);
@@ -378,6 +412,14 @@ public class DesignReviewService {
             throw new BusinessException(ErrorCode.CONFLICT,
                     "The customer's SKU changed while the design was being approved; approve it again");
         }
+        // Born with its plate set (SOAT-THIET-KE #3): order writes the choice in this transaction, checking it again.
+        PlateSets sets = plateSets.getIfAvailable();
+        if (sets != null) {
+            Plates plates = approval.confirmation().plates();
+            sets.record(new PlateSets.RecordPlates(issued.id(), issued.sku(), snapshotId, approvedPrint.methodCode(),
+                    approvedPrint.plateCount(), draft.getParentSnapshotId(), plates.choice(), plates.cost(),
+                    plates.partialPlates(), actor));
+        }
 
         // From here what was approved is what is printed: no file or image of it can be overwritten or deleted for the
         // confirmed-design retention period once this commits (S3 Object Lock).
@@ -395,6 +437,27 @@ public class DesignReviewService {
         projectQuoteRequests.designApproved(id, now);
         events.publishEvent(new DesignReviewed(id, draft.getOwnerUserId(), "APPROVED", issued.sku(), now));
         return views.of(draft);
+    }
+
+    /**
+     * Refuses an approval without a plate choice, or with one not offered now (checked before the slow stamping, and
+     * again by {@code order} when it writes it).
+     */
+    private void requirePlateChoice(DesignDraftJpaEntity draft, Plates plates) {
+        PlateSets sets = plateSets.getIfAvailable();
+        if (sets == null) {
+            return;
+        }
+        if (plates == null || plates.choice() == null) {
+            throw new BusinessException(ErrorCode.PLATE_CHOICE_REQUIRED, "Choose the plates of the design first");
+        }
+        PlateSets.Options options = sets.optionsFor(draft.getPrintMethodCode(), draft.getParentSnapshotId());
+        if (!options.allows(plates.choice())) {
+            String reason = options.refused().getOrDefault(plates.choice(), "NOT_OFFERED");
+            throw new BusinessException(ErrorCode.PLATE_CHOICE_NOT_ALLOWED, "Plate choice " + plates.choice()
+                    + " is not available: " + reason, List.of(),
+                    Map.of("reason", reason, "choice", plates.choice().name()));
+        }
     }
 
     /**

@@ -58,6 +58,10 @@ interface OrderJpaRepository extends ScopedJpaRepository<OrderJpaEntity> {
             """)
     List<OrderJpaEntity> findAllByIdWithLines(@Param("ids") Collection<UUID> ids);
 
+    /** The warehouse of each order named that has one: {@code [id, warehouseId]} pairs, nothing else read. */
+    @Query("select o.id, o.warehouseId from OrderJpaEntity o where o.id in :ids and o.warehouseId is not null")
+    List<Object[]> warehouseIdsOf(@Param("ids") Collection<UUID> ids);
+
     /** Fills the fee lines of the orders already read: a second fetch, as lines and fees are two bags. */
     @Query("select distinct o from OrderJpaEntity o left join fetch o.fees where o.id in :ids")
     List<OrderJpaEntity> fetchFees(@Param("ids") Collection<UUID> ids);

@@ -184,12 +184,12 @@ SELECT pg_temp.expect_fail('a MAKE_UP names its card',
     $$UPDATE po SET shortfall_card_id = NULL; INSERT INTO ordering.production_order SELECT * FROM po$$);
 SELECT pg_temp.expect_fail('a MAKE_UP makes no more cartons than its card misses',
     $$INSERT INTO ordering.production_order SELECT * FROM po;
-      INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku, cartons, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons)
-      SELECT id, production_order_id, order_line_id, sku, 3, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons FROM pol$$);
+      INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku, cartons, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons, plate_set_id)
+      SELECT id, production_order_id, order_line_id, sku, 3, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons, plate_set_id FROM pol$$);
 SELECT pg_temp.expect_ok('a MAKE_UP of the card''s missing cartons',
     $$INSERT INTO ordering.production_order SELECT * FROM po;
-      INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku, cartons, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons)
-      SELECT id, production_order_id, order_line_id, sku, 2, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons FROM pol$$);
+      INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku, cartons, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons, plate_set_id)
+      SELECT id, production_order_id, order_line_id, sku, 2, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons, plate_set_id FROM pol$$);
 SELECT pg_temp.expect_fail('one live MAKE_UP per card',
     $$UPDATE po SET id = gen_random_uuid(), code = 'PRD-20261212-9902';
       INSERT INTO ordering.production_order SELECT * FROM po$$);

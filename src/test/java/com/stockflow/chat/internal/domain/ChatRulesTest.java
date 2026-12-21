@@ -1,5 +1,6 @@
 package com.stockflow.chat.internal.domain;
 
+import com.stockflow.common.domain.BusinessHours;
 import com.stockflow.common.error.BusinessException;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;

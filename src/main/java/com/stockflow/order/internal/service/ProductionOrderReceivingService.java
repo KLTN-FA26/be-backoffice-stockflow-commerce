@@ -53,16 +53,19 @@ public class ProductionOrderReceivingService implements ProductionOrderReceiving
     private final OrderRepository orders;
     private final ProducerRepository producers;
     private final ProductionOrderDispatch dispatch;
+    private final PlateSetService plateSets;
     private final Clock clock;
 
     ProductionOrderReceivingService(ProductionOrderRepository productionOrders,
                                     ProductionOrderReceiptRepository receipts, OrderRepository orders,
-                                    ProducerRepository producers, ProductionOrderDispatch dispatch, Clock clock) {
+                                    ProducerRepository producers, ProductionOrderDispatch dispatch,
+                                    PlateSetService plateSets, Clock clock) {
         this.productionOrders = productionOrders;
         this.receipts = receipts;
         this.orders = orders;
         this.producers = producers;
         this.dispatch = dispatch;
+        this.plateSets = plateSets;
         this.clock = clock;
     }
 
@@ -135,6 +138,11 @@ public class ProductionOrderReceivingService implements ProductionOrderReceiving
             throw new IllegalStateException("Receipt %s of production order %s was cancelled: nothing is counted in"
                     .formatted(registered.receiptNumber(), production.code()));
         }
+        if (production.productionStartedAt() == null) {
+            // Goods before the start take it into production (SOAT-CODE-2 #1, #8): each line's set settled while it
+            // may still change, under the plate locks taken with the production order's.
+            plateSets.prepareForProduction(production.id(), production.producerId());
+        }
         production.receive(cartonsByProductionOrderLine, registered.receiptNumber(), actorId, at);
         ProductionOrder saved = productionOrders.save(production);
         receipts.settle(productionOrderId, receiptId, Status.CONFIRMED, at);
@@ -191,14 +199,24 @@ public class ProductionOrderReceivingService implements ProductionOrderReceiving
                 "Receipt %s was never opened against production order %s".formatted(receiptId, production.code())));
     }
 
-    /** The sales order locked, then the production order locked and read fresh: the order every write locks in. */
+    /**
+     * The sales order locked, then the production order locked and read fresh: the order every write locks in. A
+     * production order not yet in production then has its plate locks taken (SOAT-CODE-2 #3): goods counted in may
+     * take it into production, which makes its plates - and the plate locks must come before the goods receipt, the
+     * stock and the production order's lines, never after them, or a remake moving its lines would deadlock with the
+     * confirmation (customer_order -> production_order -> plate-set:&lt;sku&gt; -> plate_set -> goods receipt -> SKU locks
+     * -> stock_package).
+     */
     private Optional<ProductionOrder> locked(UUID productionOrderId) {
         Optional<ProductionOrder> read = productionOrders.findById(productionOrderId);
         if (read.isEmpty()) {
             return Optional.empty();
         }
         orders.findByIdForUpdate(new OrderId(read.get().salesOrderId()));
-        return productionOrders.findByIdForUpdate(productionOrderId);
+        Optional<ProductionOrder> production = productionOrders.findByIdForUpdate(productionOrderId);
+        production.filter(p -> p.productionStartedAt() == null && p.status() != ProductionOrderStatus.CANCELLED
+                && p.status() != ProductionOrderStatus.CLOSED).ifPresent(p -> plateSets.lockForProduction(p.id()));
+        return production;
     }
 
     /**

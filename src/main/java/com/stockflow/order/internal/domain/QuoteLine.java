@@ -56,7 +56,8 @@ public final class QuoteLine {
     private final UUID designSnapshotId;
     private final String printSpec;
     private final int quantity;
-    private final List<PriceTier> tiers;
+    /** Replaced only to take or clear the bands of the breaks (B2.3): the prices themselves change by a revision. */
+    private List<PriceTier> tiers;
     private final String taxClass;
     private final java.math.BigDecimal taxRate;
     private Integer acceptedQuantity;
@@ -333,6 +334,42 @@ public final class QuoteLine {
         return new BusinessException(ErrorCode.QUOTE_BELOW_MOQ, english, List.of(),
                 java.util.Map.of("lineNo", lineNo, "sku", sku, "cartons", cartons, "moq", moq),
                 "refusal.quote.belowMoq", lineNo, sku, cartons, moq);
+    }
+
+    /**
+     * The bands the breaks are sent with (B2.3), by the break's first carton; a break not named keeps none. Only the
+     * bands move: the breaks and their prices stay as they are.
+     */
+    void takeBands(java.util.Map<Integer, BandSnapshot> byMinQuantity) {
+        tiers = tiers.stream().map(tier -> {
+            BandSnapshot band = byMinQuantity.get(tier.minQuantity());
+            return band == null ? tier.withoutBand() : tier.withBand(band);
+        }).toList();
+    }
+
+    /** The breaks with no band: the quote is a draft again, measured afresh at its next send. */
+    /**
+     * Prices a line still unpriced with one break from its cartons (B2.3: the suggested price, once the SKU has a cost).
+     * A line already priced keeps what Sales typed.
+     */
+    void priceFrom(PriceTier tier) {
+        Objects.requireNonNull(tier, "tier");
+        if (!tiers.isEmpty()) {
+            throw new IllegalStateException("Line " + lineNo + " is already priced");
+        }
+        if (tier.minQuantity() != quantity || tier.band() != null) {
+            throw new IllegalArgumentException("Line " + lineNo + " is priced from its own cartons, without a band");
+        }
+        tiers = List.of(tier);
+    }
+
+    void clearBands() {
+        tiers = tiers.stream().map(PriceTier::withoutBand).toList();
+    }
+
+    /** Whether a break of the line carries a band. */
+    public boolean banded() {
+        return tiers.stream().anyMatch(tier -> tier.band() != null);
     }
 
     void clearAcceptance() {

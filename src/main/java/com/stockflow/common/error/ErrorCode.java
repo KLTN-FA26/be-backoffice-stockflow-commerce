@@ -48,10 +48,9 @@ public enum ErrorCode {
     /** SCRUM-461: stock, a production order, an order or a design already points at the product. */
     PRODUCT_IN_USE("The product is referenced by stock, production orders, orders or designs", 409),
     PRICE_NOT_AVAILABLE("No selling price is available for this SKU", 409),
-    CUSTOMER_PRICE_NOT_FOUND("This customer has no own price for the SKU", 404),
     /** 13 BR-04 (2026-11-26): the variant has no standard price. */
     STANDARD_PRICE_NOT_FOUND("This variant has no standard price", 404),
-    /** 13 BR-04, BR-05: a standard price is a catalogue variant's; a customer's own SKU has the customer's price. */
+    /** 13 BR-04: a standard price is a catalogue variant's; a customer's own SKU is priced from its cost (B2.4). */
     STANDARD_PRICE_VARIANT_REQUIRED("A standard price is set for a variant of the catalogue, not a customer's own SKU",
             409),
     /** P7: a customer group (customer.segment) that does not exist. */
@@ -390,11 +389,25 @@ public enum ErrorCode {
     QUOTE_SUPPLEMENT_NOT_CONVERTIBLE("A supplementary quote is applied to its order when accepted", 409),
     /** 4B-3 (kltn-docs 14 §4.1 step 3, BR-21): a line's VAT follows its product's tax class, which is not set yet. */
     QUOTE_TAX_CLASS_MISSING("A product on this quote has no tax class; set it before the quote is sent", 409),
-    /** 4B-3 (kltn-docs 14 BR-17): a SKU produced for the first time is sent with its plate fee. */
-    QUOTE_PLATE_FEE_MISSING("A SKU on this quote is produced for the first time and has no plate fee; edit the quote",
+    /** B2.5 (BR-Q24): a SKU whose order makes plates no order has paid for yet is sent with its plate fee. */
+    QUOTE_PLATE_FEE_MISSING("A SKU on this quote needs plates made and has no plate fee; edit the quote", 409),
+    /**
+     * B2.5 (BR-Q24): the plate fee is charged once per making - none for a usable set, a making another order carries,
+     * or one the company bears; also a second conversion charging the same making.
+     */
+    QUOTE_PLATE_FEE_REORDER("A SKU on this quote has a plate fee it must not carry; edit the quote and take it off",
             409),
-    /** QD4 (kltn-docs 14 BR-17): the plate is charged once; a SKU produced since the draft was edited has none. */
-    QUOTE_PLATE_FEE_REORDER("A SKU on this quote was produced before and still has a plate fee; edit the quote", 409),
+    /**
+     * QUYET-DINH-16-12 C6, SOAT-CODE-13 N1: a supplement takes off a SKU whose plate fee pays for plates already made
+     * for the order - the order owes that making for good, so the fee line stays.
+     */
+    QUOTE_SUPPLEMENT_PLATES_MADE("The plates this SKU's plate fee pays for are made: the order keeps its plate fee",
+            409),
+    /**
+     * SOAT-CODE-14 M5: a SKU leaving the order keeps its plate fee on plates a SKU the order keeps prints with, but
+     * every such SKU has a plate fee line of its own at another VAT - two fees are never summed at one rate.
+     */
+    QUOTE_SUPPLEMENT_PLATE_FEE_MOVE("No SKU the order keeps can take this SKU's plate fee at its own VAT", 409),
     /**
      * 14 BR-10 (2026-11-26): a quote waiting for the Sales Manager to approve its prices is neither edited nor sent;
      * Sales withdraws it first.
@@ -405,6 +418,72 @@ public enum ErrorCode {
     /** 14 BR-10, as a product approval (01 §2): whoever sent a quote for approval does not approve or reject it. */
     QUOTE_PRICE_REVIEW_SELF("The prices of a quote are approved by someone other than whoever sent it for approval",
             403),
+    /**
+     * Quote rework 2026-12-15 (ADR-0021, BR-Q09): a price break of a line has no price band yet - no cost sheet in force
+     * covers its cartons, or its plate remake has no cost - so the quote is drafted but neither sent nor approved.
+     * {@code details.lines[{lineNo, sku, cartons, reason}]}, reason NO_COST, COST_EXPIRED, BELOW_LOWEST_BREAK or
+     * PLATE_REMAKE_COST_MISSING. Sales see it, so the message never says "cost": the floor would give the cost away.
+     */
+    QUOTE_PRICING_NOT_READY("Some price breaks of this quote have no price band yet; it can be drafted but not sent",
+            409),
+    /** ADR-0021 (BR-Q11): approving a break priced below its cost needs a reason; only the approver sees this. */
+    QUOTE_BELOW_COST_REASON_REQUIRED("Approving a price below cost needs a reason", 400),
+    /**
+     * ADR-0021 (BR-Q02): the cartons breaks of a cost sheet are 1 to 10, each from 1 carton up, strictly increasing,
+     * each with a whole unit cost above 0. {@code details.field}.
+     */
+    COST_SHEET_BREAKS_INVALID("The carton breaks of the cost sheet are not valid", 400),
+    /** ADR-0021 (BR-Q03): a cost sheet's last day is on or after its first. */
+    COST_SHEET_VALIDITY_INVALID("The validity period of the cost sheet is not valid", 400),
+    /** ADR-0021: a cost sheet is entered only for a customer's SKU that is ACTIVE. {@code details.sku}. */
+    COST_SHEET_SKU_INACTIVE("The SKU is not active; no cost sheet can be entered for it", 409),
+    COST_SHEET_NOT_FOUND("Cost sheet not found", 404),
+    /**
+     * ADR-0021 (BR-Q06): a SKU's own band belongs to the cost sheet in force; one replaced since is kept as it was.
+     * {@code details.activeSheetId}.
+     */
+    COST_SHEET_SUPERSEDED("This cost sheet has been replaced; work on the one in force", 409),
+    /**
+     * ADR-0021 (BR-Q36, SOAT-CODE-5 F1): an extension never shortens a cost sheet; one that would end no later than the
+     * sheet it extends changes nothing and is refused. {@code details.validUntil} is the sheet's own last day.
+     */
+    COST_SHEET_EXTENSION_NOT_LATER("This cost sheet already runs at least as long as an extension would; nothing to "
+            + "extend", 409),
+    /**
+     * ADR-0021 (BR-Q05, BR-Q08): a margin pair outside 0 <= minimum <= target <= 1000, a price step not offered, a
+     * validity, notice or due time out of range, or a pair for a carton break the sheet does not have.
+     * {@code details.field}.
+     */
+    MARGIN_POLICY_INVALID("The margin policy is not valid", 400),
+    /** ADR-0021 (BR-Q06): a SKU's own price band is always set with a reason. */
+    MARGIN_OVERRIDE_REASON_REQUIRED("A SKU's own price band needs a reason", 400),
+    /**
+     * ADR-0021 (KE-HOACH 3.11.4): a design is approved with its plate choice - new plates and their cost, or the
+     * plates of the SKU it revises. {@code details.designId}.
+     */
+    PLATE_CHOICE_REQUIRED("Choose the plates for this design before approving it", 400),
+    /**
+     * ADR-0021 (3.11.4): reusing or completing the plates of an older SKU is offered only for a revision whose older
+     * SKU's plate set can still be used, and never for a print method whose plates are made for every run.
+     * {@code details.reason}.
+     */
+    PLATE_CHOICE_NOT_ALLOWED("This plate choice is not available for this design", 409),
+    /** ADR-0021 (3.11.3): the plate set is not in a state that allows this. {@code details.status}. */
+    PLATE_SET_STATE_INVALID("The plate set does not allow this in its current state", 409),
+    /** ADR-0021 (3.11.3): a plate cost negative, not whole or 0 where it must be above 0, or a reason missing. */
+    PLATE_SET_INVALID("The plate set details are not valid", 400),
+    /** ADR-0021 (3.11.8): no plate set with this id. */
+    PLATE_SET_NOT_FOUND("Plate set not found", 404),
+    /**
+     * ADR-0021 (BR-Q20): the pricing request is no longer open - priced or cancelled already. Sales see it, so the
+     * message names no cost. {@code details.status}.
+     */
+    COST_REQUEST_NOT_OPEN("This pricing request is no longer open", 409),
+    /**
+     * ADR-0021 (KE-HOACH 4.3): a quote is drawn up again only from an accepted quote or an order of the same customer,
+     * on SKUs still active. {@code details.reason} NOT_ACCEPTED, CANCELLED, OTHER_CUSTOMER or SKU_INACTIVE.
+     */
+    REQUOTE_SOURCE_INVALID("A new quote cannot be drawn up from this one", 409),
     /** 4B-4 (kltn-docs 14 §4.3): the order has no live sales contract, or no contract by that id. */
     SALES_CONTRACT_NOT_FOUND("No sales contract for this order", 404),
     /** 4B-4 (14 BR-12): one live contract per order. */
@@ -698,7 +777,7 @@ public enum ErrorCode {
      */
     SELLER_PROFILE_UNAVAILABLE("The seller's company details are not configured; quotes, contracts and invoices cannot be drawn up", 503),
     /**
-     * 4B-2 (kltn-docs 14 BR-04, 13 BR-02): a quote line, an order line placed from one, or a customer price names one
+     * 4B-2 (kltn-docs 14 BR-04, 13 BR-02): a quote line or an order line placed from one names one
      * of the customer's own SKUs - not a stock variant or a blank. Another customer's SKU answers VARIANT_NOT_FOUND.
      */
     CUSTOMER_SKU_REQUIRED("Only the customer's own SKUs are quoted and priced for them", 409),
@@ -1326,12 +1405,6 @@ public enum ErrorCode {
     /** VC-8: a quote sent before it had an address names the order's shipping address by hand; no default is taken. */
     QUOTE_CONVERSION_ADDRESS_REQUIRED("This quote has no delivery address: choose the customer's shipping address for "
             + "the order", 422),
-    // ---- Pricing settings (pricing plan 2026-12-03 sections 1-3)
-    /** Section 3: the default plate fee named does not exist (or was removed). */
-    PLATE_FEE_DEFAULT_NOT_FOUND("Default plate fee not found", 404),
-    /** Section 3: one default per product (or every product) and number of colours (or any). */
-    PLATE_FEE_DEFAULT_DUPLICATE("A default plate fee for this product and number of colours already exists; change it",
-            409),
     /** VC-13: with the switch off a load plan carries one customer's goods to one address. */
     LOAD_PLAN_CONSOLIDATION_OFF("Orders are not combined on a vehicle now: a plan carries the goods of one customer to "
             + "one address", 409),

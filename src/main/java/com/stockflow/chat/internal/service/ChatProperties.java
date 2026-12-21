@@ -1,6 +1,6 @@
 package com.stockflow.chat.internal.service;
 
-import com.stockflow.chat.internal.domain.BusinessHours;
+import com.stockflow.common.domain.BusinessHours;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 
@@ -91,7 +91,10 @@ public record ChatProperties(
         businessHours(businessZone, businessDays, businessOpens, businessCloses);
     }
 
-    /** The hours the chat's clocks count in. */
+    /**
+     * The hours the chat's clocks count in. The defaults are {@link BusinessHours#standard()}, the calendar other
+     * modules count in; a deployment that changes them here changes the chat's clocks only.
+     */
     public BusinessHours businessHours() {
         return businessHours(businessZone, businessDays, businessOpens, businessCloses);
     }

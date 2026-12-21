@@ -59,14 +59,16 @@ public final class CustomerSkuRows {
     }
 
     /**
-     * Marks {@code sku} produced before (4B-3, 14 BR-17): a confirmed credit order of it, as an earlier sale left it -
-     * what {@code SkuProductionHistory} reads until production orders exist - with the inventory item that order made
-     * (owner decision Q5).
+     * Marks {@code sku} produced before (4B-3): a confirmed credit order of it, as an earlier sale left it, with the
+     * inventory item that order made (owner decision Q5), and its plates made and usable ({@link PlateSetRows#usable}) -
+     * since B2.5 a plate fee follows the SKU's plate sets, so a quote of it carries none.
      */
     public static void produced(JdbcTemplate jdbc, TransactionTemplate tx, UUID customerId, String sku) {
         UUID order = Identifiers.newId();
         tx.executeWithoutResult(s -> {
             CartonRows.item(jdbc, sku);
+            PlateSetRows.usable(jdbc, jdbc.queryForObject("SELECT id FROM product.customer_skus WHERE sku = ?",
+                    UUID.class, sku));
             jdbc.update("""
                     INSERT INTO ordering.customer_order (id, order_number, customer_id, request_id, status, total_amount,
                         currency, placed_at, created_at, contract_signed_at)
@@ -154,6 +156,8 @@ public final class CustomerSkuRows {
                         name, status, version, created_at)
                     VALUES (?, ?, ?, ?, ?, ?, 'Ly in logo khach', 'ACTIVE', 0, NOW())""",
                     id, product.productId(), product.variantId(), customerId, snapshot, sku);
+            // Born with its plate set, as the approval writes it (SOAT-THIET-KE #3).
+            PlateSetRows.forSku(jdbc, id);
             // The SKU is packed in its source variant's carton (owner decision Q1), never one of its own.
             UUID carton = CartonRows.ofVariant(jdbc, product.variantId(), unitsPerCarton, "4.2", "60", "40", "35");
             return new Issued(sku, id, product.productId(), snapshot, product.variantId(), carton, unitsPerCarton);

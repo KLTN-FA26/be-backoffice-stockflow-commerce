@@ -63,7 +63,7 @@ class QuoteWithdrawalIntegrationTest {
 
     @BeforeEach
     void anOwnedCustomerWithItsSku() {
-        sendable = new SendableQuotes(quotes, budgets, customers);
+        sendable = new SendableQuotes(quotes, budgets, customers, jdbc, tx, entityManager);
         SalesOwners owners = new SalesOwners(context);
         owner = SalesOwners.caller(owners.salesperson(), Role.SALES_STAFF);
         other = SalesOwners.caller(owners.salesperson(), Role.SALES_STAFF);

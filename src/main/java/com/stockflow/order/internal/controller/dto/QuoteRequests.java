@@ -109,8 +109,8 @@ public final class QuoteRequests {
             @DecimalMin(value = "0", message = "amount is not negative")
             @Digits(integer = 15, fraction = 0, message = "amount is whole VND") BigDecimal amount,
             @Schema(description = "Pricing plan 2026-12-03 section 3: PLATE_FEE only - the plate fee's own VAT percent "
-                    + "(0 up to 100, two decimals). Omitted: the default plate fee's own rate, else the SKU's product "
-                    + "class rate. An omitted amount starts from the default plate fee of the SKU's product",
+                    + "(0 up to 100, two decimals). Omitted: the STANDARD rate of the day. An omitted amount starts "
+                    + "from the plates' cost when the fee is required (B2.5), and follows it while left so",
                     example = "10")
             @DecimalMin(value = "0", message = "taxRate is not negative")
             @DecimalMax(value = "100", inclusive = false, message = "taxRate is under 100")
@@ -228,9 +228,19 @@ public final class QuoteRequests {
                            @Size(max = 2000, message = "feedback is at most 2000 characters") String feedback) {
     }
 
-    /** 14 BR-10: approving a quote's prices, with an optional note for Sales. */
+    /**
+     * B2.3 (KE-HOACH 3.8): approving a quote's prices, which are measured again against the costs of the approval's
+     * moment (owner decision D1, 16/12). {@code note} is required when a price is below cost then; {@code noteToSales}
+     * shows it to Sales. Approving is for this quote alone: no price ever becomes a SKU's band from it (D2).
+     */
     public record PriceApproval(@NotNull(message = "version is required") Long version,
-                                @Size(max = 500, message = "note is at most 500 characters") String note) {
+                                @Size(max = 500, message = "note is at most 500 characters") String note,
+                                Boolean noteToSales) {
+
+        /** Approving with an optional note Sales do not read. */
+        public PriceApproval(Long version, String note) {
+            this(version, note, null);
+        }
     }
 
     /** 14 BR-10: rejecting a quote's prices says why. */

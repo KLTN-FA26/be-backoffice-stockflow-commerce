@@ -445,7 +445,7 @@ class DeliveredShipmentsService implements DeliveredShipments {
 
     /**
      * Pricing round 2 item 2: a plate fee is a service with a tax rate of its own, fixed on the quote (Sales typed ->
-     * the plate-fee default table -> STANDARD, {@code PlateFeeDefaultService}), not the goods' class - the invoice takes
+     * STANDARD; the default plate fees went with B2.5), not the goods' class - the invoice takes
      * that rate (an order fee line always has one, {@code Vat.rate}); the SKU's tax class plays no part.
      */
     static DeliveredShipment.Fee plateFee(OrderFee fee, BigDecimal amount) {

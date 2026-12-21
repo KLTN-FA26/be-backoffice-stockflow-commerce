@@ -79,6 +79,8 @@ class QuoteShippingEstimateHttpTest {
         customer = tx.execute(s -> ReferenceRows.customer(entityManager));
         CustomerSkuRows.Issued issued = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 50);
         sku = issued.sku();
+        // B2.3: a cost to price the quote from, below every price these tests type.
+        com.stockflow.support.CostSheetRows.cover(jdbc, tx, entityManager, sku);
         // 50 x 40 x 30 cm, 6.5 kg: 0.06 m³ a carton.
         tx.executeWithoutResult(s -> jdbc.update("UPDATE inventory.uom_conversions SET length_cm = 50, width_cm = 40, "
                 + "height_cm = 30, weight_kg = 6.5 WHERE id = ?", issued.uomConversionId()));

@@ -71,8 +71,9 @@ class ProducerPrintMethodsIntegrationTest {
         tx.executeWithoutResult(s -> jdbc.update("""
                 INSERT INTO product.print_methods (id, code, name, ink_mode, max_colours, white_ink, white_counts,
                                                    white_underbase, tone_mode, min_line_mm, min_text_pt,
-                                                   min_reverse_line_mm, min_reverse_text_pt, status, sort_order)
-                VALUES (?, ?, ?, 'SPOT', 2, FALSE, FALSE, FALSE, 'SOLID', 0.3, 7, 0.4, 9, ?, ?)""",
+                                                   min_reverse_line_mm, min_reverse_text_pt, status, sort_order,
+                                                   plate_reuse)
+                VALUES (?, ?, ?, 'SPOT', 2, FALSE, FALSE, FALSE, 'SOLID', 0.3, 7, 0.4, 9, ?, ?, 'REUSABLE')""",
                 id, "PP" + letter + suffix, "In thử " + letter + " " + suffix, status, sortOrder));
         return id;
     }

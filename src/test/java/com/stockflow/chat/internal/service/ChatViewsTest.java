@@ -2,12 +2,12 @@ package com.stockflow.chat.internal.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stockflow.chat.internal.domain.Actor;
-import com.stockflow.chat.internal.domain.BusinessHours;
 import com.stockflow.chat.internal.domain.ChatMessageRepository;
 import com.stockflow.chat.internal.domain.Conversation;
 import com.stockflow.chat.internal.domain.ConversationRepository;
 import com.stockflow.chat.internal.domain.ConversationStatus;
 import com.stockflow.chat.internal.domain.ReadMarkers;
+import com.stockflow.common.domain.BusinessHours;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.id.Identifiers;

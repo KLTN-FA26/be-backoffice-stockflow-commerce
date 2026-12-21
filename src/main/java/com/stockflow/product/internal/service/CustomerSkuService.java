@@ -230,6 +230,12 @@ public class CustomerSkuService implements CustomerSkus {
 
     @Override
     @Transactional(readOnly = true)
+    public List<String> codesOf(UUID customerId) {
+        return customerId == null ? List.of() : customerSkus.codesOf(customerId);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public Set<String> activeOwnedBy(UUID customerId, Collection<String> skus) {
         if (customerId == null || skus == null || skus.isEmpty()) {
             return Set.of();

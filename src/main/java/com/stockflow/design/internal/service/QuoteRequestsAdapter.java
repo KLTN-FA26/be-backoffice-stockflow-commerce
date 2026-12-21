@@ -63,7 +63,7 @@ class QuoteRequestsAdapter implements QuoteRequests {
         return new ProjectRequest(v.id(), v.projectId(), v.projectName(), v.customerId(), v.desiredDeliveryDate(),
                 v.requestedAt(), v.status().name(), v.lines().stream()
                 .map(l -> new ProjectLine(l.designId(), l.designName(), l.designStatus().name(), l.customerSku(),
-                        l.cartons(), l.returnReason())).toList(), v.closeReason(), v.deliveryAddressId(),
+                        l.cartons(), l.returnReason(), l.statusSince())).toList(), v.closeReason(), v.deliveryAddressId(),
                 m == null ? "NONE" : m.state(), v.deliveryAddressLabel(),
                 m == null ? null : new Merge(m.quoteId(), m.quoteNumber(), m.quoteSent(), m.state(),
                         m.mergedIntoQuoteId(), m.mergedIntoQuoteNumber(), m.mergedIntoSent(), m.declineReason(),

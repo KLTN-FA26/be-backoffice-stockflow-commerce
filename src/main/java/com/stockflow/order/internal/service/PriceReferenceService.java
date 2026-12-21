@@ -1,22 +1,22 @@
 package com.stockflow.order.internal.service;
 
-import com.stockflow.catalog.api.CatalogService;
-import com.stockflow.catalog.api.PriceSchedule;
 import com.stockflow.common.domain.Sku;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.customer.api.CustomerService;
 import com.stockflow.inventory.api.UomConversion;
 import com.stockflow.inventory.api.UomConversionService;
-import com.stockflow.order.internal.domain.PriceApprovalSetting;
-import com.stockflow.order.internal.domain.PriceFloorCheck;
-import com.stockflow.order.internal.domain.QuotePriceCheck;
+import com.stockflow.order.internal.domain.CostBands;
+import com.stockflow.order.internal.domain.QuoteFloorCheck;
 import com.stockflow.product.api.CustomerSkus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -25,59 +25,68 @@ import java.util.Objects;
 import java.util.UUID;
 
 /**
- * The reference and floor price of each line Sales are typing, before anything is saved (pricing plan 2026-12-03
- * section 1; kltn-docs 14 BR-10, D40, D111): the form and the send then make one computation, and Sales see why a price
- * needs the Sales Manager instead of a bare "needs approval".
+ * The floor and suggested price of each break Sales are typing, before anything is saved (B2.3; KE-HOACH 3.5, 3.6;
+ * BR-Q10): the form and the send make one computation - both read {@link QuoteFloorCheck} over the costs and margin
+ * policy in force today - so Sales see where a price stands before they send it.
  *
- * <p>Reads the same prices as the quote's own check at send - the customer's own price for the SKU (13 BR-05), else the
- * standard price of the variant it was drawn on (13 BR-04) - at the line's cartons (D111), against the threshold the Sales
- * Manager keeps (Q6). The two readings are written twice for now: this one stands apart from {@code QuoteService} while
- * the quote module is being changed elsewhere, and {@code QuoteService.priceCheck} can later ask this service for its
- * references instead (one integration point, named in the report of 2026-12-03).</p>
- *
- * <p>Read-only, staff only: a customer never learns its reference or its floor (13 §4.2: staff read them).</p>
+ * <p>Read-only, staff only, and never the cost, a margin or a percent: a price under cost reads BELOW_FLOOR here
+ * ({@link QuoteFloorCheck.Verdict#forSales}); the Sales Manager reads the rest on the review.</p>
  */
 @Service
 public class PriceReferenceService {
 
     /** More lines than a quote is ever drawn up with is a request to refuse, not to read prices for. */
     public static final int MAX_LINES = 100;
+    private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
 
-    private final CatalogService catalog;
     private final CustomerSkus customerSkus;
     private final CustomerService customers;
     private final UomConversionService units;
-    private final PriceApprovalSettingService threshold;
+    private final MarginPolicyReader marginPolicies;
+    private final Clock clock;
 
-    PriceReferenceService(CatalogService catalog, CustomerSkus customerSkus, CustomerService customers,
-                          UomConversionService units, PriceApprovalSettingService threshold) {
-        this.catalog = catalog;
+    PriceReferenceService(CustomerSkus customerSkus, CustomerService customers, UomConversionService units,
+                          MarginPolicyReader marginPolicies, Clock clock) {
         this.customerSkus = customerSkus;
         this.customers = customers;
         this.units = units;
-        this.threshold = threshold;
+        this.marginPolicies = marginPolicies;
+        this.clock = clock;
+    }
+
+    /** One break typed: from {@code cartons} cartons, {@code cartonPrice} VND a carton excl. VAT (null: none yet). */
+    public record TierQuery(int cartons, BigDecimal cartonPrice) {
     }
 
     /**
-     * One line as Sales typed it.
+     * One line as Sales typed it: its cartons and either its breaks or one carton price at its cartons.
      *
      * @param cartonPrice the price of one carton typed, VND excl. VAT (D108); null while none is
+     * @param tiers       the breaks typed; empty reads one break at {@code cartons} priced {@code cartonPrice}
      */
-    public record LineQuery(String sku, int cartons, BigDecimal cartonPrice) {
+    public record LineQuery(String sku, int cartons, BigDecimal cartonPrice, List<TierQuery> tiers) {
+
+        public LineQuery(String sku, int cartons, BigDecimal cartonPrice) {
+            this(sku, cartons, cartonPrice, List.of());
+        }
     }
 
     /**
-     * One line checked: the figures per piece from {@link PriceFloorCheck}, and per carton.
+     * One break checked, per carton as Sales type it.
      *
-     * @param cartonPriceDivisible false when the carton price typed does not divide by the carton's pieces - the quote
-     *                             refuses it on save (QUOTE_CARTON_PRICE_NOT_DIVISIBLE); the verdict then reads the price
-     *                             per piece to four decimals
+     * @param costValidUntil the last day of the cost the band was read from; null without one
+     * @param verdict        as Sales read it - never BELOW_COST
      */
-    public record LineResult(PriceFloorCheck.Line check, BigDecimal referenceCartonPrice, BigDecimal floorCartonPrice,
-                             BigDecimal enteredCartonPrice, boolean cartonPriceDivisible) {
+    public record TierResult(int lineNo, String sku, int cartons, int unitsPerCarton, BigDecimal cartonPrice,
+                             BigDecimal floorCartonPrice, BigDecimal suggestedCartonPrice, LocalDate costValidUntil,
+                             QuoteFloorCheck.Verdict verdict, boolean needsApproval) {
     }
 
-    public record Result(UUID customerId, BigDecimal thresholdPercent, boolean needsApproval, List<LineResult> lines) {
+    /**
+     * @param needsApproval a break is below its floor: sending would wait for the Sales Manager
+     * @param ready         every break has a cost to price it from: sending would not be refused for it
+     */
+    public record Result(UUID customerId, boolean needsApproval, boolean ready, List<TierResult> tiers) {
     }
 
     /**
@@ -92,7 +101,9 @@ public class PriceReferenceService {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Between 1 and " + MAX_LINES + " lines");
         }
         for (LineQuery line : lines) {
-            if (line.sku() == null || line.sku().isBlank() || line.cartons() < 1
+            boolean badTier = line.tiers() != null && line.tiers().stream().anyMatch(t -> t == null || t.cartons() < 1
+                    || t.cartonPrice() != null && t.cartonPrice().signum() < 0);
+            if (line.sku() == null || line.sku().isBlank() || line.cartons() < 1 || badTier
                     || line.cartonPrice() != null && line.cartonPrice().signum() < 0) {
                 throw new BusinessException(ErrorCode.VALIDATION_FAILED,
                         "Each line names a SKU, at least one carton and a price of 0 or more");
@@ -104,39 +115,42 @@ public class PriceReferenceService {
         List<String> skus = lines.stream().map(line -> line.sku().strip()).distinct().toList();
         customerSkus.requireVisibleTo(skus, customerId);
         Map<String, UomConversion> cartons = cartonUnits(skus);
-        Map<String, String> sources = customerSkus.sourceSkusOf(skus);
-        Map<String, QuotePriceCheck.Reference> own = new HashMap<>();
-        Map<String, QuotePriceCheck.Reference> standard = new HashMap<>();
-        for (String sku : skus) {
-            catalog.customerPrice(customerId, sku).ifPresent(schedule ->
-                    own.put(sku, reference(QuotePriceCheck.Source.CUSTOMER_PRICE, schedule)));
-            String source = sources.get(sku);
-            if (source != null) {
-                catalog.standardPrice(source).ifPresent(schedule ->
-                        standard.put(sku, reference(QuotePriceCheck.Source.STANDARD_PRICE, schedule)));
-            }
-        }
-        PriceApprovalSetting setting = threshold.current();
-        List<LineResult> results = new ArrayList<>();
+        CostBands bands = marginPolicies.bandsOf(skus, LocalDate.ofInstant(clock.instant(), BUSINESS_ZONE));
+        // SOAT-CODE-6 #3: the break a SKU's cartons over every line fall in is read there, as the send reads it.
+        Map<String, Integer> skuCartons = new HashMap<>();
+        lines.forEach(line -> skuCartons.merge(line.sku().strip(), line.cartons(), Math::addExact));
+        List<TierResult> results = new ArrayList<>();
+        int lineNo = 1;
         for (LineQuery line : lines) {
             String sku = line.sku().strip();
             int perCarton = cartons.get(sku).factor();
-            BigDecimal pieces = BigDecimal.valueOf(perCarton);
-            BigDecimal enteredUnit = null;
-            boolean divisible = true;
-            if (line.cartonPrice() != null) {
-                BigDecimal[] split = line.cartonPrice().divideAndRemainder(pieces);
-                divisible = split[1].signum() == 0;
-                enteredUnit = divisible ? line.cartonPrice().divide(pieces)
-                        : line.cartonPrice().divide(pieces, 4, RoundingMode.HALF_UP);
+            List<TierQuery> tiers = line.tiers() == null || line.tiers().isEmpty()
+                    ? List.of(new TierQuery(line.cartons(), line.cartonPrice())) : line.tiers();
+            List<Integer> starts = tiers.stream().map(TierQuery::cartons).toList();
+            for (TierQuery tier : tiers) {
+                QuoteFloorCheck.TierCheck check = QuoteFloorCheck.check(null, lineNo, sku, perCarton, tier.cartons(),
+                        QuoteFloorCheck.measuredAt(starts, tier.cartons(), skuCartons.get(sku)),
+                        unitPrice(tier.cartonPrice(), perCarton), bands);
+                BigDecimal pieces = BigDecimal.valueOf(perCarton);
+                results.add(new TierResult(lineNo, sku, tier.cartons(), perCarton, tier.cartonPrice(),
+                        check.band() == null ? null : check.band().floorUnitPrice().multiply(pieces),
+                        check.band() == null ? null : check.band().suggestedUnitPrice().multiply(pieces),
+                        check.costValidUntil(), check.verdict().forSales(), check.needsApproval()));
             }
-            PriceFloorCheck.Line check = PriceFloorCheck.of(sku, line.cartons(), perCarton, own.get(sku),
-                    standard.get(sku), enteredUnit, setting);
-            results.add(new LineResult(check, times(check.referenceUnitPrice(), pieces),
-                    times(check.floorUnitPrice(), pieces), line.cartonPrice(), divisible));
+            lineNo++;
         }
-        boolean needsApproval = results.stream().anyMatch(r -> r.check().needsApproval());
-        return new Result(customerId, setting.thresholdPercent(), needsApproval, List.copyOf(results));
+        return new Result(customerId, results.stream().anyMatch(TierResult::needsApproval),
+                results.stream().noneMatch(r -> r.verdict().notReady()), List.copyOf(results));
+    }
+
+    /** The price of one piece a carton price stands for; four decimals when it does not divide (the save refuses it). */
+    private static BigDecimal unitPrice(BigDecimal cartonPrice, int perCarton) {
+        if (cartonPrice == null) {
+            return null;
+        }
+        BigDecimal pieces = BigDecimal.valueOf(perCarton);
+        BigDecimal[] split = cartonPrice.divideAndRemainder(pieces);
+        return split[1].signum() == 0 ? cartonPrice.divide(pieces) : cartonPrice.divide(pieces, 4, RoundingMode.HALF_UP);
     }
 
     private Map<String, UomConversion> cartonUnits(List<String> skus) {
@@ -153,14 +167,5 @@ public class PriceReferenceService {
                     .localized("refusal.quote.cartonSpecMissing", String.join(", ", missing));
         }
         return found;
-    }
-
-    private static QuotePriceCheck.Reference reference(QuotePriceCheck.Source source, PriceSchedule schedule) {
-        return new QuotePriceCheck.Reference(source, schedule.tiers().stream()
-                .map(tier -> new QuotePriceCheck.Break(tier.minQuantity(), tier.unitPrice().amount())).toList());
-    }
-
-    private static BigDecimal times(BigDecimal unit, BigDecimal pieces) {
-        return unit == null ? null : unit.multiply(pieces);
     }
 }

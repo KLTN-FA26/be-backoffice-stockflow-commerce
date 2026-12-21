@@ -12,10 +12,12 @@ import com.stockflow.common.security.RequiresPermission;
 import com.stockflow.common.security.ScopeGuards;
 import com.stockflow.common.security.ScopeViolationException;
 import com.stockflow.order.internal.domain.DeliveryBatchRecords;
+import com.stockflow.order.internal.domain.PlateSetStatus;
 import com.stockflow.order.internal.domain.ProductionOrder;
 import com.stockflow.order.internal.domain.ProductionOrderKind;
 import com.stockflow.order.internal.domain.ProductionOrderRepository;
 import com.stockflow.order.internal.domain.ProductionOrderStatus;
+import com.stockflow.order.internal.service.PlateSetService;
 import com.stockflow.order.internal.service.ProductionOrderLabels;
 import com.stockflow.order.internal.service.ProductionOrderService;
 import com.stockflow.order.internal.service.WarehouseCapacityService;
@@ -107,13 +109,19 @@ class ProductionOrderController {
                             String madeUpBy) {
     }
 
-    /** A line's new cartons and packing requirements. */
+    /** A line's new cartons and packing requirements, and what to do with plates kept by another producer. */
     @Schema(name = "ProductionOrderLineEdit")
     record LineEditRequest(@NotNull(message = "orderLineId is required") UUID orderLineId,
                            @NotNull(message = "cartons is required") @Min(value = 1, message = "cartons is at least 1")
                            Integer cartons,
                            @Size(max = 500, message = "packingRequirements is at most 500 characters")
-                           String packingRequirements) {
+                           String packingRequirements,
+                           @Schema(description = "When the line's plates are kept by another producer: TRANSFER them "
+                                   + "when it goes into production (default), or NEW_AT_PRODUCER: new plates there, "
+                                   + "borne by the company, for plateCost")
+                           ProductionOrder.PlateAction plateAction,
+                           @Schema(description = "With NEW_AT_PRODUCER only: what the new plates cost, VND, whole")
+                           java.math.BigDecimal plateCost) {
     }
 
     /** The coordinator's changes to a draft, read at {@code version} (B33). */
@@ -178,7 +186,13 @@ class ProductionOrderController {
                                 + "Descriptive, never priced. Its minOrderQuantity and leadTimeDays are the "
                                 + "producer's own for the method (to readers who see the producer), else the method's; "
                                 + "belowMinimum compares totalUnits")
-                        com.stockflow.order.internal.controller.dto.LinePrintResponse print) {
+                        com.stockflow.order.internal.controller.dto.LinePrintResponse print,
+                        @Schema(description = "The plate set it prints with (THIET-KE k.8); holderName and keepUntil "
+                                + "null when nobody keeps it yet or it is made for every run")
+                        PlateResponse plate,
+                        @Schema(description = "The plates are kept by another producer: transferred when it goes "
+                                + "into production, unless new plates are made there (plateAction)")
+                        boolean plateHolderDiffers) {
 
         /**
          * The line with what its producer states for the design's method, else the method's figures, against its
@@ -193,7 +207,13 @@ class ProductionOrderController {
                     l.designSnapshotId(), l.printFileChecksum(), l.packingRequirements(), l.receivedCartons(),
                     labels.productName(l.sku()), design == null ? null : design.name(),
                     design == null ? null : design.previewUrl(),
-                    print(design == null ? null : design.print(), l.totalUnits(), labels, producerId));
+                    print(design == null ? null : design.print(), l.totalUnits(), labels, producerId),
+                    PlateResponse.of(labels.plate(l.plateSetId()), producerId != null),
+                    holderDiffers(labels.plate(l.plateSetId()), producerId));
+        }
+
+        private static boolean holderDiffers(PlateSetService.LinePlate plate, UUID producerId) {
+            return plate != null && producerId != null && plate.holderDiffers(producerId);
         }
 
         private static com.stockflow.order.internal.controller.dto.LinePrintResponse print(
@@ -206,6 +226,16 @@ class ProductionOrderController {
                     print.methodCode()).effective(print.minOrderQuantity(), print.leadTimeDays());
             return com.stockflow.order.internal.controller.dto.LinePrintResponse.of(print, units,
                     terms.minOrderQuantity(), terms.leadTimeDays());
+        }
+    }
+
+    /** The plate set of a line; the holder only to a reader who sees the producer (G-2). */
+    @Schema(name = "ProductionOrderLinePlate")
+    record PlateResponse(UUID setId, PlateSetStatus status, boolean expired, String holderName, LocalDate keepUntil) {
+
+        static PlateResponse of(PlateSetService.LinePlate plate, boolean producerShown) {
+            return plate == null ? null : new PlateResponse(plate.setId(), plate.status(), plate.expired(),
+                    producerShown ? plate.holderName() : null, plate.keepUntil());
         }
     }
 
@@ -502,11 +532,13 @@ class ProductionOrderController {
         Map<UUID, ProductionOrder.LineEdit> lines = new LinkedHashMap<>();
         if (request.lines() != null) {
             request.lines().forEach(line -> lines.put(line.orderLineId(),
-                    new ProductionOrder.LineEdit(line.cartons(), line.packingRequirements())));
+                    new ProductionOrder.LineEdit(line.cartons(), line.packingRequirements(), line.plateAction(),
+                            line.plateCost())));
         }
         return ApiResponse.ok(respond(productionOrders.edit(id, request.version(),
                 new ProductionOrder.Draft(request.producerId(), request.needByDate(),
-                        request.note(), request.sampleApprovalRequired(), request.sampleWaiverReason(), lines)), null, user));
+                        request.note(), request.sampleApprovalRequired(), request.sampleWaiverReason(), lines,
+                        user.userId())), null, user));
     }
 
     @PostMapping("/{id}/sending")

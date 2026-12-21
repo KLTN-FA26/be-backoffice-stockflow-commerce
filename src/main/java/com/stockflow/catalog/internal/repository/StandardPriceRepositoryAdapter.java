@@ -22,7 +22,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * {@link StandardPriceRepository} in SQL, as {@link CustomerPriceRepositoryAdapter}: a price and its breaks are replaced
+ * {@link StandardPriceRepository} in SQL: a price and its breaks are replaced
  * as a whole, and the header's version moves with every save through a compare-and-set ({@code where version = ?}), so
  * two editors cannot both win.
  */

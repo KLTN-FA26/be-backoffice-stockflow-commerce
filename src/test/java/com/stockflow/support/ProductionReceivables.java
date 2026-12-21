@@ -206,6 +206,8 @@ public class ProductionReceivables {
                         name, status, version, created_at)
                     VALUES (?, ?, ?, ?, ?, ?, 'Printed cup', 'ACTIVE', 0, NOW())""",
                     id, product.productId(), product.variantId(), customerId, design.snapshotId(), code);
+            // Born with its plate set, as the approval writes it (SOAT-THIET-KE #3).
+            com.stockflow.support.PlateSetRows.forSku(jdbc, id);
             return code;
         });
         // The order this production order is for named the SKU, which made its item (owner decision Q5).

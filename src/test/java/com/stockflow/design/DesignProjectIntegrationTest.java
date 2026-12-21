@@ -425,7 +425,7 @@ class DesignProjectIntegrationTest {
         }
         return mvc.perform(post("/api/v1/designs/" + design + "/reviews").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"version\":" + version(design) + ",\"approved\":" + approved
-                        + (approved ? ",\"customerSku\":\"" + customerSku(design) + "\"" : "")
+                        + (approved ? ",\"customerSku\":\"" + customerSku(design) + "\"" + com.stockflow.support.PlateChoices.member(jdbc, design) : "")
                         + (notes == null ? "" : ",\"notes\":\"" + notes + "\"") + "}"));
     }
 
@@ -1099,15 +1099,16 @@ class DesignProjectIntegrationTest {
         // The mug at a version the manager did not see: it stays waiting, the cup is approved.
         JsonNode result = data(mvc.perform(post("/api/v1/design-review-rounds/" + round + "/approvals")
                 .contentType(MediaType.APPLICATION_JSON).content("{\"designs\":[{\"id\":\"" + cup + "\",\"version\":"
-                        + version(cup) + ",\"customerSku\":\"" + customerSku(cup) + "\"},{\"id\":\"" + mug
-                        + "\",\"version\":" + (version(mug) - 1) + ",\"customerSku\":\"" + customerSku(mug) + "\"}]}"))
+                        + version(cup) + ",\"customerSku\":\"" + customerSku(cup) + "\"" + com.stockflow.support.PlateChoices.member(jdbc, cup) + "},{\"id\":\"" + mug
+                        + "\",\"version\":" + (version(mug) - 1) + ",\"customerSku\":\"" + customerSku(mug) + "\""
+                        + com.stockflow.support.PlateChoices.member(jdbc, mug) + "}]}"))
                 .andExpect(status().isOk()));
         assertThat(result.get("outcomes").findValuesAsText("outcome")).containsExactlyInAnyOrder("APPROVED",
                 "NOT_APPROVED");
         assertThat(result.get("round").get("closedAt")).isNull();
         mvc.perform(post("/api/v1/design-review-rounds/" + round + "/approvals").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"designs\":[{\"id\":\"" + mug + "\",\"version\":" + version(mug)
-                        + ",\"customerSku\":\"" + customerSku(mug) + "\"}]}"))
+                        + ",\"customerSku\":\"" + customerSku(mug) + "\"" + com.stockflow.support.PlateChoices.member(jdbc, mug) + "}]}"))
                 .andExpect(jsonPath("$.data.outcomes[0].outcome").value("APPROVED"))
                 .andExpect(jsonPath("$.data.round.closedAt").exists());
 

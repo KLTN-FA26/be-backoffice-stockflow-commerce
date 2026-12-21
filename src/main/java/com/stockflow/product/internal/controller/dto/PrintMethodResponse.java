@@ -33,6 +33,10 @@ public record PrintMethodResponse(
         int sortOrder,
         @Schema(description = "Pieces; null = not declared. Descriptive, never priced") Integer minOrderQuantity,
         @Schema(description = "Working days; null = not declared. Descriptive") Integer leadTimeDays,
+        @Schema(description = "REUSABLE or PER_RUN") String plateReuse,
+        @Schema(description = "REUSABLE only: months a plate set is kept after its last production; null = no limit")
+        Integer plateIdleMonths,
+        @Schema(description = "REUSABLE only: pieces a plate set prints; null = no limit") Long plateLifeUnits,
         List<Cell> cells,
         Usage usage
 ) {

@@ -32,6 +32,7 @@ import jakarta.persistence.EntityManager;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -250,7 +251,7 @@ class DesignReviewIntegrationTest {
     private ResultActions decide(long version, boolean approved, String notes) throws Exception {
         return mvc.perform(post("/api/v1/designs/" + design + "/reviews").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"version\":" + version + ",\"approved\":" + approved
-                        + (approved ? ",\"customerSku\":\"" + customerSku(design) + "\"" : "")
+                        + (approved ? ",\"customerSku\":\"" + customerSku(design) + "\"" + com.stockflow.support.PlateChoices.member(jdbc, design) : "")
                         + (notes == null ? "" : ",\"notes\":\"" + notes + "\"") + "}"));
     }
 
@@ -513,7 +514,7 @@ class DesignReviewIntegrationTest {
         mvc.perform(post("/api/v1/designs/" + design + "/reviews").header("Accept-Language", "vi")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"version\":" + version() + ",\"approved\":true,\"customerSku\":\""
-                                + customerSku(design) + "\"}"))
+                                + customerSku(design) + "\"" + com.stockflow.support.PlateChoices.member(jdbc, design) + "}"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("DESIGN_FILES_OUTDATED"))
                 .andExpect(jsonPath("$.message").value("Bộ file in của thiết kế này được xuất theo cấu hình in cũ; "
@@ -521,7 +522,7 @@ class DesignReviewIntegrationTest {
         mvc.perform(post("/api/v1/designs/" + design + "/reviews").header("Accept-Language", "en")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"version\":" + version() + ",\"approved\":true,\"customerSku\":\""
-                                + customerSku(design) + "\"}"))
+                                + customerSku(design) + "\"" + com.stockflow.support.PlateChoices.member(jdbc, design) + "}"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("the customer must")));
         assertThat(decisions()).doesNotContain("APPROVED");
@@ -891,7 +892,7 @@ class DesignReviewIntegrationTest {
         as(coordinator, true);
         String base = "/api/v1/designs/" + design + "/reviews";
         String approve = "{\"version\":" + version() + ",\"approved\":true,\"customerSku\":\"" + customerSku(design)
-                + "\"";
+                + "\"" + com.stockflow.support.PlateChoices.member(jdbc, design);
         // SCREEN allows 3 colours and refuses more (BLOCK); a reason within the limit means nothing.
         mvc.perform(post(base).contentType(MediaType.APPLICATION_JSON).content(approve + ",\"colourCount\":4}"))
                 .andExpect(status().isConflict())
@@ -909,6 +910,176 @@ class DesignReviewIntegrationTest {
                 + "design.design_snapshot WHERE draft_id = ?::uuid", design))
                 .containsEntry("print_method_code", "SCREEN").containsEntry("colour_count", 2)
                 .containsEntry("plate_count", 3).containsEntry("over_limit_reason", null);
+    }
+
+    /**
+     * B2.0 (KE-HOACH 3.11.4): the coordinator chooses the plates in the approval. SCREEN makes its plates for every run,
+     * so PER_RUN is the one choice; none, or another, is refused before anything is approved, and the SKU is born with
+     * its set in the approval's transaction.
+     */
+    @Test
+    void theApprovalChoosesThePlatesAndTheSkuIsBornWithItsSet() throws Exception {
+        as(coordinator, true);
+        mvc.perform(get("/api/v1/designs/" + design + "/plate-options")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.method.code").value("SCREEN"))
+                .andExpect(jsonPath("$.data.method.plateReuse").value("PER_RUN"))
+                .andExpect(jsonPath("$.data.allowed[0]").value("PER_RUN"))
+                .andExpect(jsonPath("$.data.refused.NEW").value("PER_RUN_METHOD"));
+        String base = "/api/v1/designs/" + design + "/reviews";
+        String approve = "{\"version\":" + version() + ",\"approved\":true,\"customerSku\":\"" + customerSku(design)
+                + "\"";
+        mvc.perform(post(base).contentType(MediaType.APPLICATION_JSON).content(approve + "}"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errorCode").value("PLATE_CHOICE_REQUIRED"));
+        mvc.perform(post(base).contentType(MediaType.APPLICATION_JSON)
+                        .content(approve + ",\"plateChoice\":{\"kind\":\"NEW\",\"cost\":1200000}}"))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("PLATE_CHOICE_NOT_ALLOWED"));
+        assertThat(decisions()).doesNotContain("APPROVED");
+
+        mvc.perform(post(base).contentType(MediaType.APPLICATION_JSON)
+                        .content(approve + ",\"plateChoice\":{\"kind\":\"PER_RUN\",\"cost\":450000}}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("APPROVED"));
+        assertThat(jdbc.queryForMap("""
+                SELECT s.method_code, s.plate_reuse, s.status, s.cause, s.cost::text AS cost, s.entered_by,
+                       p.sku, s.origin_snapshot_id = c.design_snapshot_id AS from_snapshot
+                  FROM ordering.plate_set s
+                  JOIN ordering.plate_set_sku p ON p.plate_set_id = s.id
+                  JOIN product.customer_skus c ON c.id = p.customer_sku_id
+                 WHERE c.sku = ?""", customerSku(design)))
+                .containsEntry("method_code", "SCREEN").containsEntry("plate_reuse", "PER_RUN")
+                .containsEntry("status", "IN_USE").containsEntry("cause", "PER_RUN").containsEntry("cost", "450000")
+                .containsEntry("entered_by", coordinator).containsEntry("from_snapshot", true);
+        mvc.perform(get("/api/v1/designs/" + design + "/plate-options")).andExpect(status().isNotFound());
+    }
+
+    // ---- B2.8 T2 through the real approval: a revision reusing its parent's plates (SOAT-CODE-5 F6) ----------------
+
+    /**
+     * B2.8 T2 (KE-HOACH 3.2c; BR-Q37), through the approval itself rather than the plate port: the setup's design,
+     * returned and switched to FLEXO (kept plates; allowed on one side for this variant by an exception of the test's
+     * own), revises a SKU whose set of kept plates is not made yet; approved with "reuse the parent's plates" while the
+     * parent's cost sheet is in force, the new SKU is born with a usable copy of it - same breaks and last day, no band
+     * of its own -, the quote request it is in opens no pricing request for it, and the Accountant is told.
+     */
+    @Test
+    void aRevisionApprovedReusingItsParentsPlatesGetsItsParentsCostSheet() throws Exception {
+        LocalDate today = LocalDate.now(com.stockflow.common.domain.BusinessCalendar.ZONE);
+        Revision revision = approveRevisionReusingParentPlates(today.minusDays(10), today.plusDays(12), true);
+
+        java.util.Map<String, Object> copy = jdbc.queryForMap("""
+                SELECT id, status, origin, source_sheet_id, entered_by, valid_from, valid_until, copied_for_plate_set_id
+                  FROM ordering.sku_cost_sheet WHERE sku = ?""", revision.sku());
+        UUID copyId = (UUID) copy.get("id");
+        assertThat(copy).containsEntry("status", "ACTIVE").containsEntry("origin", "COPIED_FROM_PARENT")
+                .containsEntry("source_sheet_id", revision.parentSheet()).containsEntry("entered_by", null)
+                .containsEntry("copied_for_plate_set_id", revision.parentSet());
+        assertThat(copy.get("valid_from").toString()).isEqualTo(today.toString());
+        assertThat(copy.get("valid_until").toString()).as("the parent's last day")
+                .isEqualTo(today.plusDays(12).toString());
+        assertThat(jdbc.queryForList("SELECT min_cartons || '@' || unit_cost FROM ordering.sku_cost_break "
+                + "WHERE cost_sheet_id = ? ORDER BY min_cartons", String.class, copyId))
+                .containsExactly("1@1500", "100@1300");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.sku_margin_override WHERE cost_sheet_id = ?",
+                Long.class, copyId)).as("the parent's band is not copied").isZero();
+        assertThat(jdbc.queryForObject("SELECT ordering.cost_sheet_valid(?, ?)", Boolean.class, copyId, today))
+                .as("usable at once").isTrue();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.cost_request WHERE sku = ?", Long.class,
+                revision.sku())).as("priced by the copy: nothing to ask").isZero();
+        com.stockflow.support.Await.until("the Accountant is told of the copy", java.time.Duration.ofSeconds(20),
+                () -> new com.stockflow.support.StaffFixtures(jdbc, tx, entityManager).titles(revision.accountant())
+                        .stream().anyMatch(t -> t.contains(revision.sku()) && t.contains(revision.parentSku())));
+    }
+
+    /** The same approval with the parent's sheet expired: nothing is copied, and the pricing request opens as usual. */
+    @Test
+    void aRevisionReusingPlatesOfAnExpiredParentSheetIsPricedAsUsual() throws Exception {
+        LocalDate today = LocalDate.now(com.stockflow.common.domain.BusinessCalendar.ZONE);
+        Revision revision = approveRevisionReusingParentPlates(today.minusDays(40), today.minusDays(1), false);
+
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.sku_cost_sheet WHERE sku = ?", Long.class,
+                revision.sku())).as("an expired sheet is not copied").isZero();
+        assertThat(jdbc.queryForObject("SELECT status FROM ordering.cost_request WHERE sku = ?", String.class,
+                revision.sku())).as("the normal path").isEqualTo("OPEN");
+    }
+
+    private record Revision(String sku, String parentSku, UUID parentSheet, UUID parentSet, UUID accountant) {
+    }
+
+    /**
+     * Returns the setup's design, switches it to FLEXO on one side, makes it revise a new SKU of the same customer whose
+     * kept plates are not made yet and whose cost sheet runs {@code from} .. {@code until} (with a band when
+     * {@code banded}), puts it in an open quote request of its project, has it forwarded and approves it reusing the
+     * parent's plates. Waits for the pricing-request listener to have taken the approval.
+     */
+    private Revision approveRevisionReusingParentPlates(LocalDate from, LocalDate until, boolean banded)
+            throws Exception {
+        java.time.Instant started = java.time.Instant.now();
+        UUID accountant = new com.stockflow.support.StaffFixtures(jdbc, tx, entityManager).staff("ACCOUNTANT");
+        com.stockflow.support.CustomerSkuRows.Issued parent = com.stockflow.support.CustomerSkuRows.issueApproved(jdbc,
+                tx, entityManager, customerId, 50);
+        UUID parentSet = tx.execute(s -> com.stockflow.support.PlateSetRows.notMade(jdbc, parent.id()));
+        UUID parentSheet = com.stockflow.support.CostSheetRows.sheet(jdbc, tx, parent.sku(), accountant, from, until,
+                new long[][] {{1, 1500}, {100, 1300}});
+        if (banded) {
+            tx.executeWithoutResult(s -> jdbc.update("""
+                    INSERT INTO ordering.sku_margin_override (id, cost_sheet_id, min_markup_percent,
+                        target_markup_percent, reason, set_by, set_at)
+                    VALUES (?, ?, 12, 35, 'khách lớn', ?, NOW())""", UUID.randomUUID(), parentSheet, accountant));
+        }
+        // FLEXO keeps its plates; the paper cup offers it all round only, so this variant allows it on one side, with
+        // the frame and margins SCREEN has there - the print file of the setup fits it as it is.
+        tx.executeWithoutResult(s -> jdbc.update("INSERT INTO product.print_variant_rules (id, variant_id, "
+                + "print_method_id, print_layout, allowed, frame_width_mm, safe_top_mm, safe_bottom_mm, safe_side_mm, "
+                + "bleed_mm, reason, created_by) SELECT ?, ?, id, 'ONE_SIDE', TRUE, 60, 3, 3, 3, 3, 'test', 'test' "
+                + "FROM product.print_methods WHERE code = 'FLEXO'", UUID.randomUUID(), variantId));
+
+        as(coordinator, true);
+        decide(version(), false, "In flexo").andExpect(status().isOk());
+        as(owner, false);
+        String checksum = data(mvc.perform(post("/api/v1/designs/" + design + "/print-choice")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"version\":" + version() + ",\"printMethodCode\":\"FLEXO\","
+                                + "\"printLayout\":\"ONE_SIDE\"}"))
+                .andExpect(status().isOk())).get("checksum").asText();
+        upload("CUSTOMER_PREVIEW", "preview.png", "image/png", png(8, 8), checksum);
+        upload("PRINT_READY", "print.pdf", "application/pdf",
+                PrintReadyPdf.paperCup(surface.flatWidth(), surface.flatHeight()), checksum);
+        upload("TECHNICAL_SPEC", "spec.pdf", "application/pdf", pdf(210, 297), checksum);
+        String again = resubmit();
+        SalesForwarding.forwardAll(salesReviews, jdbc, again);
+        UUID request = UUID.randomUUID();
+        tx.executeWithoutResult(s -> {
+            jdbc.update("UPDATE design.design_draft SET parent_snapshot_id = ? WHERE id = ?::uuid", parent.snapshotId(),
+                    design);
+            jdbc.update("""
+                    INSERT INTO design.design_project_quote_request (id, project_id, requested_by,
+                        desired_delivery_date, status, created_at)
+                    VALUES (?, ?::uuid, ?, ?, 'OPEN', NOW())""", request, projectId, owner,
+                    LocalDate.now().plusDays(30));
+            jdbc.update("INSERT INTO design.design_project_quote_request_line (request_id, draft_id, cartons) "
+                    + "VALUES (?, ?::uuid, 10)", request, design);
+        });
+
+        as(coordinator, true);
+        mvc.perform(get("/api/v1/designs/" + design + "/plate-options")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.allowed[1]").value("REUSE_PARENT"));
+        String sku = customerSku(design);
+        mvc.perform(post("/api/v1/designs/" + design + "/reviews").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"version\":" + version() + ",\"approved\":true,\"customerSku\":\"" + sku
+                                + "\",\"plateChoice\":{\"kind\":\"REUSE_PARENT\"}}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("APPROVED"));
+        assertThat(jdbc.queryForObject("""
+                SELECT p.plate_set_id FROM ordering.plate_set_sku p WHERE p.sku = ?""", UUID.class, sku))
+                .as("the revision prints with its parent's set").isEqualTo(parentSet);
+        com.stockflow.support.Await.until("the pricing requests followed", java.time.Duration.ofSeconds(20), () -> {
+            Long waiting = jdbc.queryForObject("SELECT count(*) FROM event_publication WHERE completion_date IS NULL "
+                    + "AND listener_id LIKE ? AND publication_date >= ?", Long.class, "%CostRequestSourcesListener%",
+                    java.sql.Timestamp.from(started));
+            Long done = jdbc.queryForObject("SELECT count(*) FROM event_publication WHERE completion_date IS NOT NULL "
+                    + "AND listener_id LIKE ? AND publication_date >= ?", Long.class, "%CostRequestSourcesListener%",
+                    java.sql.Timestamp.from(started));
+            return waiting != null && waiting == 0 && done != null && done > 0;
+        });
+        return new Revision(sku, parent.sku(), parentSheet, parentSet, accountant);
     }
 
     /** Plan §10.1 V1: the effective print rule moved after the files were rendered - they are outdated at both steps. */

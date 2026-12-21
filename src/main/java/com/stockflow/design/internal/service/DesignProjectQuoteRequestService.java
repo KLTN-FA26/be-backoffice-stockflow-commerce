@@ -18,6 +18,7 @@ import com.stockflow.design.internal.domain.DesignDecisionType;
 import com.stockflow.design.internal.domain.DesiredDelivery;
 import com.stockflow.design.internal.domain.DesignProjectRules;
 import com.stockflow.design.internal.domain.DesignStatus;
+import com.stockflow.design.internal.domain.DesignStatusSince;
 import com.stockflow.design.internal.domain.ProjectEventType;
 import com.stockflow.design.internal.domain.QuoteRequestRules;
 import com.stockflow.design.internal.domain.QuoteRequestStatus;
@@ -32,6 +33,7 @@ import com.stockflow.design.internal.repository.DesignDraftJpaRepository;
 import com.stockflow.design.internal.repository.DesignProjectJpaRepository;
 import com.stockflow.design.internal.repository.DesignProjectQuoteRequestJpaRepository;
 import com.stockflow.design.internal.repository.DesignProjectQuoteRequestLineJpaRepository;
+import com.stockflow.design.internal.repository.DesignReviewWaitJpaRepository;
 import com.stockflow.design.internal.repository.DesignSnapshotJpaRepository;
 import com.stockflow.design.spi.ProjectDeals;
 import com.stockflow.product.api.CustomerSku;
@@ -137,6 +139,7 @@ public class DesignProjectQuoteRequestService {
     private final EntityManager entityManager;
     private final Clock clock;
     private final ObjectProvider<ProjectDeals> deals;
+    private final DesignReviewWaitJpaRepository waits;
 
     @SuppressWarnings("java:S107")
     public DesignProjectQuoteRequestService(DesignProjectService projectService, DesignProjectJpaRepository projects,
@@ -146,7 +149,8 @@ public class DesignProjectQuoteRequestService {
                                             DesignDecisionJpaRepository decisions, CustomerSkus customerSkus,
                                             CustomerService customers, RequestOutcomes outcomes,
                                             ApplicationEventPublisher events, EntityManager entityManager,
-                                            Clock clock, ObjectProvider<ProjectDeals> deals) {
+                                            Clock clock, ObjectProvider<ProjectDeals> deals,
+                                            DesignReviewWaitJpaRepository waits) {
         this.projectService = projectService;
         this.projects = projects;
         this.drafts = drafts;
@@ -161,6 +165,7 @@ public class DesignProjectQuoteRequestService {
         this.entityManager = entityManager;
         this.clock = clock;
         this.deals = deals;
+        this.waits = waits;
     }
 
     /**
@@ -206,7 +211,13 @@ public class DesignProjectQuoteRequestService {
      * ({@code alreadyOn}: "reorder of contract ..." for Sales).
      */
     public record LineView(UUID designId, String designName, DesignStatus designStatus, String customerSku,
-                           int cartons, String returnReason, List<AlreadyOn> alreadyOn) {
+                           int cartons, String returnReason, List<AlreadyOn> alreadyOn, Instant statusSince) {
+
+        /** A line read without the time of its status ({@code QuoteRequests.ProjectLine#statusSince}). */
+        public LineView(UUID designId, String designName, DesignStatus designStatus, String customerSku, int cartons,
+                        String returnReason, List<AlreadyOn> alreadyOn) {
+            this(designId, designName, designStatus, customerSku, cartons, returnReason, alreadyOn, null);
+        }
 
         /** A line quoted nowhere else. */
         public LineView(UUID designId, String designName, DesignStatus designStatus, String customerSku, int cartons,
@@ -1165,6 +1176,20 @@ public class DesignProjectQuoteRequestService {
         return skus;
     }
 
+    /** When Sales forwarded each of {@code designs} waiting for the coordinator; no statement when none waits. */
+    private Map<UUID, Instant> forwardedAt(Collection<DesignDraftJpaEntity> designs) {
+        List<UUID> waiting = designs.stream().filter(d -> d.getStatus() == DesignStatus.PENDING_REVIEW)
+                .map(DesignDraftJpaEntity::getId).toList();
+        if (waiting.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, Instant> at = new HashMap<>();
+        for (Object[] row : waits.forwardedWaiting(waiting)) {
+            at.put((UUID) row[0], (Instant) row[1]);
+        }
+        return at;
+    }
+
     /** Requests as read: their lines, designs, projects, customers and SKUs read once for the lot. */
     List<ProjectQuoteRequestView> views(List<DesignProjectQuoteRequestJpaEntity> found) {
         if (found.isEmpty()) {
@@ -1177,6 +1202,8 @@ public class DesignProjectQuoteRequestService {
                         .map(DesignProjectQuoteRequestLineJpaEntity::getDraftId).distinct().toList()).stream()
                 .collect(Collectors.toMap(DesignDraftJpaEntity::getId, Function.identity()));
         Map<UUID, String> skus = customerSkusOf(designs.values());
+        // When Sales forwarded the designs still waiting for the coordinator: one statement, only when one waits.
+        Map<UUID, Instant> forwarded = forwardedAt(designs.values());
         Map<UUID, DesignProjectJpaEntity> projectsById = projects.findAllById(found.stream()
                         .map(DesignProjectQuoteRequestJpaEntity::getProjectId).distinct().toList()).stream()
                 .collect(Collectors.toMap(DesignProjectJpaEntity::getId, Function.identity()));
@@ -1200,7 +1227,10 @@ public class DesignProjectQuoteRequestService {
                         boolean returned = design.getStatus() == DesignStatus.DRAFT && design.getReviewedAt() != null;
                         return new LineView(design.getId(), design.getName(), design.getStatus(),
                                 skus.get(design.getId()), line.getCartons(), returned ? design.getReviewNotes() : null,
-                                quoted.getOrDefault(design.getId(), List.of()));
+                                quoted.getOrDefault(design.getId(), List.of()),
+                                DesignStatusSince.of(design.getStatus(), design.getCreatedAt(),
+                                        design.getReviewRequestedAt(), design.getReviewedAt(),
+                                        design.getArchivedAt(), forwarded.get(design.getId())));
                     }).toList();
             UUID address = request.getDeliveryAddressId();
             return new ProjectQuoteRequestView(request.getId(), project.getId(), project.getName(),

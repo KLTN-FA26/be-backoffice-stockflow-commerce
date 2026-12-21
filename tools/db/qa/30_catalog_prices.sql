@@ -1,7 +1,8 @@
 -- =============================================================================
 -- Adversarial checks: no base price, no group price, no promotion, no price on a storefront entry (V20261110000100,
--- team plan 5-3; kltn-docs 13 BR-04, BR-06, BR-10, D14). A customer's own price is the one price left, set only for
--- the customer's own SKU. Needs the demo seed. Rolled back at the end.
+-- team plan 5-3; kltn-docs 13 BR-04, BR-06, BR-10, D14), and since V20270420002200 (B2.4) no customer's own price
+-- either: a quote is priced from the SKU's cost and the margin bands. The standard price of a variant is the one price
+-- the catalogue keeps, a reference only. Needs the demo seed. Rolled back at the end.
 -- =============================================================================
 \set ON_ERROR_STOP on
 BEGIN;
@@ -101,39 +102,28 @@ SELECT pg_temp.expect_true('PR16 no price column on a unit: product.variant_sale
     AND NOT EXISTS (SELECT 1 FROM information_schema.columns
                      WHERE table_schema = 'inventory' AND table_name = 'uom_conversions' AND column_name ~ 'price'));
 
-\echo '--- the customer''s own price is the one price, for its own SKU only'
-SELECT pg_temp.expect_fail('PR7 a new customer price on a variant (quy cach) - there it would be a base price by another name', $q$
+\echo '--- no customer''s own price any more (V20270420002200, B2.4)'
+SELECT pg_temp.expect_true('PR7 catalog.customer_price and catalog.customer_price_tier are gone',
+    to_regclass('catalog.customer_price') IS NULL AND to_regclass('catalog.customer_price_tier') IS NULL);
+SELECT pg_temp.expect_fail('PR8 a customer price on the customer''s own SKU cannot be written anywhere', $q$
     INSERT INTO catalog.customer_price (id, customer_id, sku, currency, version, created_at)
-    SELECT gen_random_uuid(), v.customer_id, 'QA-PRC-BLANK', 'VND', 0, NOW()
+    SELECT gen_random_uuid(), v.customer_id, 'QA-PRC-OWN', 'VND', 0, NOW()
       FROM product.customer_skus v WHERE v.sku = 'QA-PRC-OWN' $q$);
-SELECT pg_temp.expect_fail('PR8 a customer price on another customer''s SKU', $q$
-    INSERT INTO catalog.customer_price (id, customer_id, sku, currency, version, created_at)
-    VALUES (gen_random_uuid(), md5('qa30:other')::uuid, 'QA-PRC-OWN', 'VND', 0, NOW()) $q$);
-SELECT pg_temp.expect_ok('PR9 the customer''s own price on its own SKU', $q$
-    INSERT INTO catalog.customer_price (id, customer_id, sku, currency, version, created_at)
-    SELECT md5('qa30:price')::uuid, v.customer_id, 'QA-PRC-OWN', 'VND', 0, NOW()
-      FROM product.customer_skus v WHERE v.sku = 'QA-PRC-OWN' $q$);
-SELECT pg_temp.expect_fail('PR10 a price in another currency', $q$
-    UPDATE catalog.customer_price SET currency = 'USD' WHERE id = md5('qa30:price')::uuid $q$);
-SELECT pg_temp.expect_fail('PR11 a tier of a fraction of a dong', $q$
-    INSERT INTO catalog.customer_price_tier (id, customer_price_id, min_quantity, unit_price, version, created_at)
-    VALUES (gen_random_uuid(), md5('qa30:price')::uuid, 1, 1000.5, 0, NOW()) $q$);
 
 \echo '--- "is this item used?" no longer reads a dropped table'
-SELECT pg_temp.expect_true('PR12 inventory.item_in_use runs and counts the customer''s own price',
-    inventory.item_in_use(NULL, 'QA-PRC-OWN'));
-SELECT pg_temp.expect_true('PR13 inventory.item_in_use does not name the price rules any more',
+SELECT pg_temp.expect_true('PR12 inventory.item_in_use runs, and a SKU nothing uses is not in use',
+    inventory.item_in_use(NULL, 'QA-PRC-OWN') IS FALSE);
+SELECT pg_temp.expect_true('PR13 no SQL function names the price rules or the customer prices any more',
     NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-                 WHERE p.prosrc ~* '(pricing_rule|catalog\.promotion)'));
+                 WHERE p.prosrc ~* '(pricing_rule|catalog\.promotion|customer_price)'));
 
 \echo '--- the group-price permission is gone'
 SELECT pg_temp.expect_true('PR14 no catalog-segment-prices permission, and no role holds one',
     NOT EXISTS (SELECT 1 FROM identity.permission WHERE resource = 'catalog-segment-prices' OR code LIKE 'catalog-segment-prices:%')
     AND NOT EXISTS (SELECT 1 FROM identity.role_permission rp JOIN identity.permission p ON p.id = rp.permission_id
                      WHERE p.code LIKE 'catalog-segment-prices:%'));
-SELECT pg_temp.expect_true('PR15 the customer still holds no customer-price grant (13 BR-10)',
-    NOT EXISTS (SELECT 1 FROM identity.role_permission rp JOIN identity.app_role r ON r.id = rp.role_id
-                  JOIN identity.permission p ON p.id = rp.permission_id
-                 WHERE r.code = 'CUSTOMER' AND p.resource = 'catalog-customer-prices'));
+SELECT pg_temp.expect_true('PR15 no catalog-customer-prices permission either (B2.4), and no role holds one',
+    NOT EXISTS (SELECT 1 FROM identity.permission WHERE resource = 'catalog-customer-prices'
+                   OR code LIKE 'catalog-customer-prices:%'));
 
 ROLLBACK;

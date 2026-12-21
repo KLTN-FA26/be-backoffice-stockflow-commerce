@@ -229,6 +229,7 @@ no test can enforce it.
 | A large JSON body | a `stockflow.web.body-limits` entry | read it whole and check its size afterwards |
 | Outbound HTTP | `RestClientFactory.forService(...)` | `RestClient.create()` — no timeout |
 | Time | inject `Clock` | `Instant.now()` — untestable |
+| Working time (due in N working hours / days, working days only) | `BusinessHours` (`common.domain`; `standard()` = Mon–Sat 08:00–17:30, Vietnam) | a second calendar, or plain `plusDays` over Sunday |
 | The signed-in user | `@AuthenticatedUser CurrentUser user` | inject `CurrentUserProvider` and unwrap |
 | Responses | `ApiResponse.ok(...)`, `Pages.toResponse(...)` | build your own shape |
 | User-facing messages | add a key to `i18n/messages*.properties` | a hard-coded English string |

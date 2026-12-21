@@ -14,21 +14,32 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * What Sales send to check the reference and floor price of the lines they are typing (pricing plan 2026-12-03 section
- * 1; 14 BR-10, D111). Prices are VND excl. VAT, per carton as Sales type them (D108).
+ * What Sales send to check the floor and suggested price of the breaks they are typing (B2.3; KE-HOACH 3.6). Prices are
+ * VND excl. VAT, per carton as Sales type them (D108).
  */
 public final class PriceCheckRequests {
 
     private PriceCheckRequests() {
     }
 
+    @Schema(name = "PriceCheckTierRequest")
+    public record TierRequest(
+            @Schema(description = "Where the break starts, in cartons") @NotNull @Min(1) Integer cartons,
+            @Schema(description = "The price of one carton typed; null while none is", nullable = true)
+            @DecimalMin("0") BigDecimal cartonPrice) {
+    }
+
     @Schema(name = "PriceCheckLineRequest")
     public record LineRequest(
             @NotBlank String sku,
-            @Schema(description = "The line's cartons: the reference is read there (D111)") @NotNull @Min(1)
+            @Schema(description = "The line's cartons: a line without tiers is read there") @NotNull @Min(1)
             Integer cartons,
-            @Schema(description = "The price of one carton typed; null while none is", nullable = true)
-            @DecimalMin("0") BigDecimal cartonPrice) {
+            @Schema(description = "The price of one carton typed, for a line without tiers; null while none is",
+                    nullable = true)
+            @DecimalMin("0") BigDecimal cartonPrice,
+            @Schema(description = "The breaks typed; empty or null reads one break at the line's cartons",
+                    nullable = true)
+            @Size(max = 20) List<@Valid @NotNull TierRequest> tiers) {
     }
 
     @Schema(name = "PriceCheckRequest", description = "A customer and the lines being priced; nothing is saved")

@@ -135,6 +135,8 @@ class AwaitingStockPrePickIntegrationTest {
                         name, status, version, created_at)
                     VALUES (?, ?, ?, ?, ?, ?, 'Printed cup', 'ACTIVE', 0, NOW())""",
                     id, product.productId(), product.variantId(), DemoData.CUSTOMER_ID, design.snapshotId(), code);
+            // Born with its plate set, as the approval writes it (SOAT-THIET-KE #3).
+            com.stockflow.support.PlateSetRows.forSku(jdbc, id);
             // The order of it made its item (owner decision Q5); the carton is the variant's (Q1).
             com.stockflow.support.CartonRows.item(jdbc, code);
             UUID carton = com.stockflow.common.id.Identifiers.newId();

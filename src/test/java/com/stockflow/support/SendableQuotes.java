@@ -31,11 +31,31 @@ public final class SendableQuotes {
     private final Quotes quotes;
     private final QuoteShippingFeeEstimateService budgets;
     private final CustomerService customers;
+    /** What gives a SKU a cost sheet when the send asks for one (B2.3); null: never, the refusal stands. */
+    private final org.springframework.jdbc.core.JdbcTemplate jdbc;
+    private final org.springframework.transaction.support.TransactionTemplate tx;
+    private final jakarta.persistence.EntityManager em;
 
     public SendableQuotes(Quotes quotes, QuoteShippingFeeEstimateService budgets, CustomerService customers) {
+        this(quotes, budgets, customers, null, null, null);
+    }
+
+    /**
+     * Also covers a SKU without a cost when the send is refused for it ({@code QUOTE_PRICING_NOT_READY}, B2.3): a cost
+     * sheet of {@link CostSheetRows} at two thirds of the lowest price the quote asks for the SKU, rounded down - as the
+     * demo costs are (V20270420000500) - so the prices stand above the suggested price and the quote is sent without the
+     * Sales Manager; 1,000 VND a unit for a SKU the quote does not price.
+     */
+    public SendableQuotes(Quotes quotes, QuoteShippingFeeEstimateService budgets, CustomerService customers,
+                          org.springframework.jdbc.core.JdbcTemplate jdbc,
+                          org.springframework.transaction.support.TransactionTemplate tx,
+                          jakarta.persistence.EntityManager em) {
         this.quotes = quotes;
         this.budgets = budgets;
         this.customers = customers;
+        this.jdbc = jdbc;
+        this.tx = tx;
+        this.em = em;
     }
 
     /** The customer's SHIPPING address this helper uses, added once. */
@@ -80,16 +100,45 @@ public final class SendableQuotes {
      * the quote untouched.
      */
     public Quotes.QuoteView send(CurrentUser user, UUID quoteId, long version) {
+        return send(user, quoteId, version, true);
+    }
+
+    private Quotes.QuoteView send(CurrentUser user, UUID quoteId, long version, boolean mayCover) {
         // Sent as given first: every other refusal comes before the shipping's (HOP-DONG-API §3.3 Q5), so a test of one
         // gets it with the quote untouched; only a refusal of the shipping makes it ready and sends again.
         try {
             return quotes.send(user, quoteId, version);
         } catch (com.stockflow.common.error.BusinessException refused) {
+            if (refused.errorCode() == com.stockflow.common.error.ErrorCode.QUOTE_PRICING_NOT_READY && jdbc != null
+                    && mayCover) {
+                cover(quotes.get(user, quoteId));
+                return send(user, quoteId, version, false);
+            }
             if (!FREIGHT.contains(refused.errorCode())) {
                 throw refused;
             }
         }
         return quotes.send(user, quoteId, prepare(user, quotes.get(user, quoteId)).version());
+    }
+
+    /** A cost sheet for every SKU of the quote without one in force (B2.3). */
+    private void cover(Quotes.QuoteView quote) {
+        java.util.Map<String, BigDecimal> lowest = new java.util.TreeMap<>();
+        for (Quotes.LineView line : quote.lines()) {
+            BigDecimal price = line.tiers().stream().map(Quotes.Tier::unitPrice).min(BigDecimal::compareTo)
+                    .orElse(BigDecimal.valueOf(CostSheetRows.UNIT_COST * 3 / 2));
+            lowest.merge(line.sku(), price, BigDecimal::min);
+        }
+        lowest.forEach((sku, price) -> {
+            Integer covered = jdbc.queryForObject("SELECT count(*) FROM ordering.sku_cost_sheet WHERE sku = ? AND "
+                    + "status = 'ACTIVE' AND valid_until >= (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date",
+                    Integer.class, sku);
+            if (covered == null || covered == 0) {
+                long cost = Math.max(1, price.multiply(BigDecimal.valueOf(2))
+                        .divide(BigDecimal.valueOf(3), 0, java.math.RoundingMode.FLOOR).longValue());
+                CostSheetRows.cover(jdbc, tx, em, sku, cost);
+            }
+        });
     }
 
     /** The refusals of a send that are about its shipping (VC-2, VC-7, VC-9, VC-14). */

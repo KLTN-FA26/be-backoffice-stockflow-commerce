@@ -1,33 +1,41 @@
 package com.stockflow.support;
 
-import ch.qos.logback.classic.Level;
-import ch.qos.logback.classic.Logger;
-import ch.qos.logback.classic.spi.ILoggingEvent;
-import ch.qos.logback.core.read.ListAppender;
-import org.slf4j.LoggerFactory;
-
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The SQL a call runs, read from the logs Hibernate and {@code JdbcTemplate} write at DEBUG - so a test can say which
- * {@code ORDER BY} a list endpoint really sends to the database, whatever builds it: a Spring Data {@code Sort}, a JPQL
- * string, or hand-written SQL. The levels are raised for the duration of the call only, in the test's own JVM; no property
- * and no extra Spring context is needed.
+ * The SQL a call runs, as the calling thread handed it to JDBC - so a test can say which {@code ORDER BY} a list
+ * endpoint really sends to the database, whatever builds it: a Spring Data {@code Sort}, a JPQL string, or hand-written
+ * SQL through Hibernate or a {@code JdbcTemplate}. No property and no extra Spring context is needed: the data source of
+ * every context that imports {@link PostgresContainer} reports its statements ({@link SqlCapture}).
+ *
+ * <p><b>Why not the SQL loggers any more.</b> This class used to raise {@code org.hibernate.SQL} and
+ * {@code JdbcTemplate} to DEBUG for the call and read an appender. Logback's levels and appenders are one mutable
+ * object for the whole JVM, which Spring Boot resets whenever an application context initialises logging again after
+ * another one closed (the context cache closes contexts as it evicts them); a capture that overlapped such a change
+ * recorded nothing although the SQL ran, and failed at random on CI (develop, 2026-12-17 and 2026-12-18). Worse, a
+ * test asserting that a call wrote nothing would have passed on the empty capture. The recorder is now a thread local
+ * opened only by {@link #during}: no log level, no other test and no other thread decides what it sees.</p>
+ *
+ * <p><b>The calling thread's statements only.</b> The scheduled jobs and the after-commit listeners of the application
+ * under test run on their own threads at moments no test chooses; counted, they made a call look as if it had run
+ * them - a read-only scan was reported as writing {@code notification.user_notification} and
+ * {@code warehouse.putaway_trip_item}, which a reminder job and the putaway hold sweeper had written meanwhile (CI on
+ * develop, 2026-12-15). A service call or a MockMvc request runs on the test's thread; a call that hands its work to
+ * another thread is not measured by this class ({@link ThreadStatements} makes the same choice for the same reason).</p>
+ *
+ * <p><b>Nothing captured is a failure, never an answer.</b> Every use measures a call that queries, so an empty capture
+ * means the capture is not in place (a context without {@link PostgresContainer}) or the call's work left the thread -
+ * either way the test would assert on nothing, and {@link #during} says so instead of returning an empty list.</p>
  *
  * <p>This is the check that says <i>every</i> list endpoint with the owner's default order (SORT-COL-0303) does what it
  * says - without a fixture per list. The behaviour of the order itself (a never-modified row by its creation, a tie by id,
  * a sort asked for winning) is checked on lists with real rows, through {@link UpdatedOrderProbe}.</p>
  */
 public final class SqlLog {
-
-    private static final String[] LOGGERS = {"org.hibernate.SQL", "org.springframework.jdbc.core.JdbcTemplate"};
-    private static final Pattern STATEMENT = Pattern.compile("\\[(.*)]\\s*$", Pattern.DOTALL);
 
     /** {@code coalesce(last_modified_at, created_at) DESC, id DESC}, with any table alias. */
     public static final Pattern UPDATED_DESC = Pattern.compile(
@@ -43,40 +51,21 @@ public final class SqlLog {
     private SqlLog() {
     }
 
-    /** Every statement {@code call} ran through Hibernate or a {@code JdbcTemplate}, lower-cased, spaces collapsed. */
+    /**
+     * Every statement {@code call} ran on the calling thread - through Hibernate, a {@code JdbcTemplate} or plain JDBC -
+     * lower-cased, spaces collapsed, in order; what other threads ran meanwhile is not the call's and is left out (see
+     * the class). Fails when nothing at all was captured: see the class for why that is never a result.
+     */
     public static List<String> during(Runnable call) {
-        List<Logger> loggers = new ArrayList<>();
-        List<Level> levels = new ArrayList<>();
-        ListAppender<ILoggingEvent> appender = new ListAppender<>();
-        appender.start();
-        for (String name : LOGGERS) {
-            Logger logger = (Logger) LoggerFactory.getLogger(name);
-            loggers.add(logger);
-            levels.add(logger.getLevel());
-            logger.setLevel(Level.DEBUG);
-            logger.addAppender(appender);
+        if (SqlCapture.wrappedDataSources() == 0) {
+            throw new AssertionError("SqlLog sees no SQL in this JVM: no data source was wrapped. The test's context "
+                    + "must import PostgresContainer, which installs the capture.");
         }
-        try {
-            call.run();
-        } finally {
-            for (int i = 0; i < loggers.size(); i++) {
-                loggers.get(i).detachAppender(appender);
-                loggers.get(i).setLevel(levels.get(i));
-            }
-            appender.stop();
-        }
-        List<String> statements = new ArrayList<>();
-        for (ILoggingEvent event : appender.list) {
-            String text = event.getFormattedMessage();
-            if (event.getLoggerName().endsWith("JdbcTemplate")) {
-                // "Executing prepared SQL statement [select ...]": the other lines of this logger carry no SQL.
-                Matcher bracketed = STATEMENT.matcher(text);
-                if (!text.startsWith("Executing prepared SQL statement") || !bracketed.find()) {
-                    continue;
-                }
-                text = bracketed.group(1);
-            }
-            statements.add(normalise(text));
+        List<String> statements = SqlCapture.record(call).stream().map(SqlLog::normalise).toList();
+        if (statements.isEmpty()) {
+            throw new AssertionError("SqlLog captured NO statement at all for this call. The call ran no SQL on the "
+                    + "test's thread, or its context's data source is not wrapped (import PostgresContainer); either way "
+                    + "there is nothing to assert on.");
         }
         return statements;
     }
@@ -97,7 +86,9 @@ public final class SqlLog {
             found = clause.replaceAll("\\s+(limit|offset|fetch|for)\\b.*$", "").strip();
             break;
         }
-        assertThat(found).as("an ordered SELECT over %s among: %s", table, statements).isNotNull();
+        assertThat(found).as(statements.isEmpty()
+                ? "an ordered SELECT over " + table + ", but NO statement was captured at all"
+                : "an ordered SELECT over " + table + " among: " + statements).isNotNull();
         return found;
     }
 

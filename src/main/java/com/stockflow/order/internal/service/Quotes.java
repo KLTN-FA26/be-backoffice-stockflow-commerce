@@ -156,11 +156,13 @@ public interface Quotes {
      * A fee line as Sales writes it (4B-3; kltn-docs 14 BR-17, BR-20).
      *
      * @param kind   {@code PLATE_FEE} or {@code SHIPPING_FEE}
-     * @param sku    the SKU a plate fee is for - one on the quote, produced for the first time; null for shipping
-     * @param amount whole VND; for a plate fee, null takes the default plate fee of the SKU when there is one (pricing
-     *               plan 2026-12-03 section 3), else leaves it for later (the quote is not sent before)
-     * @param taxRate pricing plan section 3, a plate fee only: its own VAT percent, which Sales may set; null takes the
-     *               default plate fee's own rate, else the SKU's product class rate as before (D134 open)
+     * @param sku    the SKU a plate fee is for - one on the quote whose plates the fee rule requires a fee for (B2.5,
+     *               {@code PlateFeeRule}); null for shipping
+     * @param amount whole VND; for a plate fee, null - or the amount it was prefilled with, sent back - takes the
+     *               plates' cost and follows it while left so (SOAT-CODE-8 #2); a typed amount is kept, and below the
+     *               cost waits for the Sales Manager
+     * @param taxRate a plate fee only: its own VAT percent, which Sales may set; null takes the STANDARD rate of the
+     *               day (the default plate fees went with B2.5)
      */
     record Fee(com.stockflow.order.api.FeeKind kind, String sku, BigDecimal amount, BigDecimal taxRate) {
 
@@ -444,6 +446,13 @@ public interface Quotes {
                                     List<java.time.LocalDate> desiredDeliveryDates) {
     }
 
+    /**
+     * B3.1: the quote or order a draft was drawn up again from ("Báo giá lại", {@code quote.requoted_from_*}) - exactly
+     * one of the two; null on a quote drawn up afresh and on the customer's copy.
+     */
+    record RequotedFromView(UUID quoteId, UUID orderId) {
+    }
+
     record QuoteView(UUID id, String quoteNumber, UUID customerId, QuoteStatus status, int revision,
                      Instant validUntil, String terms,
                      java.time.LocalDate requestedDeliveryDate, boolean legacy, List<LineView> lines,
@@ -461,12 +470,40 @@ public interface Quotes {
                      boolean noProject, boolean revising, String revisionCause, String revisionNote,
                      List<PendingMergeAsk> pendingMergeAsks, SupplementView supplement,
                      ShippingFeeDetail shippingFeeDetail, int pendingMergeAskCount,
-                     List<BaseQuotePendingMergeAsk> baseQuotePendingMergeAsks) {
+                     List<BaseQuotePendingMergeAsk> baseQuotePendingMergeAsks, RequotedFromView requotedFrom) {
 
         public QuoteView {
             pendingMergeAsks = pendingMergeAsks == null ? List.of() : List.copyOf(pendingMergeAsks);
             baseQuotePendingMergeAsks = baseQuotePendingMergeAsks == null ? List.of()
                     : List.copyOf(baseQuotePendingMergeAsks);
+        }
+
+        /** Without where it was drawn up again from (B3.1): a quote drawn up afresh, or a test. */
+        public QuoteView(UUID id, String quoteNumber, UUID customerId, QuoteStatus status, int revision,
+                         Instant validUntil, String terms, java.time.LocalDate requestedDeliveryDate, boolean legacy,
+                         List<LineView> lines, List<FeeView> fees, boolean priced, Totals proposed, Totals accepted,
+                         BigDecimal proposedTotal, BigDecimal acceptedTotal, Instant sentAt, UUID sentBy,
+                         Instant respondedAt, UUID respondedBy, String customerFeedback, String cancellationReason,
+                         ConvertedOrder convertedOrder, Instant convertedAt, List<Transition> history,
+                         Instant createdAt, String createdBy, long version, String customerName, String customerCode,
+                         String sentByName, String respondedByName, boolean priceReviewPending,
+                         PriceReviewView priceReview, PriceCheckView priceCheck, Integer plannedDeliveryBatches,
+                         String deliveryProvinceCode, String deliveryProvinceName, UUID deliveryAddressId,
+                         DeliveryAddressView deliveryAddress, UUID originWarehouseId, String originWarehouseName,
+                         boolean shippingFeeDerived, FreightView freight, UUID projectId, String projectName,
+                         boolean noProject, boolean revising, String revisionCause, String revisionNote,
+                         List<PendingMergeAsk> pendingMergeAsks, SupplementView supplement,
+                         ShippingFeeDetail shippingFeeDetail, int pendingMergeAskCount,
+                         List<BaseQuotePendingMergeAsk> baseQuotePendingMergeAsks) {
+            this(id, quoteNumber, customerId, status, revision, validUntil, terms, requestedDeliveryDate, legacy, lines,
+                    fees, priced, proposed, accepted, proposedTotal, acceptedTotal, sentAt, sentBy, respondedAt,
+                    respondedBy, customerFeedback, cancellationReason, convertedOrder, convertedAt, history, createdAt,
+                    createdBy, version, customerName, customerCode, sentByName, respondedByName, priceReviewPending,
+                    priceReview, priceCheck, plannedDeliveryBatches, deliveryProvinceCode, deliveryProvinceName,
+                    deliveryAddressId, deliveryAddress, originWarehouseId, originWarehouseName, shippingFeeDerived,
+                    freight, projectId, projectName, noProject, revising, revisionCause, revisionNote,
+                    pendingMergeAsks, supplement, shippingFeeDetail, pendingMergeAskCount, baseQuotePendingMergeAsks,
+                    null);
         }
 
         /** Without the asks waiting on a supplement's base quote (audit Q2): a standard quote, or a test. */
@@ -730,42 +767,122 @@ public interface Quotes {
     }
 
     /**
-     * 14 BR-10: one price break of a line measured against its reference.
+     * B2.3 (KE-HOACH 3.5, BR-Q10): one price break of a line against its band, as Sales may read it - never the cost,
+     * a margin or a percent, and BELOW_COST read as BELOW_FLOOR.
      *
-     * @param referencePrice  the reference at the break's start - the customer's own price, else the variant's
-     *                        standard price; null when there is none
-     * @param source          {@code CUSTOMER_PRICE} or {@code STANDARD_PRICE}; null with no reference
-     * @param discountPercent how far below the reference, in percent (negative when above); null with no reference
-     * @param needsApproval   more than the threshold below, or no reference
+     * @param unitPrice          its price of one unit; null for a line not priced yet
+     * @param floorUnitPrice     the floor of one unit; null without a band
+     * @param suggestedUnitPrice the suggested price of one unit; null without a band
+     * @param costValidUntil     the last day of the cost it was read from; null without one, and on a snapshot
+     * @param verdict            {@code AT_OR_ABOVE_SUGGESTED}, {@code DISCRETION}, {@code BELOW_FLOOR}, {@code NO_COST},
+     *                           {@code COST_EXPIRED}, {@code BELOW_LOWEST_BREAK} or {@code NOT_PRICED}
+     * @param needsApproval      below the floor: the send waits for the Sales Manager
      */
-    record PriceCheckTier(int minQuantity, BigDecimal unitPrice, BigDecimal referencePrice, String source,
-                          BigDecimal discountPercent, boolean needsApproval) {
+    record PriceCheckTier(int minQuantity, BigDecimal unitPrice, BigDecimal floorUnitPrice,
+                          BigDecimal suggestedUnitPrice, java.time.LocalDate costValidUntil, String verdict,
+                          boolean needsApproval) {
     }
 
-    /** 14 BR-10: one line's breaks as measured; {@code needsApproval} when one of them does. */
+    /** One line's breaks as measured; {@code needsApproval} when one of them does. */
     record PriceCheckLine(int lineNo, String sku, int cartons, boolean needsApproval, List<PriceCheckTier> tiers) {
     }
 
     /**
-     * 14 BR-10: a quote's prices against their references.
+     * B2.3: a quote's prices against their bands.
      *
-     * @param thresholdPercent how far below its reference a break may be before the quote waits for the Sales Manager
-     * @param needsApproval    whether sending it would hold it for approval
+     * @param needsApproval whether sending it would hold it for the Sales Manager
+     * @param ready         whether every break has a cost to measure it by (else the send is QUOTE_PRICING_NOT_READY)
+     * @param snapshot      true when read from the bands the quote was sent (or sent for review) with, false when worked
+     *                      out now from the costs and policy in force
      */
-    record PriceCheckView(BigDecimal thresholdPercent, boolean needsApproval, List<PriceCheckLine> lines) {
+    record PriceCheckView(boolean needsApproval, boolean ready, boolean snapshot, List<PriceCheckLine> lines,
+                          List<PlateFeeCheck> plateFees) {
     }
 
     /**
-     * 14 BR-10: one submission of the quote's prices to the Sales Manager, as decided on.
+     * B2.5 (KE-HOACH 3.11.5, 3.11.8): one SKU's plate fee as Sales read it - never a cost: the plates' cost is shown only
+     * as the floor and the prefill (R5).
+     *
+     * @param decision      {@code REQUIRED}, {@code REFUSED} or {@code NOT_READY}
+     * @param reason        {@code PlateFeeRule.Reason}; null when read from what the quote was sent with
+     * @param floorAmount   below it the fee waits for the Sales Manager; null unless required
+     * @param prefillAmount what the fee starts from when left empty; null unless required on a draft
+     * @param amount        the fee on the quote; null when none
+     * @param verdict       {@code AT_OR_ABOVE_SUGGESTED} or {@code BELOW_FLOOR}; null with no fee to measure
+     * @param plateStatus   the set's status ({@code NOT_MADE}, {@code IN_USE}, {@code RETIRED}); null when sent
+     * @param keepUntil     the last day the set is kept; null when nothing limits it by days, or when sent
+     */
+    record PlateFeeCheck(String sku, String decision, String reason, BigDecimal floorAmount, BigDecimal prefillAmount,
+                         BigDecimal amount, String verdict, boolean needsApproval, String cause, String plateStatus,
+                         java.time.LocalDate keepUntil) {
+    }
+
+    /**
+     * B2.3: one submission of the quote's prices to the Sales Manager, as Sales may read it.
      *
      * @param outcome  {@code PENDING}, {@code APPROVED}, {@code REJECTED} or {@code WITHDRAWN} (by Sales, or by the
      *                 quote's cancellation)
-     * @param reason   why it was rejected; a note the approver left; null otherwise
-     * @param lines    every break as measured when it was submitted - a standard price changed since does not alter it
+     * @param dueAt    when the Sales Manager should have answered
+     * @param reason   why it was rejected; the approver's note only when they chose to show it to Sales; null otherwise
+     * @param lines    every break as submitted - a cost or policy changed since does not alter it
      */
-    record PriceReviewView(UUID id, int revision, String outcome, BigDecimal thresholdPercent, Instant submittedAt,
-                           UUID submittedBy, String submittedByName, Instant decidedAt, UUID decidedBy,
+    record PriceReviewView(UUID id, int revision, String outcome, Instant submittedAt, UUID submittedBy,
+                           String submittedByName, Instant dueAt, Instant decidedAt, UUID decidedBy,
                            String decidedByName, String reason, List<PriceCheckLine> lines) {
+    }
+
+    /**
+     * B2.3 (KE-HOACH 3.8): one break of the review as the Sales Manager weighs it - with its cost and margins, which Sales
+     * never read ({@code sales-quote-price-approvals:APPROVE}).
+     *
+     * <p>The figures are those of {@link PriceReviewMargins#figuresAt}; the submitted ones stand beside them.</p>
+     *
+     * @param marginOnPrice       {@code (price - cost) / price}, percent to two decimals
+     * @param marginAmount        {@code price - cost} per unit
+     * @param submittedUnitCost   the cost the break was submitted with; null on a review submitted without the break
+     * @param submittedFloorPrice the floor it was submitted with
+     * @param submittedZone       the zone it was submitted in
+     */
+    record MarginLine(int lineNo, String sku, int minCartons, BigDecimal price, BigDecimal unitCost,
+                      BigDecimal floorPrice, BigDecimal suggestedPrice,
+                      BigDecimal minMarkupPercent, BigDecimal targetMarkupPercent, String layer,
+                      BigDecimal marginOnPrice, BigDecimal marginAmount, String zone, BigDecimal submittedUnitCost,
+                      BigDecimal submittedFloorPrice, String submittedZone) {
+    }
+
+    /**
+     * B2.3, D1: the review of a quote with every break's cost and margin.
+     *
+     * @param figuresAt {@code NOW} (a waiting review: what approving would freeze), {@code APPROVAL} (what it was
+     *                  approved on) or {@code SUBMISSION} (rejected, withdrawn, or waiting with a break that has no
+     *                  cost now)
+     * @param ready     false while a waiting review has a break or a plate fee with no cost to measure it by now:
+     *                  approving is refused until it has one
+     * @param belowCost whether a break of the figures shown is under its cost: approving needs a note
+     */
+    record PriceReviewMargins(UUID quoteId, UUID reviewId, int revision, String outcome, String figuresAt,
+                              boolean ready, boolean belowCost, Instant dueAt, List<MarginLine> lines,
+                              List<PlateFeeMargin> plateFees) {
+    }
+
+    /**
+     * B2.5: a plate fee of the review as submitted, for the Sales Manager - its amount against what the plates cost,
+     * the floor (KE-HOACH 3.11.5).
+     *
+     * @param zone           {@code AT_OR_ABOVE_SUGGESTED} or {@code BELOW_FLOOR}
+     * @param makings        SOAT-CODE-13 N3: the makings the fee charges in the figures shown - of now while the review
+     *                       waits (another order may have taken one over since), else those the quote holds
+     * @param makingsChanged while the review waits with the figures of now: whether those makings differ from the ones
+     *                       the quote was submitted with (a typed fee is kept as typed, so the manager weighs it); else
+     *                       null
+     */
+    record PlateFeeMargin(int lineNo, String sku, BigDecimal price, BigDecimal plateCost, String zone,
+                          BigDecimal submittedPlateCost, String submittedZone, List<PlateMakingMargin> makings,
+                          Boolean makingsChanged) {
+    }
+
+    /** One making a plate fee charges, for the Sales Manager: the set, why it is made, what it costs (N3). */
+    record PlateMakingMargin(UUID plateSetId, String cause, BigDecimal cost) {
     }
 
     /**
@@ -961,8 +1078,15 @@ public interface Quotes {
      */
     QuoteView send(CurrentUser user, UUID quoteId, long version);
 
-    /** 14 BR-10: the Sales Manager approves the prices of a quote held for approval; it is sent at once. */
-    QuoteView approvePrice(CurrentUser user, UUID quoteId, long version, String note);
+
+    /**
+     * B2.3: the prices approved and the quote sent; {@code noteToSales}: Sales read the note. For this quote alone
+     * (owner decision D2, 16/12: no price becomes a SKU's band from a review).
+     */
+    QuoteView approvePrice(CurrentUser user, UUID quoteId, long version, String note, boolean noteToSales);
+
+    /** B2.3: the quote's latest price review with every break's cost and margin, for the Sales Manager. */
+    PriceReviewMargins priceReviewMargins(CurrentUser user, UUID quoteId);
 
     /** 14 BR-10: the Sales Manager rejects them, saying why; the draft goes back to Sales. */
     QuoteView rejectPrice(CurrentUser user, UUID quoteId, long version, String reason);

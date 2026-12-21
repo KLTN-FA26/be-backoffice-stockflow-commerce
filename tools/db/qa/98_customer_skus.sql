@@ -85,10 +85,10 @@ SELECT pg_temp.expect_true('CS5 the triggers and functions that told a customer'
                                                       ('inventory', 'check_carton_on_catalogue_variant'),
                                                       ('catalog', 'check_standard_price_variant'))));
 SELECT pg_temp.expect_true('CS6 every reference to a customer''s SKU is a foreign key to product.customer_skus',
-    (SELECT count(*) = 10 FROM pg_constraint
+    (SELECT count(*) = 9 FROM pg_constraint
       WHERE contype = 'f' AND confrelid = 'product.customer_skus'::regclass
         AND conname IN ('fk_quote_line_customer_sku', 'fk_order_line_customer_sku', 'fk_quote_fee_line_sku',
-                        'fk_order_fee_line_sku', 'fk_customer_price_customer_sku',
+                        'fk_order_fee_line_sku',
                         'fk_return_request_line_customer_sku', 'fk_goods_receipt_return_loose_lines_customer_sku',
                         'fk_product_sales_summary_customer_sku', 'fk_inventory_items_customer_sku',
                         'fk_conversation_context_customer_sku')));
@@ -215,12 +215,7 @@ SELECT pg_temp.expect_fail_like('CS27 an order line of another customer''s SKU',
            u.factor
       FROM inventory.uom_conversions u JOIN product.variants v ON v.id = u.variant_id
      WHERE v.sku = 'LY-GIAY-DEMO-12OZ' AND u.active $q$);
-SELECT pg_temp.expect_fail_like('CS28 a customer price on another customer''s SKU', 'is not a SKU of customer', $q$
-    INSERT INTO catalog.customer_price (id, customer_id, sku, currency, version, created_at)
-    VALUES (gen_random_uuid(), 'c0000000-0000-4000-8000-000000000001', 'LY-GIAY-DEMO-12OZ-TSM', 'VND', 0, NOW()) $q$);
-SELECT pg_temp.expect_ok('CS29 a customer price on the customer''s own new SKU', $q$
-    INSERT INTO catalog.customer_price (id, customer_id, sku, currency, version, created_at)
-    VALUES (gen_random_uuid(), 'c0000000-0000-4000-8000-000000000001', 'QA98-KH-01', 'VND', 0, NOW()) $q$);
+-- CS28, CS29 (a customer price on a customer's SKU) went with the table, V20270420002200 (B2.4).
 SELECT pg_temp.expect_fail_like('CS30 a standard price on a customer''s SKU: it is a variant''s', 'fk_standard_price_variant', $q$
     INSERT INTO catalog.standard_price (id, sku, created_at) VALUES (gen_random_uuid(), 'QA98-KH-01', NOW()) $q$);
 SELECT pg_temp.expect_ok('CS31 a standard price on the catalogue variant', $q$
@@ -263,7 +258,6 @@ SELECT pg_temp.expect_fail_like('CS41 its variant changed', 'never changes', $q$
     UPDATE inventory.inventory_items SET variant_id = (SELECT id FROM product.variants WHERE sku = 'LY-GIAY-DEMO-12OZ')
      WHERE id = md5('qa98:item')::uuid $q$);
 SELECT pg_temp.expect_fail_like('CS42 the customer''s SKU deleted while it has its item', 'fk_inventory_items_customer_sku', $q$
-    DELETE FROM catalog.customer_price WHERE sku = 'QA98-KH-01';
     DELETE FROM chat.conversation_context WHERE customer_sku_id = md5('qa98:own')::uuid;
     DELETE FROM product.customer_skus WHERE id = md5('qa98:own')::uuid $q$);
 SELECT pg_temp.expect_fail_like('CS43 the catalogue variant deleted while a customer''s SKU is drawn on it', 'fk_customer_skus_variant', $q$

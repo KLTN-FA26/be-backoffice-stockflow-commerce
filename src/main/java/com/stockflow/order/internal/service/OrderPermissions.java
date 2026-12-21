@@ -11,6 +11,20 @@ public final class OrderPermissions {
     /** Quotes: drawing one up from a quote request, on the inbox or the chat card, is creating one (AUTH-2). */
     public static final String QUOTES = "sales-quotes";
 
+    /**
+     * Cost sheets (ADR-0021): whoever reads them reads every pricing request, and the print comparison with the old
+     * cost; without it, Sales Staff read the requests of the customers they act for only.
+     */
+    public static final String COST_SHEETS = "sales-cost-sheets";
+
+    /**
+     * The margins card of a customer's sales history: unit price, cost at the time and margin of each sale. READ for the
+     * Sales Manager, the Accountant and the administrator (V20270420002410, review SOAT-LUONG-A A1, owner decision
+     * 16/12/2026): a unit cost is not a deal's
+     * margin, so holding {@link #COST_SHEETS} (the coordinator) does not open it. Its holders read every customer's history.
+     */
+    public static final String CUSTOMER_HISTORY_MARGINS = "sales-customer-history-margins";
+
     private OrderPermissions() {
     }
 }

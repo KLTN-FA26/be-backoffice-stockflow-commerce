@@ -13,6 +13,7 @@ import com.stockflow.product.internal.controller.dto.PrintVariantRuleResponse;
 import com.stockflow.product.internal.controller.dto.PrintVariantTypeResponse;
 import com.stockflow.product.internal.controller.dto.UnmatchedPrintTemplateResponse;
 import com.stockflow.product.internal.domain.OverLimitPolicy;
+import com.stockflow.product.internal.domain.PlateReuse;
 import com.stockflow.product.internal.domain.PrintCellValues;
 import com.stockflow.product.internal.domain.PrintInkMode;
 import com.stockflow.product.internal.domain.PrintLayout;
@@ -57,7 +58,8 @@ class PrintRuleWebMapper {
                 r.minReverseLineMm(), r.minReverseTextPt(), r.specialInks(),
                 parse(OverLimitPolicy.class, r.overLimitPolicy(), "overLimitPolicy"),
                 parse(TaperedCupArtwork.class, r.taperedCupArtwork(), "taperedCupArtwork"), r.customerNote(),
-                r.sortOrder(), cells, r.minOrderQuantity(), r.leadTimeDays());
+                r.sortOrder(), cells, r.minOrderQuantity(), r.leadTimeDays(),
+                parse(PlateReuse.class, r.plateReuse(), "plateReuse"), r.plateIdleMonths(), r.plateLifeUnits());
     }
 
     private static PrintMethodService.Cell toCell(PrintCellRequest c, String at) {
@@ -118,7 +120,8 @@ class PrintRuleWebMapper {
                 s.inkMode().name(), s.maxColours(), s.whiteInk(), s.whiteCounts(), s.whiteUnderbase(),
                 s.toneMode().name(), s.minLineMm(), s.minTextPt(), s.minReverseLineMm(), s.minReverseTextPt(),
                 s.specialInks(), s.overLimitPolicy().name(), s.taperedCupArtwork().name(), s.customerNote(),
-                s.sortOrder(), s.minOrderQuantity(), s.leadTimeDays(), cells,
+                s.sortOrder(), s.minOrderQuantity(), s.leadTimeDays(), s.plateLife().reuse().name(),
+                s.plateLife().idleMonths(), s.plateLife().lifeUnits(), cells,
                 new PrintMethodResponse.Usage(u.variants(), u.designs(), u.pendingReviews(), u.producers()));
     }
 

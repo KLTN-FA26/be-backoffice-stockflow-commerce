@@ -36,6 +36,9 @@ public final class PrintRuleRows {
         row.put("sortOrder", s.sortOrder());
         row.put("minOrderQuantity", s.minOrderQuantity());
         row.put("leadTimeDays", s.leadTimeDays());
+        row.put("plateReuse", s.plateLife().reuse().name());
+        row.put("plateIdleMonths", s.plateLife().idleMonths());
+        row.put("plateLifeUnits", s.plateLife().lifeUnits());
         row.put("status", method.status().name());
         return row;
     }

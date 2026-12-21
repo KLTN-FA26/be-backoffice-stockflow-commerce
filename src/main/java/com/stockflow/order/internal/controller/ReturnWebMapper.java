@@ -141,6 +141,17 @@ final class ReturnWebMapper {
     static ReturnRequestResponse toResponse(ReturnRequest r, List<ReturnTransition> history,
                                             java.util.function.Function<String, String> thumbnails,
                                             List<com.stockflow.inventory.api.HeldCarton> cartons, Names names) {
+        return toResponse(r, history, thumbnails, cartons, names, null);
+    }
+
+    /**
+     * With the warehouse its goods come back to ({@code warehouseId}: its order's, where its return receipt is opened;
+     * null names none), so the receipt screen fills it in rather than asking for it.
+     */
+    static ReturnRequestResponse toResponse(ReturnRequest r, List<ReturnTransition> history,
+                                            java.util.function.Function<String, String> thumbnails,
+                                            List<com.stockflow.inventory.api.HeldCarton> cartons, Names names,
+                                            java.util.UUID warehouseId) {
         return new ReturnRequestResponse(r.id(), r.rmaNumber(), r.orderId(), r.orderNumber(), r.customerId(),
                 r.shipmentId(), r.status().name(), r.reason().name(), r.description(), r.requestedResolution().name(),
                 r.channel().name(), r.requestedBy(), r.requestedAt(), r.windowOverride(), r.currency(),
@@ -170,7 +181,7 @@ final class ReturnWebMapper {
                         .toList(),
                 names.customer() == null ? null : names.customer().name(),
                 names.customer() == null ? null : names.customer().code(),
-                names.of(r.requestedBy()), names.of(r.cancelledBy()), names.of(r.custodyChoiceBy()));
+                names.of(r.requestedBy()), names.of(r.cancelledBy()), names.of(r.custodyChoiceBy()), warehouseId);
     }
 
     static CustomerReturnResponse toCustomerResponse(ReturnRequest r, List<ReturnTransition> history) {
@@ -254,22 +265,26 @@ final class ReturnWebMapper {
                 decided ? i.offsetAmount() : null, i.currency(), false, i.closedAt(), i.version(), i.shipmentId(),
                 i.outcome() == null ? null : i.outcome().name(), false, i.receiptDraftOpen(),
                 // Audit r2 money L-6: the list says why, as the detail does - the code only, once decided.
-                decided && i.refusalReason() != null ? i.refusalReason().name() : null, null, null);
+                decided && i.refusalReason() != null ? i.refusalReason().name() : null, null, null, null);
     }
 
     static ReturnRequestRowResponse toRow(ReturnRequestQueries.Item i) {
-        return toRow(i, null);
+        return toRow(i, null, null);
     }
 
-    /** A back-office row with its customer's name and code ({@code label}, from one lookup for the page). */
-    static ReturnRequestRowResponse toRow(ReturnRequestQueries.Item i, com.stockflow.customer.api.CustomerLabel label) {
+    /**
+     * A back-office row with its customer's name and code ({@code label}) and the warehouse its goods come back to
+     * ({@code warehouseId}, its order's), each from one lookup for the page; null names none.
+     */
+    static ReturnRequestRowResponse toRow(ReturnRequestQueries.Item i, com.stockflow.customer.api.CustomerLabel label,
+                                          java.util.UUID warehouseId) {
         return new ReturnRequestRowResponse(i.id(), i.rmaNumber(), i.orderId(), i.orderNumber(), i.customerId(),
                 i.status().name(), i.reason().name(), i.requestedResolution().name(), i.channel(), i.requestedAt(),
                 i.returnDeadline(), i.settlementAmount(), i.refundedAmount(), i.offsetAmount(), i.currency(),
                 i.vatAdjustmentRequired(), i.closedAt(), i.version(), i.shipmentId(),
                 i.outcome() == null ? null : i.outcome().name(), i.receiptOpenable(), i.receiptDraftOpen(),
                 i.refusalReason() == null ? null : i.refusalReason().name(),
-                label == null ? null : label.name(), label == null ? null : label.code());
+                label == null ? null : label.name(), label == null ? null : label.code(), warehouseId);
     }
 
     private static ReturnRequestResponse.Line toLine(ReturnLine l) {
