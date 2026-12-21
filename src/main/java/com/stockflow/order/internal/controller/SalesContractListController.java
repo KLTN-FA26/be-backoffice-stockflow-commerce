@@ -51,7 +51,8 @@ class SalesContractListController {
             + "mine=true (the Sales owner recorded on the contract), signByBefore (contracts waiting for the customer "
             + "whose signing deadline is before the day), termsReview (NONE, PENDING, APPROVED, REJECTED), q (a part of "
             + "the contract's or the order's number, or of the buyer's name), responsibleToMe=true (the customers the "
-            + "caller owns or covers today; empty for a caller who owns or covers none)")
+            + "caller owns or covers today; empty for a caller who owns or covers none), customerId (one customer's "
+            + "contracts, for the customer page; with responsibleToMe, empty unless the caller answers for it)")
     @RequiresPermission(resource = OrderResources.SALES_CONTRACTS, action = Action.READ)
     public ApiResponse<PageResponse<SalesContracts.ContractRow>> list(
             @AuthenticatedUser CurrentUser user,
@@ -63,12 +64,23 @@ class SalesContractListController {
             @RequestParam(name = "q", required = false) String search,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(required = false) Integer size,
-            @RequestParam(defaultValue = "false") boolean responsibleToMe) {
+            @RequestParam(defaultValue = "false") boolean responsibleToMe,
+            @RequestParam(required = false) UUID customerId) {
         ScopeGuards.requireBackOffice(user);
         return ApiResponse.ok(contracts.list(new SalesContracts.ContractQuery(
                 status == null ? Set.of() : new LinkedHashSet<>(status), Boolean.TRUE.equals(mine) ? user.userId()
                 : salesOwnerId, signByBefore, termsReview, search, page, size == null ? Pages.DEFAULT_PAGE_SIZE : size,
-                responsibleToMe ? reach.reachOf(user.userId(), null).responsible() : null)));
+                customers(responsibleToMe ? reach.reachOf(user.userId(), null).responsible() : null, customerId))));
+    }
+
+    /**
+     * The customers the list keeps: the caller's reach, one customer, both (the one customer if the caller answers for
+     * it, else none), or every customer (null). The data scope itself is the adapter's, as before.
+     */
+    static Set<UUID> customers(Set<UUID> reachable, UUID customerId) {
+        if (customerId == null) return reachable;
+        if (reachable == null) return Set.of(customerId);
+        return reachable.contains(customerId) ? Set.of(customerId) : Set.of();
     }
 
     @GetMapping("/summary")
