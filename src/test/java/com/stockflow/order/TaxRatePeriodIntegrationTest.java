@@ -116,6 +116,9 @@ class TaxRatePeriodIntegrationTest {
                 .andExpect(jsonPath("$.errorCode").value("TAX_RATE_PERIOD_INVALID"))
                 .andExpect(jsonPath("$.fieldErrors[0].field").value("validFrom"));
         assertThat(standard("2026-11-18")).isEqualByComparingTo("8");
+        assertThat(jdbc.queryForObject("SELECT note FROM ordering.tax_rate_period WHERE id = ?", String.class, running))
+                .as("the seeded note, in Vietnamese (V20270421009900)")
+                .isEqualTo("Nghị định 174/2025/NĐ-CP: giảm thuế GTGT từ 10% xuống 8%, từ 01/07/2025 đến hết 31/12/2026");
     }
 
     @Test
