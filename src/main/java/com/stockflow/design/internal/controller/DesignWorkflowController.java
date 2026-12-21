@@ -43,14 +43,18 @@ class DesignWorkflowController {
     /**
      * The caller's own designs. {@code inProject=false} lists those in no design project - the ones a project may take
      * - and {@code true} those in one; absent, both. Filtered in the query, so a page and its total count agree.
+     * {@code returned=true} keeps only the drafts a reviewer sent back for changes, the one waiting longest first: the
+     * storefront's to-do list counts them ({@code totalElements}) and shows since when ({@code reviewedAt} of the
+     * first).
      */
     @GetMapping
     @RequiresPermission(resource = DesignResources.DESIGNS, action = Action.READ)
     public ApiResponse<PageResponse<DesignDraftResponse>> list(@AuthenticatedUser CurrentUser user,
             @RequestParam(required = false) String status, @RequestParam(required = false) Boolean inProject,
+            @RequestParam(defaultValue = "false") boolean returned,
             @RequestParam(defaultValue = "0") int page, @RequestParam(required = false) Integer size) {
-        return ApiResponse.ok(Pages.toResponse(service.list(actor(user), status, inProject, pageOf(page, size))
-                .map(mapper::toResponse)));
+        return ApiResponse.ok(Pages.toResponse(service.list(actor(user), status, inProject, returned,
+                pageOf(page, size)).map(mapper::toResponse)));
     }
 
     @GetMapping("/{id}")

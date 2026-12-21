@@ -50,5 +50,10 @@ public record ReturnRequestRowResponse(UUID id, String rmaNumber, UUID orderId, 
                                                + "where a return receipt for it is opened, from one lookup for the "
                                                + "page. Null on the customer's own list and when the order never "
                                                + "left a warehouse")
-                                       UUID warehouseId) {
+                                       UUID warehouseId,
+                                       @Schema(description = "When Sales decided it (approved or refused); for an "
+                                               + "AWAITING_RETURN return, since when the goods are waiting to be sent "
+                                               + "back - what the customer's to-do list shows. Null before a decision",
+                                               nullable = true)
+                                       Instant decidedAt) {
 }

@@ -79,7 +79,7 @@ class ReturnRefusalResponseTest {
                 r.returnDeadline(), r.settlementAmount(), BigDecimal.ZERO, BigDecimal.ZERO, r.currency(),
                 r.vatAdjustmentRequired(), r.closedAt(), r.version(), r.shipmentId(), r.refusalReason(),
                 ReturnRequest.receiptOpenable(r.status(), r.returnRequired(), r.decidedAt()),
-                r.openDraftReceiptId() != null);
+                r.openDraftReceiptId() != null, r.decidedAt());
     }
 
     @Test

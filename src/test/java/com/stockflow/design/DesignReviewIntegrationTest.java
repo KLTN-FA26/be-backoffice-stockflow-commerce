@@ -333,6 +333,18 @@ class DesignReviewIntegrationTest {
                 .andExpect(jsonPath("$.data.reviewedByName").value(coordinatorName));
         mvc.perform(get("/api/v1/designs")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.items[?(@.id == '" + design + "')].reviewedByName").value(coordinatorName));
+        // The to-do list's "returned for changes": this draft, counted; a never-submitted draft is not.
+        mvc.perform(post("/api/v1/designs/mine").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"productId\":\"" + jdbc.queryForObject("SELECT product_id FROM design.design_draft "
+                        + "WHERE id = ?::uuid", String.class, design) + "\",\"sku\":\"" + sku
+                        + "\",\"templateCode\":\"CUP12-BODY\",\"name\":\"Ly chưa gửi\",\"projectId\":\"" + projectId
+                        + "\"}")).andExpect(status().isCreated());
+        mvc.perform(get("/api/v1/designs").param("returned", "true")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(1))
+                .andExpect(jsonPath("$.data.items[0].id").value(design))
+                .andExpect(jsonPath("$.data.items[0].reviewedAt").exists());
+        mvc.perform(get("/api/v1/designs").param("returned", "true").param("status", "APPROVED"))
+                .andExpect(status().isBadRequest());
         mvc.perform(get("/api/v1/designs/" + design + "/history")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.items[0].decision").value("RETURNED"))
                 .andExpect(jsonPath("$.data.items[0].actorId").value(coordinator.toString()))

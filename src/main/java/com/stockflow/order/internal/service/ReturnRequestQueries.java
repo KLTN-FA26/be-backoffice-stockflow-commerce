@@ -32,7 +32,7 @@ import java.util.UUID;
 public class ReturnRequestQueries {
 
     private static final SortWhitelist SORT = SortWhitelist.of("requestedAt", "status", "rmaNumber", "returnDeadline",
-            "closedAt").withDefaultUpdated();
+            "closedAt", "decidedAt").withDefaultUpdated();
 
     /** A photo link lives minutes, not days: anyone holding it can fetch the file until it expires. */
     private static final Duration LINK_LIFETIME = Duration.ofMinutes(5);
@@ -44,7 +44,7 @@ public class ReturnRequestQueries {
                        BigDecimal refundedAmount, BigDecimal offsetAmount, String currency,
                        boolean vatAdjustmentRequired, Instant closedAt, long version, UUID shipmentId,
                        com.stockflow.order.internal.domain.ReturnRefusalReason refusalReason,
-                       boolean receiptOpenable, boolean receiptDraftOpen) {
+                       boolean receiptOpenable, boolean receiptDraftOpen, Instant decidedAt) {
 
         /**
          * How it ended (WF-05 Q-4), as {@link com.stockflow.order.internal.domain.ReturnRequest#outcome} says it: a
@@ -212,7 +212,7 @@ public class ReturnRequestQueries {
                 row.reason(), row.requestedResolution(), row.channel(), row.requestedAt(), row.returnDeadline(),
                 row.settlementAmount(), row.refundedAmount(), row.offsetAmount(), row.currency(),
                 row.vatAdjustmentRequired(), row.closedAt(), row.version(), row.shipmentId(), row.refusalReason(),
-                row.receiptOpenable(), row.receiptDraftOpen());
+                row.receiptOpenable(), row.receiptDraftOpen(), row.decidedAt());
     }
 
     private static BusinessException notFound(UUID returnId) {
