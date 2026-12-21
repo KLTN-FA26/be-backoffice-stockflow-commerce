@@ -49,7 +49,7 @@ import java.util.function.Supplier;
  * which lines no active producer prints - to its caller ({@link Unprintable}). Events are the services' to publish. The
  * database states the same rules again: {@code ck_pricing_request_*}, {@code tg_pricing_request_transition} with
  * {@code pricing_request_status_transition}, {@code tg_pricing_request_frozen}, {@code uk_pricing_request_live_revision},
- * {@code tg_pricing_request_producible} (V20270421000100).</p>
+ * {@code tg_pricing_request_producible} (V20270421000210).</p>
  */
 public final class PricingRequest {
 

@@ -61,7 +61,7 @@ public final class Producer {
     private Status status;
     private String note;
     /**
-     * Where it prints (V20270421000200): what the Accountant prices a pricing request's freight from, so a route names
+     * Where it prints (V20270421000220): what the Accountant prices a pricing request's freight from, so a route names
      * only a producer that has one. Null for a producer registered before it was asked; set by {@link #changeAddress} with its point.
      */
     private String address;

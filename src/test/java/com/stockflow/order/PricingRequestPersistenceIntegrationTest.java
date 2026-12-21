@@ -30,7 +30,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * The pricing request persisted (V20270421000100, 000300), through its repository and the {@link PricingRequests} fixture every later lane builds on: what the aggregates do is what the triggers
+ * The pricing request persisted (V20270421000210, 000300), through its repository and the {@link PricingRequests} fixture every later lane builds on: what the aggregates do is what the triggers
  * accept, and what the database refuses on its own is refused.
  */
 @IntegrationTest
