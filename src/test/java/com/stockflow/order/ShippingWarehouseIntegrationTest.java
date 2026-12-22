@@ -468,6 +468,10 @@ class ShippingWarehouseIntegrationTest {
         // Two warehouses of this test alone, so their room is exact: 8.4 m³ of bin each (5 x 1.2 x 1.4 m).
         Warehouse full = warehouse("ACTIVE");
         Warehouse roomy = warehouse("ACTIVE");
+        // Empty, so with more room than either, but its workshop is out of use, so it prints nothing: after both (ADR-0023).
+        Warehouse printsNothing = warehouse("ACTIVE");
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE ordering.workshop SET status = 'INACTIVE' WHERE warehouse_id = ?",
+                printsNothing.id()));
         try {
             stock(full, 500);
             stock(roomy, 250);
@@ -489,21 +493,25 @@ class ShippingWarehouseIntegrationTest {
             assertThat(ofRoomy.exceedsProjected()).as("room for them").isFalse();
             assertThat(ranked.indexOf(ofRoomy)).as("room comes before cartons: the one with room first")
                     .isLessThan(ranked.indexOf(ofFull));
+            assertThat(ranked.indexOf(optionOf(ranked, printsNothing))).as("one that cannot print it comes after both")
+                    .isGreaterThan(ranked.indexOf(ofFull));
             assertThat(ranked).as("in the order C3 and 17 §4.2 step 2 give").isSortedAccordingTo(DOCUMENTED);
         } finally {
             // Out of the active list again: the other tests sharing this database read no more warehouses than before.
             tx.executeWithoutResult(s -> jdbc.update(
-                    "UPDATE warehouse.warehouse SET status = 'INACTIVE' WHERE id IN (?, ?)", full.id(), roomy.id()));
+                    "UPDATE warehouse.warehouse SET status = 'INACTIVE' WHERE id IN (?, ?, ?)", full.id(), roomy.id(),
+                    printsNothing.id()));
         }
     }
 
     /**
-     * The suggestion order written out from open question C3 and 17 §4.2 step 2, apart from the service's own: every line
-     * held; then room for what must be produced (projected free at least the volume needed), the larger room first;
+     * The suggestion order written out from open question C3 and 17 §4.2 step 2, apart from the service's own: those
+     * printing every line first (ADR-0023); among them every line held; then room for what must be produced (projected free at least the volume needed), the larger room first;
      * then the rest by available cartons; then the code.
      */
     private static final java.util.Comparator<Option> DOCUMENTED = java.util.Comparator
-            .comparingInt((Option o) -> o.holdsEveryLine() ? 0 : roomFor(o) ? 1 : 2)
+            .comparingInt((Option o) -> o.printsEveryLine() ? 0 : 1)
+            .thenComparing((Option o) -> o.holdsEveryLine() ? 0 : roomFor(o) ? 1 : 2)
             .thenComparing((Option o) -> roomFor(o) ? o.projectedFreeM3().negate() : BigDecimal.ZERO)
             .thenComparing((Option o) -> -o.availableCartons())
             .thenComparing(Option::warehouseCode);
