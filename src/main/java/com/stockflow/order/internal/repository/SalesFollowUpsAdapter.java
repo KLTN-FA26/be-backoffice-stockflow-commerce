@@ -166,6 +166,24 @@ class SalesFollowUpsAdapter implements SalesFollowUps {
                 .toList();
     }
 
+    @Override
+    @SuppressWarnings("unchecked")
+    public List<UnansweredQuote> unansweredQuotes(Instant sentBy, Instant now, int limit) {
+        // On ix_quote_sent_validity (status = 'SENT'): a handful of rows per salesperson.
+        List<Object[]> rows = entityManager.createNativeQuery("""
+                        SELECT q.id, q.quote_number, q.customer_id, q.revision, q.sent_at, q.valid_until
+                          FROM ordering.quote q
+                         WHERE q.status = 'SENT' AND q.sent_at <= :sentBy AND q.valid_until > :now
+                         ORDER BY q.sent_at DESC, q.id
+                         LIMIT :limit""")
+                .setParameter("sentBy", Timestamp.from(sentBy))
+                .setParameter("now", Timestamp.from(now))
+                .setParameter("limit", limit)
+                .getResultList();
+        return rows.stream().map(r -> new UnansweredQuote((UUID) r[0], (String) r[1], (UUID) r[2],
+                ((Number) r[3]).intValue(), instant(r[4]), instant(r[5]))).toList();
+    }
+
     private static WaitingOrder waiting(Object[] r) {
         return new WaitingOrder((UUID) r[0], (String) r[1], (UUID) r[2], instant(r[3]));
     }

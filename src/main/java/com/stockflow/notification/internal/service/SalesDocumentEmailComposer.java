@@ -1,5 +1,6 @@
 package com.stockflow.notification.internal.service;
 
+import com.stockflow.contracts.QuoteExpiringSoon;
 import com.stockflow.contracts.QuoteStatusChanged;
 import com.stockflow.contracts.SalesContractStatusChanged;
 import com.stockflow.notification.internal.service.EmailContent.Fact;
@@ -38,6 +39,8 @@ class SalesDocumentEmailComposer {
     static final String QUOTE_SENT = "document.quote-sent";
     static final String SUPPLEMENT_SENT = "document.supplement-sent";
     static final String CONTRACT_SENT = "document.contract-sent";
+    /** Quote follow-up A1: the reminder before a quote's validity ends. */
+    static final String QUOTE_EXPIRING = "document.quote-expiring";
 
     /**
      * A supplementary quote's number: its base quote's number and {@code -BSn}, n from 1 to 99 ({@code Quote.Supplement},
@@ -116,6 +119,28 @@ class SalesDocumentEmailComposer {
                     return content(m, CONTRACT_SENT, addressee, event.contractNumber(), facts,
                             orderPage(event.orderId()));
                 }));
+    }
+
+    /**
+     * Quote follow-up A1: the quote the customer was sent expires soon and still waits for their answer. Under the
+     * document switch, like the sending it follows up; named for good by the revision, the one reminder of it.
+     */
+    CustomerMessage quoteExpiring(QuoteExpiringSoon event) {
+        return new CustomerMessage(QUOTE_EXPIRING, event.quoteId() + "@expiring-r" + event.revision(),
+                event.customerId(), null, addressee -> {
+                    ResourceBundle m = wording.bundle();
+                    List<Fact> facts = new ArrayList<>();
+                    facts.add(new Fact(m.getString("email.document.fact.quote"), event.quoteNumber()));
+                    facts.add(new Fact(m.getString("email.document.fact.validUntil"),
+                            WHEN.format(event.validUntil())));
+                    return content(m, QUOTE_EXPIRING, addressee, event.quoteNumber(), facts,
+                            quotePage(event.quoteId()));
+                });
+    }
+
+    /** When a quote stops being valid, as the customer reads it: {@code HH:mm dd/MM/yyyy}, Vietnam time. */
+    static String validUntil(Instant at) {
+        return WHEN.format(at);
     }
 
     private EmailContent content(ResourceBundle m, String code, String addressee, String number, List<Fact> facts,

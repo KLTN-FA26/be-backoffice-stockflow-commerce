@@ -83,4 +83,19 @@ public interface SalesFollowUps {
      * @param defaultReplyDays the days of a contract without the failed-delivery clause
      */
     List<AwaitingDecision> deliveryFailuresAwaitingDecision(int defaultReplyDays, Instant overdueAt, int limit);
+
+    /**
+     * A sent quote the customer has neither accepted nor asked to change (quote follow-up A3): its stored status is
+     * still SENT, so nothing was answered at this revision.
+     *
+     * @param revision the revision as sent - each sending is a new one, and is followed up on its own
+     */
+    record UnansweredQuote(UUID quoteId, String quoteNumber, UUID customerId, int revision, Instant sentAt,
+                           Instant validUntil) { }
+
+    /**
+     * SENT quotes sent at or before {@code sentBy} and still valid at {@code now} - an expired one waits for nothing
+     * (the expiry notice says so) - the newest sending first, at most {@code limit}.
+     */
+    List<UnansweredQuote> unansweredQuotes(Instant sentBy, Instant now, int limit);
 }

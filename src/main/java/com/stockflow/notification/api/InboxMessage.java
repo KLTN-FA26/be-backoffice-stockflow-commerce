@@ -22,7 +22,9 @@ import java.util.Objects;
  * @param sourceType what the message is about ({@code "ORDER"}), optional, up to 40 characters
  * @param sourceId   id of that thing, optional, up to 100 characters
  * @param dedupeKey  posting the same key to the same recipient again is a no-op, up to 200 characters; it
- *                   decides how often someone can be told the same thing
+ *                   decides how often someone can be told the same thing. The recipient sees it (clients tell
+ *                   notices apart by its leading segments), so it names the kind first and holds no other
+ *                   person's id and nothing secret
  */
 public record InboxMessage(String category, InboxSeverity severity, String title, String body, String link,
                            String sourceType, String sourceId, String dedupeKey) {
