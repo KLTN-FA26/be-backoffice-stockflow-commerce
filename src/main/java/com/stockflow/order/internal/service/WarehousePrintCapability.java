@@ -84,10 +84,14 @@ public class WarehousePrintCapability {
     }
 
     /**
-     * @throws BusinessException {@code WAREHOUSE_CANNOT_PRINT} naming the first line, by SKU, that {@code warehouseId}
+     * @throws BusinessException {@code WAREHOUSE_NOT_FOUND} unless the warehouse is ACTIVE - one closed since it was
+     *         chosen prints nothing more; {@code WAREHOUSE_CANNOT_PRINT} naming the first line, by SKU, that {@code warehouseId}
      *         cannot print and how many others; {@code details.lines} lists every one with its own method
      */
     public void requirePrints(UUID warehouseId, Collection<PrintedLine> lines) {
+        if (warehouses.active().stream().noneMatch(warehouse -> warehouse.id().equals(warehouseId))) {
+            throw new BusinessException(ErrorCode.WAREHOUSE_NOT_FOUND, "No active warehouse " + warehouseId);
+        }
         List<Unprintable> refused = unprintable(warehouseId, lines);
         if (refused.isEmpty()) {
             return;

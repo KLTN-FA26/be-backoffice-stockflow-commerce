@@ -75,6 +75,8 @@ class WarehousePrintCapabilityTest {
         };
         WarehouseDirectory warehouses = mock(WarehouseDirectory.class);
         when(warehouses.codeOf(any())).thenReturn(Optional.of("HCM"));
+        when(warehouses.active()).thenAnswer(call -> declared.keySet().stream()
+                .map(id -> new WarehouseDirectory.Warehouse(id, "HCM", "Kho HCM")).toList());
         capability = new WarehousePrintCapability(port, methods, profiles, warehouses);
     }
 
@@ -148,6 +150,14 @@ class WarehousePrintCapabilityTest {
                     }
                 });
         capability.requirePrints(printing(SCREEN_ID), List.of(line("C-6", "SCREEN")));
+    }
+
+    @Test
+    @DisplayName("a warehouse no longer active is sent nothing, whatever it declares")
+    void anInactiveWarehouseIsRefused() {
+        assertThatThrownBy(() -> capability.requirePrints(UUID.randomUUID(), List.of(line("C-1", null))))
+                .isInstanceOfSatisfying(BusinessException.class, refused -> assertThat(refused.errorCode())
+                        .isEqualTo(ErrorCode.WAREHOUSE_NOT_FOUND));
     }
 
     private static String message(String bundle, Object[] arguments) {

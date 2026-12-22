@@ -120,6 +120,10 @@ SELECT pg_temp.expect_fail_by('W10 sent while the warehouse no longer prints the
      WHERE id = md5('qa-wp:po')::uuid $q$);
 SELECT pg_temp.expect_true('W11 the warehouse prints it again (the refusal rolled back)', (SELECT
     ordering.warehouse_prints(receiving_warehouse_id, print_method_code) FROM qa_po));
+SELECT pg_temp.expect_fail_by('W11b sent to a warehouse closed since it was chosen', 'tg_production_order_printable', $q$
+    UPDATE warehouse.warehouse SET status = 'INACTIVE' WHERE id = (SELECT receiving_warehouse_id FROM qa_po);
+    UPDATE ordering.production_order SET status = 'SENT', sent_by = drawn_up_by, sent_at = NOW()
+     WHERE id = md5('qa-wp:po')::uuid $q$);
 
 \echo '--- a request mixing two methods needs one warehouse printing both (tg_pricing_request_producible)'
 -- Two lines, one printed by screen and one by flexo (DO's design and TSM's, put together with the triggers off), while

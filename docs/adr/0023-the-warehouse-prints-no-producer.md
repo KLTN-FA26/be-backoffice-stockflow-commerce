@@ -25,9 +25,10 @@ refuse nothing. A line whose design has no print method (approved before methods
 
 **3. The chosen warehouse must print every line of the order**, also a line covered by stock: a shortage found later is
 printed there. An order mixing methods needs one warehouse doing them all; when none does, Sales split the pricing
-request. Stated three times: at the feasibility confirmation (`PRICING_REQUEST_NO_WAREHOUSE`,
-`tg_pricing_request_producible`), at the choice of the warehouse and at sending (`WAREHOUSE_CANNOT_PRINT`,
-`tg_production_order_printable`). `WarehousePrintCapability` is the one Java place that answers it.
+request. Checked at three moments: at the feasibility confirmation (`PRICING_REQUEST_NO_WAREHOUSE`,
+`tg_pricing_request_producible`), at the choice of the warehouse (`WAREHOUSE_CANNOT_PRINT`, in Java only: the
+profile may change afterwards) and at sending (the same code, `tg_production_order_printable`, which also
+wants the warehouse ACTIVE). `WarehousePrintCapability` is the one Java place that answers it.
 
 **4. A plate set is kept by a warehouse** (`plate_set.holder_warehouse_id`).
 
@@ -36,7 +37,8 @@ drafting of messages to it are removed. Sending a production order records it an
 
 ## Consequences
 
-- `V20270422000400` lets every existing warehouse print every active method, so no order under way is stopped; the
+- `V20270422000400` lets every existing warehouse print every active method and every one a design was
+  approved with, so no order under way is stopped; the
   coordinator then narrows it. A new warehouse prints nothing until its methods are declared.
 - The producers' names, contacts and addresses are dropped with no archive (QD-1). Slips already drawn keep the name
   they were printed with. `PlateSetCause.REMAKE_PRODUCER` and the `plate_making` rows holding it stay as history.

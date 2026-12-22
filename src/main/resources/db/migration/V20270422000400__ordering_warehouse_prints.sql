@@ -14,13 +14,15 @@
 -- The rule changed with the owner: a warehouse prints ONLY what it declares (a producer declaring nothing printed every
 -- method). A line whose design was approved before methods existed is printed anywhere, as before.
 --
--- Rows: every warehouse there is declares every active method, so no order under way is stopped by the new rule. A plate
--- set is kept by the warehouse of the production order that made or moved it last, else by the first active warehouse.
--- Two live sets of a SKU that come to stand in one warehouse (one per producer until now) become one: the later made is
--- kept, the other retired. Production orders lose their producer; the slips already drawn keep its name on paper.
+-- Rows: every warehouse there is declares every active method and every one an approved design was frozen on, so no order
+-- under way is stopped by the new rule. A plate set is kept by the warehouse of the production order that made or moved
+-- it last, else of the last one printed with it, else by the first active warehouse. Two live sets of a SKU that come to
+-- stand in one warehouse (one per producer until now) become one: the set of more SKUs is kept - a shared set is not
+-- given up for one of its SKUs - then the later made; the other is retired, and a set built on it is built on the one
+-- kept. Production orders lose their producer; the slips already drawn keep its name on paper.
 --
 -- Stated in the database: tg_pricing_request_producible (one ACTIVE warehouse prints every line of a request confirmed
--- feasible) and tg_production_order_printable (a production order is sent only to a warehouse that prints its lines);
+-- feasible) and tg_production_order_printable (a production order is sent only to an ACTIVE warehouse that prints its lines);
 -- WarehousePrintCapability states both, and refuses the choice of a warehouse that cannot print an order's lines.
 -- =============================================================================
 
@@ -68,7 +70,8 @@ INSERT INTO ordering.warehouse_print_profile (warehouse_id, created_at, created_
 SELECT w.id, now(), 'flyway' FROM warehouse.warehouse w;
 
 INSERT INTO ordering.warehouse_print_method (warehouse_id, print_method_id)
-SELECT w.id, m.id FROM warehouse.warehouse w CROSS JOIN product.print_methods m WHERE m.status = 'ACTIVE';
+SELECT w.id, m.id FROM warehouse.warehouse w CROSS JOIN product.print_methods m
+ WHERE m.status = 'ACTIVE' OR EXISTS (SELECT 1 FROM design.design_snapshot s WHERE s.print_method_code = m.code);
 
 -- The one place SQL states the rule: a method frozen on no design (NULL) is printed anywhere.
 CREATE FUNCTION ordering.warehouse_prints(warehouse UUID, method_code VARCHAR) RETURNS boolean
@@ -101,7 +104,11 @@ UPDATE ordering.plate_set s
               JOIN ordering.production_order po ON po.id = c.production_order_id
              WHERE c.plate_set_id = s.id AND c.action IN ('MADE', 'TRANSFERRED')
              ORDER BY c.changed_at DESC, c.id DESC LIMIT 1),
-           (SELECT w.id FROM warehouse.warehouse w WHERE w.status = 'ACTIVE' ORDER BY w.prefix LIMIT 1))
+           (SELECT po.receiving_warehouse_id FROM ordering.production_order_line l
+              JOIN ordering.production_order po ON po.id = l.production_order_id
+             WHERE l.plate_set_id = s.id AND po.production_started_at IS NOT NULL
+             ORDER BY po.production_started_at DESC, po.id DESC LIMIT 1),
+           (SELECT w.id FROM warehouse.warehouse w ORDER BY (w.status = 'ACTIVE') DESC, w.prefix LIMIT 1))
  WHERE s.holder_warehouse_id IS NOT NULL;
 
 -- The history names the same keeper: the warehouse of the production order it names, else the set's.
@@ -112,17 +119,22 @@ UPDATE ordering.plate_set_change c
   FROM ordering.plate_set s
  WHERE s.id = c.plate_set_id AND num_nonnulls(c.holder_before, c.holder_after) > 0;
 
--- One live set per SKU and warehouse: the one made later stays (the greater id between two of one day).
+-- One live set per SKU and warehouse: the one of more SKUs stays, then the one made later (the greater id between two of
+-- one day).
 CREATE TEMP TABLE merged_plate_set ON COMMIT DROP AS
-SELECT DISTINCT s.id
-  FROM ordering.plate_set s JOIN ordering.plate_set_sku k ON k.plate_set_id = s.id
- WHERE s.status = 'IN_USE' AND s.holder_warehouse_id IS NOT NULL
-   AND EXISTS (SELECT 1 FROM ordering.plate_set o JOIN ordering.plate_set_sku ok ON ok.plate_set_id = o.id
-                WHERE ok.sku = k.sku AND o.id <> s.id AND o.status = 'IN_USE'
-                  AND o.holder_warehouse_id = s.holder_warehouse_id AND (o.made_on, o.id) > (s.made_on, s.id));
+WITH live AS (
+    SELECT s.id, s.holder_warehouse_id, s.made_on, array_agg(k.sku) AS skus
+      FROM ordering.plate_set s JOIN ordering.plate_set_sku k ON k.plate_set_id = s.id
+     WHERE s.status = 'IN_USE' AND s.holder_warehouse_id IS NOT NULL
+     GROUP BY s.id
+)
+SELECT DISTINCT ON (s.id) s.id, o.id AS kept_id
+  FROM live s JOIN live o ON o.id <> s.id AND o.holder_warehouse_id = s.holder_warehouse_id AND o.skus && s.skus
+                         AND (cardinality(o.skus), o.made_on, o.id) > (cardinality(s.skus), s.made_on, s.id)
+ ORDER BY s.id, cardinality(o.skus) DESC, o.made_on DESC, o.id DESC;
 
 INSERT INTO ordering.plate_set_change (id, plate_set_id, action, note, changed_at)
-SELECT gen_random_uuid(), m.id, 'RETIRED', 'Hai bộ khuôn của cùng SKU nay ở cùng một kho: giữ bộ làm sau', now()
+SELECT gen_random_uuid(), m.id, 'RETIRED', 'Hai bộ khuôn của cùng SKU nay ở cùng một kho: giữ một bộ', now()
   FROM merged_plate_set m;
 
 UPDATE ordering.plate_set s
@@ -130,16 +142,18 @@ UPDATE ordering.plate_set s
        last_modified_at = now(), last_modified_by = 'flyway'
   FROM merged_plate_set m WHERE m.id = s.id;
 
+-- A set completing a retired one's plates completes the kept one's, as it follows a remake.
+UPDATE ordering.plate_set s
+   SET base_set_id = m.kept_id, version = version + 1, last_modified_at = now(), last_modified_by = 'flyway'
+  FROM merged_plate_set m
+ WHERE s.base_set_id = m.id AND s.status <> 'RETIRED' AND s.id <> m.kept_id;
+
 -- A line not in production yet prints with the set kept (PlateSetService.healLinesOf).
 UPDATE ordering.production_order_line l
-   SET plate_set_id = kept.id
+   SET plate_set_id = m.kept_id
   FROM merged_plate_set m
-  JOIN ordering.plate_set old ON old.id = m.id
-  JOIN ordering.plate_set_sku k ON k.plate_set_id = m.id
-  JOIN ordering.plate_set_sku kk ON kk.sku = k.sku
-  JOIN ordering.plate_set kept ON kept.id = kk.plate_set_id AND kept.status = 'IN_USE'
-                              AND kept.holder_warehouse_id = old.holder_warehouse_id
- WHERE l.plate_set_id = m.id AND l.sku = k.sku
+ WHERE l.plate_set_id = m.id
+   AND EXISTS (SELECT 1 FROM ordering.plate_set_sku k WHERE k.plate_set_id = m.kept_id AND k.sku = l.sku)
    AND EXISTS (SELECT 1 FROM ordering.production_order o WHERE o.id = l.production_order_id
                 AND o.production_started_at IS NULL AND o.status NOT IN ('CANCELLED', 'CLOSED'));
 
@@ -564,6 +578,11 @@ CREATE FUNCTION ordering.check_production_order_printable() RETURNS trigger
 DECLARE
     unprintable RECORD;
 BEGIN
+    IF NOT EXISTS (SELECT 1 FROM warehouse.warehouse w
+                    WHERE w.id = NEW.receiving_warehouse_id AND w.status = 'ACTIVE') THEN
+        RAISE EXCEPTION 'production order %: its warehouse is not active', NEW.code
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'tg_production_order_printable';
+    END IF;
     SELECT l.sku, s.print_method_code INTO unprintable
       FROM ordering.production_order_line l
       JOIN design.design_snapshot s ON s.id = l.design_snapshot_id
@@ -579,7 +598,7 @@ BEGIN
 END
 $$;
 
-COMMENT ON FUNCTION ordering.check_production_order_printable() IS 'A production order is sent only to a warehouse that prints every line of it (owner 2026-12-22); ProductionOrderService.send refuses it first (WAREHOUSE_CANNOT_PRINT).';
+COMMENT ON FUNCTION ordering.check_production_order_printable() IS 'A production order is sent only to an ACTIVE warehouse that prints every line of it (owner 2026-12-22); ProductionOrderService.send refuses it first (WAREHOUSE_CANNOT_PRINT).';
 
 CREATE TRIGGER tg_production_order_printable BEFORE UPDATE OF status ON ordering.production_order
     FOR EACH ROW WHEN (OLD.status = 'DRAFT' AND NEW.status = 'SENT')

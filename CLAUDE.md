@@ -318,14 +318,15 @@ stands in a quarantine area.
 
 Stock the business does not have is not bought: **production orders** the Production Coordinator draws up and sends
 (`ProductionOrderService`, `order/internal/service/`; DRAFT → SENT, no approval step since 2026-11-20, kltn-docs 17
-BR-23; `PENDING_APPROVAL` and `approved_*` are history) are printed by the order's own warehouse (`receiving_warehouse_id`, ADR-0023), one per
-delivery batch, for what the batch lacks after the stock held for it. Sending checks again that the warehouse prints
-every line (`tg_production_order_printable`); nothing leaves the system, no e-mail and no public file link. The Sales Manager is told of each one sent
+BR-23; `PENDING_APPROVAL` and `approved_*` are history) are printed by the order's own warehouse
+(`receiving_warehouse_id`, ADR-0023), one per delivery batch, for what the batch lacks after the stock held for it.
+Sending checks again that the warehouse is ACTIVE and prints every line (`tg_production_order_printable`); nothing
+leaves the system, no e-mail and no public file link. The Sales Manager is told of each one sent
 (`production-order-sends:READ`). The order waits `AWAITING_STOCK` / `IN_PRODUCTION`. The print sample rounds
-(`ProductionSampleService`), the schedule and the delay alerts are in the same module. Every write locks the sales
-order first and the production order after it. Sending one (`ProductionOrderService.send`: print files checked and the
-slip drawn with no lock held, then the capacity board's warning when the warehouse's projected free room turns
-negative, kltn-docs 06 §4.6, C42) takes one more lock, last:
+(`ProductionSampleService`), the schedule and the delay alerts are in the same module. Every write locks the sales order
+first and the production order after it. Sending one (`ProductionOrderService.send`: print files checked and the slip
+drawn with no lock held, then the capacity board's warning when the warehouse's projected free room turns negative,
+kltn-docs 06 §4.6, C42) takes one more lock, last:
 
 ```
 customer_order → production_order → warehouse-capacity:<warehouseId> advisory lock   (sending only)

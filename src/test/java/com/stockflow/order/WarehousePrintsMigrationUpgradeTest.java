@@ -85,6 +85,46 @@ class WarehousePrintsMigrationUpgradeTest {
         }
     }
 
+    /**
+     * The set made earlier prints a second SKU too, and another set completes the later one's plates: retiring the
+     * earlier would leave the second SKU with no plates, so it is kept and the completing set moves onto it.
+     */
+    @Test
+    void aSharedPlateSetIsKeptAndTheSetsBuiltOnTheOtherFollow() throws Exception {
+        try (var postgres = new PostgreSQLContainer<>("postgres:16-alpine")) {
+            postgres.start();
+            flyway(postgres, BEFORE).migrate();
+            try (Connection db = DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(),
+                    postgres.getPassword())) {
+                List<String> live = RawSql.texts(db, "SELECT s.id::text FROM ordering.plate_set s "
+                        + "JOIN ordering.plate_set_sku k ON k.plate_set_id = s.id "
+                        + "WHERE k.sku = ? AND s.status = 'IN_USE' ORDER BY s.made_on", SKU);
+                String shared = live.getFirst();
+                String single = live.getLast();
+                String partial = RawSql.text(db, "SELECT gen_random_uuid()::text");
+                RawSql.update(db, "SET session_replication_role = replica");
+                RawSql.update(db, "INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku) "
+                        + "SELECT ?::uuid, gen_random_uuid(), 'SHARED-SKU'", shared);
+                RawSql.update(db, "INSERT INTO ordering.plate_set SELECT (jsonb_populate_record(s, jsonb_build_object("
+                        + "'id', ?::text, 'cause', 'PARTIAL', 'base_set_id', s.id, 'based_on_set_id', NULL, "
+                        + "'company_borne', false, 'fee_state', 'NONE', 'fee_order_id', NULL, "
+                        + "'cost', 100000, 'entered_by', (SELECT id FROM identity.app_user LIMIT 1), "
+                        + "'origin_snapshot_id', (SELECT id FROM design.design_snapshot LIMIT 1)))).* "
+                        + "FROM ordering.plate_set s WHERE s.id = ?::uuid", partial, single);
+                RawSql.update(db, "INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku) "
+                        + "SELECT ?::uuid, gen_random_uuid(), 'CHILD-SKU'", partial);
+                RawSql.update(db, "SET session_replication_role = origin");
+
+                flyway(postgres, MIGRATION).migrate();
+
+                assertThat(RawSql.texts(db, "SELECT status FROM ordering.plate_set WHERE id IN (?::uuid, ?::uuid) "
+                        + "ORDER BY id = ?::uuid DESC", shared, single, shared)).containsExactly("IN_USE", "RETIRED");
+                assertThat(RawSql.text(db, "SELECT base_set_id::text FROM ordering.plate_set WHERE id = ?::uuid",
+                        partial)).isEqualTo(shared);
+            }
+        }
+    }
+
     /** One production order of {@link #SKU} put back to before its printing, with the triggers off, on {@code set}. */
     private static String notPrintedYetWith(Connection db, String set) throws Exception {
         String line = RawSql.text(db, "SELECT l.id::text FROM ordering.production_order_line l "

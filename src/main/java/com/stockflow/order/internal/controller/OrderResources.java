@@ -116,7 +116,7 @@ public final class OrderResources {
 
     /**
      * What each warehouse prints (owner 22/12, ADR-0023): READ for whoever plans or follows production, UPDATE for the
-     * Production Coordinator. It replaced the warehouse catalogue ({@code sales-warehouses}, V20270422000400).
+     * Production Coordinator. It replaced the producer catalogue ({@code sales-producers}, V20270422000400).
      */
     public static final String WAREHOUSE_PRINT_PROFILES = "warehouse-print-profiles";
 
