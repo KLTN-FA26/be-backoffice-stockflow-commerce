@@ -216,6 +216,8 @@ public final class ProductionOrder {
     private final Replacement replacement;
     /** P7c: the shortfall card a {@link ProductionOrderKind#MAKE_UP} makes the missing cartons of; null otherwise. */
     private UUID makeUpCardId;
+    private String lostCartonsNote;
+    private Instant lostCartonsConfirmedAt;
     private final long version;
     private final List<Change> changes = new ArrayList<>();
     /**
@@ -887,6 +889,30 @@ public final class ProductionOrder {
         order.makeUpCardId = Objects.requireNonNull(cardId, "cardId");
         return order;
     }
+
+    /**
+     * It makes again cartons lost since the make-up was carried out (issue #690): unlike a damaged one a lost carton may
+     * turn up, so the coordinator says why they are sure it will not. Written once, at the draw-up.
+     */
+    public void confirmLostCartons(String note, Instant at) {
+        if (makeUpCardId == null || note == null || note.isBlank()) {
+            throw new IllegalArgumentException("A note on lost cartons is a make-up's, and says something");
+        }
+        this.lostCartonsNote = note.strip();
+        this.lostCartonsConfirmedAt = Objects.requireNonNull(at, "at");
+    }
+
+    /** Rehydration of {@link #confirmLostCartons}. */
+    public ProductionOrder restoreLostCartons(String note, Instant at) {
+        this.lostCartonsNote = note;
+        this.lostCartonsConfirmedAt = at;
+        return this;
+    }
+
+    public String lostCartonsNote() { return lostCartonsNote; }
+
+    /** When the coordinator confirmed what was lost by then; null when it makes no lost carton again. */
+    public Instant lostCartonsConfirmedAt() { return lostCartonsConfirmedAt; }
 
     /** What a replacement makes up; empty for a {@link ProductionOrderKind#STANDARD} one. */
     public Optional<Replacement> replacement() { return Optional.ofNullable(replacement); }

@@ -831,6 +831,10 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         makeUp.ifPresent(card -> {
             card.makeUpHandedOver(handover.shipmentId());
             makeUpCards.save(card);
+            ShippingWarehouseService warehouses = shippingWarehouses == null ? null : shippingWarehouses.getIfAvailable();
+            if (warehouses != null) {
+                warehouses.releaseMakeUpReserve(card);
+            }
             log.info("Order {}: the make-up of shortfall card {} left on shipment {}", order.orderNumber(),
                     card.code(), handover.shipmentId());
         });

@@ -254,6 +254,67 @@ SELECT pg_temp.expect_ok('a carton written off as damaged since is printed again
       INSERT INTO ordering.production_order SELECT * FROM po;
       INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku, cartons, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons, plate_set_id)
       SELECT gen_random_uuid(), (SELECT id FROM po), order_line_id, sku, 1, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons, plate_set_id FROM pol$$);
+-- V20270422000600 (issue #689): the carton of a make-up's hold is removed once; nothing else of the hold changes.
+SELECT pg_temp.expect_ok('a hold taken for the make-up',
+    $$INSERT INTO ordering.delivery_shortfall_card_hold (reservation_id, card_id, order_line_id)
+      SELECT (SELECT id FROM inventory.stock_reservation ORDER BY id LIMIT 1), card_id, order_line_id FROM fx$$);
+SELECT pg_temp.expect_fail('a hold keeps its card and line, its carton removed or not',
+    $$UPDATE ordering.delivery_shortfall_card_hold SET carton_removed_at = now(), created_at = now() + interval '1 day'
+       WHERE card_id = (SELECT card_id FROM fx)$$);
+SELECT pg_temp.expect_ok('the carton of a hold is removed',
+    $$UPDATE ordering.delivery_shortfall_card_hold SET carton_removed_at = now()
+       WHERE card_id = (SELECT card_id FROM fx)$$);
+SELECT pg_temp.expect_fail('and stays removed',
+    $$UPDATE ordering.delivery_shortfall_card_hold SET carton_removed_at = NULL
+       WHERE card_id = (SELECT card_id FROM fx)$$);
+SELECT pg_temp.expect_fail('a hold is not deleted',
+    $$DELETE FROM ordering.delivery_shortfall_card_hold WHERE card_id = (SELECT card_id FROM fx)$$);
+
+-- V20270422000600 (issue #690): a carton lost - written off for another reason - is made again only once a production
+-- order of the card carries the coordinator's note on it.
+DO $$ BEGIN
+    SET LOCAL session_replication_role = replica;
+    UPDATE inventory.stock_adjustment SET adjustment_number = 'ADJ-QAKEEP' WHERE adjustment_number = 'ADJ-QAMU-posted';
+    SET LOCAL session_replication_role = origin;
+END $$;
+SELECT pg_temp.damaged('other-reason');
+SELECT pg_temp.expect_fail('a lost carton is not made again without a note',
+    $$UPDATE po SET id = gen_random_uuid(), code = 'PRD-20261212-9905', lost_cartons_note = NULL,
+              lost_cartons_confirmed_at = CASE WHEN NULL IS NULL THEN NULL ELSE now() END;
+      INSERT INTO ordering.production_order SELECT * FROM po;
+      INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku, cartons, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons, plate_set_id)
+      SELECT gen_random_uuid(), (SELECT id FROM po), order_line_id, sku, 1, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons, plate_set_id FROM pol$$);
+SELECT pg_temp.expect_fail('a note says something',
+    $$UPDATE po SET id = gen_random_uuid(), code = 'PRD-20261212-9905', lost_cartons_note = '  ',
+              lost_cartons_confirmed_at = CASE WHEN '  ' IS NULL THEN NULL ELSE now() END;
+      INSERT INTO ordering.production_order SELECT * FROM po;
+      INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku, cartons, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons, plate_set_id)
+      SELECT gen_random_uuid(), (SELECT id FROM po), order_line_id, sku, 1, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons, plate_set_id FROM pol$$);
+SELECT pg_temp.expect_fail('a note without its moment',
+    $$UPDATE ordering.production_order SET lost_cartons_note = 'QA' WHERE code = 'PRD-20261212-9901'$$);
+SELECT pg_temp.expect_fail('a note is a make-up''s only',
+    $$UPDATE ordering.production_order SET lost_cartons_note = 'QA', lost_cartons_confirmed_at = now()
+       WHERE id = (SELECT id FROM ordering.production_order WHERE kind = 'STANDARD' ORDER BY id LIMIT 1)$$);
+SELECT pg_temp.expect_fail('one lost carton is not two to make again, note or not',
+    $$UPDATE po SET id = gen_random_uuid(), code = 'PRD-20261212-9905', lost_cartons_note = 'QA',
+              lost_cartons_confirmed_at = CASE WHEN 'QA' IS NULL THEN NULL ELSE now() END;
+      INSERT INTO ordering.production_order SELECT * FROM po;
+      INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku, cartons, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons, plate_set_id)
+      SELECT gen_random_uuid(), (SELECT id FROM po), order_line_id, sku, 2, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons, plate_set_id FROM pol$$);
+SELECT pg_temp.expect_ok('a lost carton is made again with a note on it',
+    $$UPDATE po SET id = gen_random_uuid(), code = 'PRD-20261212-9905', lost_cartons_note = 'QA',
+              lost_cartons_confirmed_at = CASE WHEN 'QA' IS NULL THEN NULL ELSE now() END;
+      INSERT INTO ordering.production_order SELECT * FROM po;
+      INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku, cartons, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons, plate_set_id)
+      SELECT gen_random_uuid(), (SELECT id FROM po), order_line_id, sku, 1, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons, plate_set_id FROM pol$$);
+SELECT pg_temp.expect_ok('cancelled, its note still says the carton is gone: another makes it',
+    $$UPDATE ordering.production_order SET status = 'CANCELLED', cancelled_at = now(), cancelled_by = (SELECT user_id FROM fx),
+              cancellation_reason = 'QA' WHERE code = 'PRD-20261212-9905';
+      UPDATE po SET id = gen_random_uuid(), code = 'PRD-20261212-9906', lost_cartons_note = NULL,
+              lost_cartons_confirmed_at = NULL;
+      INSERT INTO ordering.production_order SELECT * FROM po;
+      INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku, cartons, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons, plate_set_id)
+      SELECT gen_random_uuid(), (SELECT id FROM po), order_line_id, sku, 1, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons, plate_set_id FROM pol$$);
 SELECT pg_temp.expect_fail('the card a MAKE_UP makes up is written once',
     format($$UPDATE ordering.production_order SET shortfall_card_id = NULL, kind = 'STANDARD' WHERE code = %L$$,
            'PRD-20261212-9901'));

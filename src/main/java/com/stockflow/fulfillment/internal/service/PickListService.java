@@ -707,6 +707,8 @@ class PickListService implements PickLists {
         // Pick, then order, then cartons. A cancellation locks the order before the cartons it releases; taking
         // the order only at the end (replaceHold) would wait on it while holding those cartons.
         orders.lockedStatus(pick.getOrderId());
+        orderReservations.giveBackReserve(pick.getOrderId(), pick.getRedeliveryKey(), shortLine.orderLineId(),
+                shortLine.allocatedQty());
         List<StockReservation> allocated = inventory.reallocate(new ReallocateStockCommand(pick.getOrderId(),
                 shortLine.reservationId(), UUID.nameUUIDFromBytes(("reallocate:" + lineId)
                         .getBytes(java.nio.charset.StandardCharsets.UTF_8))));
@@ -799,6 +801,8 @@ class PickListService implements PickLists {
             throw new BusinessException(ErrorCode.PICK_LINE_NOT_OPEN, ("Carton %s was replaced already: line %s of "
                     + "order %s lacks nothing more").formatted(removed.lpn(), removed.sku(), pick.getOrderNumber()));
         }
+        orderReservations.giveBackReserve(pick.getOrderId(), pick.getRedeliveryKey(), removed.orderLineId(),
+                removed.allocatedQty());
         List<UUID> allocated = inventory.reallocateRemoved(new ReallocateStockCommand(pick.getOrderId(),
                 requireHold(removed, "replaced"), requestId)).stream().map(StockReservation::reservationId).toList();
         if (planned.containsAll(allocated)) {
@@ -808,7 +812,7 @@ class PickListService implements PickLists {
                     .map(line -> view(pick.getId(), line, barcodes.get(line.sku()))).toList();
         }
         orderReservations.holdReplacement(pick.getOrderId(), removed.orderLineId(), pick.getDeliveryBatchId(),
-                allocated);
+                pick.getRedeliveryKey(), allocated);
         List<PickLine> added = planLines(pick, orders.findById(pick.getOrderId()).orElseThrow());
         Set<UUID> replacing = added.stream().filter(line -> allocated.contains(line.reservationId())).map(PickLine::id)
                 .collect(Collectors.toSet());
@@ -915,15 +919,17 @@ class PickListService implements PickLists {
 
     /**
      * Per order line, the units the task still lacks: what it wants of the line (the station's count, 08 §4.4 step 8.3:
-     * its delivery batch's units, or the line's quantity less what was closed) less the cartons its lines take - open,
-     * staged, picked or short (a short line is its reallocation's business) - but neither a superseded line nor one
-     * whose carton left the order to be replaced ({@link #REPLACEABLE}).
+     * its redelivery's or make-up's units, its delivery batch's, or the line's quantity less what was closed) less the
+     * cartons its lines take - open, staged, picked or short (a short line is its reallocation's business) - but neither
+     * a superseded line nor one whose carton left the order to be replaced ({@link #REPLACEABLE}).
      */
     private Map<UUID, Integer> lacking(PickJpaEntity pick, OrderSummary order, PickList list) {
         Set<UUID> removed = removedReplaceable(list.lines().stream().map(PickLine::id).toList());
         Map<UUID, Integer> wanted = new HashMap<>();
-        Map<UUID, Integer> batch = pick.getDeliveryBatchId() == null ? null
-                : orders.batchUnits(order.orderId(), pick.getDeliveryBatchId());
+        Map<UUID, Integer> batch = pick.getRedeliveryKey() != null
+                ? orders.redelivery(pick.getRedeliveryKey()).map(com.stockflow.order.api.RedeliveryToPick::units)
+                        .orElse(Map.of())
+                : pick.getDeliveryBatchId() == null ? null : orders.batchUnits(order.orderId(), pick.getDeliveryBatchId());
         Map<UUID, Integer> closed = new HashMap<>();
         if (order.lifecycle() != null) {
             order.lifecycle().lines().forEach(p -> closed.put(p.lineId(), p.cancelledQuantity()));
@@ -1161,7 +1167,9 @@ class PickListService implements PickLists {
         Set<UUID> ids = taskHoldIds(pick, order);
         pickLines.findByPickIdOrderBySequenceNoAscIdAsc(pick.getId()).stream()
                 .map(PickLineJpaEntity::getReservationId).filter(java.util.Objects::nonNull).forEach(ids::remove);
-        return !ids.isEmpty() && inventory.holds(ids).stream().anyMatch(hold -> hold.status() == HoldView.Status.HELD);
+        // What a make-up holds by SKU waits for a reallocation, not a top-up.
+        return !ids.isEmpty() && inventory.holds(ids).stream().anyMatch(hold -> hold.status() == HoldView.Status.HELD
+                && (pick.getRedeliveryKey() == null || hold.locationCode() != null));
     }
 
     /** The ids of the holds the task picks: the order's, narrowed to its redelivery or its delivery batch. */

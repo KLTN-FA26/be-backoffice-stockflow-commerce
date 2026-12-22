@@ -865,7 +865,8 @@ public class ProductionOrderService {
     private Map<UUID, Integer> lacking(Locked locked) {
         if (locked.production().makeUpCardId().isPresent() && shortfallCards != null) {
             return shortfallCards.find(locked.production().makeUpCardId().get())
-                    .map(card -> makeUpLacking(locked.order(), card, locked.production().id())).orElse(Map.of());
+                    .map(card -> makeUpLacking(locked.order(), card, locked.production().id()).sure())
+                    .orElse(Map.of());
         }
         return lacking(locked.order(), locked.schedule(), batchOf(locked.production(), locked.schedule()),
                 locked.production().id());
@@ -880,36 +881,88 @@ public class ProductionOrderService {
      * others still bring, a carton received and not put away yet included. The first alone would print again for another
      * order's damaged carton, the second for a carton of the card's that went to another order.
      *
+     * <p>A carton lost - a count did not find it - is made again like a damaged one once the coordinator confirmed it
+     * gone, which they do on a production order of the card for all that was lost by then: it may turn up, and one found
+     * meanwhile is not made again.</p>
+     *
      * @param excluding the production order being edited or sent; null for none
      */
-    private Map<UUID, Integer> makeUpLacking(Order order, ShortfallCard card, UUID excluding) {
-        List<ProductionOrder> others = productionOrders.ofSalesOrder(order.id().value()).stream()
-                .filter(p -> p.makeUpCardId().filter(card.id()::equals).isPresent())
+    private MakeUpShortage makeUpLacking(Order order, ShortfallCard card, UUID excluding) {
+        List<ProductionOrder> ofCard = productionOrders.ofSalesOrder(order.id().value()).stream()
+                .filter(p -> p.makeUpCardId().filter(card.id()::equals).isPresent()).toList();
+        List<ProductionOrder> others = ofCard.stream()
                 .filter(p -> !p.id().equals(excluding) && p.status() != ProductionOrderStatus.CANCELLED).toList();
         Map<UUID, Integer> unheld = shippingWarehouses.makeUpShortCartons(order, card);
-        Map<UUID, Integer> lacking = new LinkedHashMap<>();
+        Map<UUID, Integer> missing = new LinkedHashMap<>();
         Map<UUID, String> skuOf = new HashMap<>();
         card.lines().forEach(line -> {
-            lacking.merge(line.orderLineId(), line.missingCartons(), Integer::sum);
+            missing.merge(line.orderLineId(), line.missingCartons(), Integer::sum);
             skuOf.put(line.orderLineId(), line.sku());
         });
-        Map<String, Integer> damaged = others.isEmpty() ? Map.of() : damagedWriteOffs.cartonsSince(
-                Set.copyOf(skuOf.values()), warehouses.find(card.makeUpWarehouseId()).orElseThrow().code(),
-                card.executedAt());
+        Map<String, Integer> damaged = Map.of();
+        Map<String, Integer> lost = Map.of();
+        Map<String, Integer> unconfirmed = Map.of();
+        if (!others.isEmpty()) {
+            Set<String> skus = Set.copyOf(skuOf.values());
+            String warehouse = warehouses.find(card.makeUpWarehouseId()).orElseThrow().code();
+            damaged = damagedWriteOffs.cartonsSince(skus, warehouse, card.executedAt());
+            lost = damagedWriteOffs.lostSince(skus, warehouse, card.executedAt());
+            // A cancelled order's confirmation stands: what it said of the cartons is as true without it.
+            Instant confirmedAt = ofCard.stream().map(ProductionOrder::lostCartonsConfirmedAt).filter(Objects::nonNull)
+                    .max(Comparator.naturalOrder()).orElse(null);
+            unconfirmed = confirmedAt == null ? lost : damagedWriteOffs.lostSince(skus, warehouse, confirmedAt);
+        }
         Map<String, Integer> inbound = others.isEmpty() ? Map.of()
                 : productionCartons.awaitingPutaway(others.stream().map(ProductionOrder::id).toList());
-        lacking.replaceAll((lineId, missing) -> {
-            int made = -damaged.getOrDefault(skuOf.get(lineId), 0);
-            int coming = inbound.getOrDefault(skuOf.get(lineId), 0);
+        Map<UUID, Integer> sure = new LinkedHashMap<>();
+        Map<UUID, Integer> withLost = new LinkedHashMap<>();
+        for (Map.Entry<UUID, Integer> missed : missing.entrySet()) {
+            UUID lineId = missed.getKey();
+            String sku = skuOf.get(lineId);
+            int made = -damaged.getOrDefault(sku, 0) - lost.getOrDefault(sku, 0);
+            int coming = inbound.getOrDefault(sku, 0);
             for (ProductionOrder other : others) {
                 coming += other.outstandingCartons(lineId);
                 made += other.lines().stream().filter(line -> line.orderLineId().equals(lineId))
                         .mapToInt(line -> other.status() == ProductionOrderStatus.CLOSED ? line.receivedCartons()
                                 : line.cartons()).sum();
             }
-            return Math.max(0, Math.min(missing - made, unheld.getOrDefault(lineId, 0) - coming));
-        });
-        return lacking;
+            int unmade = missed.getValue() - made;
+            int wanted = unheld.getOrDefault(lineId, 0) - coming;
+            withLost.put(lineId, Math.max(0, Math.min(unmade, wanted)));
+            sure.put(lineId, Math.max(0, Math.min(unmade - unconfirmed.getOrDefault(sku, 0), wanted)));
+        }
+        return new MakeUpShortage(sure, withLost);
+    }
+
+    /**
+     * Per order line, the cartons a make-up lacks: {@code sure} without those lost and not confirmed gone, which the
+     * coordinator may make again too by confirming them ({@code withLost}).
+     */
+    private record MakeUpShortage(Map<UUID, Integer> sure, Map<UUID, Integer> withLost) {
+    }
+
+    /**
+     * Cartons of {@code sku} were lost at a warehouse: the coordinator is told of each make-up there that lacks some now
+     * and that nothing on its way brings - only they can say the carton will not turn up and is made again.
+     */
+    public void announceMakeUpsShort(String sku, String warehouseCode) {
+        for (UUID orderId : shortfallCards.ordersWantingMakeUpHeld(List.of(sku))) {
+            Order order = orders.findById(new OrderId(orderId)).orElseThrow();
+            for (ShortfallCard card : shortfallCards.makeUpsOf(orderId)) {
+                if (!awaitsCartons(card) || warehouses.find(card.makeUpWarehouseId())
+                        .filter(warehouse -> warehouse.code().equals(warehouseCode)).isEmpty()) {
+                    continue;
+                }
+                Map<UUID, Integer> lacking = makeUpLacking(order, card, null).withLost();
+                if (card.lines().stream().anyMatch(line -> line.sku().equals(sku)
+                        && lacking.getOrDefault(line.orderLineId(), 0) > 0)) {
+                    events.publishEvent(new ShortfallMakeUpAwaited(Identifiers.newId(), orderId,
+                            order.orderNumber().value(), card.id(), card.code(), card.makeUpWarehouseId(), List.of(sku),
+                            clock.instant()));
+                }
+            }
+        }
     }
 
     /**
@@ -917,7 +970,7 @@ public class ProductionOrderService {
      * hold in full gets a DRAFT production order of the kind MAKE_UP for the cartons it still lacks - for the card's
      * batch, received at the order's shipping warehouse, no write-off needed - while the warehouse has one workshop in
      * use, for the lines it prints. Which workshop prints what is otherwise the coordinator's to say ({@link
-     * #drawUpMakeUp(UUID, WorkshopChoice, UUID)}), so they are told ({@link ShortfallMakeUpAwaited}). Idempotent: a card
+     * #drawUpMakeUp(UUID, WorkshopChoice, String, UUID)}), so they are told ({@link ShortfallMakeUpAwaited}). Idempotent: a card
      * with a production order not cancelled gets no other. The goods it brings are put away and held for the card first
      * ({@code ShippingWarehouseService.topUpWaiting}). Called after the execution's commit
      * ({@link ShortfallMakeUpProductionListener}), in a transaction of its own: the sales order is locked first, as
@@ -927,7 +980,7 @@ public class ProductionOrderService {
      */
     public Optional<ProductionOrder> drawUpMakeUp(UUID cardId) {
         MakeUp makeUp = shortfallCards == null || shippingWarehouses == null ? null : lockMakeUp(cardId);
-        if (makeUp == null) {
+        if (makeUp == null || !makeUp.card().makeUpAwaitingRelease()) {
             return Optional.empty();
         }
         Order order = makeUp.order();
@@ -942,7 +995,7 @@ public class ProductionOrderService {
         // listener runs beside the warehouse's next step on the order (the release, the task) - a needless write
         // answered that step OPTIMISTIC_LOCK.
         boolean heldMore = shippingWarehouses.holdMakeUps(order);
-        List<Candidate> candidates = candidatesFor(order, makeUpLacking(order, makeUp.card(), null));
+        List<Candidate> candidates = candidatesFor(order, makeUpLacking(order, makeUp.card(), null).sure());
         List<Workshop> active = candidates.isEmpty() ? List.of() : workshops.activeOf(order.shippingWarehouseId());
         Set<String> notPrinted = active.size() != 1 ? null : printCapability.unprintableBy(active, candidates.stream()
                 .map(Candidate::printed).toList()).get(active.getFirst().id()).stream()
@@ -961,20 +1014,24 @@ public class ProductionOrderService {
             }
             return Optional.empty();
         }
-        return Optional.of(saveMakeUp(makeUp, new Chosen(active.getFirst(), made), makeUp.card().executedBy()));
+        return Optional.of(saveMakeUp(makeUp, new Chosen(active.getFirst(), made), null, makeUp.card().executedBy()));
     }
 
     /**
      * The coordinator draws up, by hand, a production order for what shortfall card {@code cardId}'s make-up delivery
      * still lacks (owner 22/12): where several workshops could print it, or the one drawn up before was cancelled,
-     * closed short, or brought a carton written off as damaged since. As {@link #drawUp} for a batch: {@code choice} names the workshop and the cartons.
+     * closed short, or brought a carton damaged or lost since - before the make-up's release or after it, until it is
+     * handed over, as many times as it takes. As {@link #drawUp} for a batch: {@code choice} names the workshop and the
+     * cartons.
      *
+     * @param lostCartonsNote why the coordinator is sure the lost cartons made again will not be found; kept only when
+     *                        some are ({@link #makeUpLacking})
      * @throws BusinessException {@code NOT_FOUND} for no such card; {@code PRODUCTION_ORDER_NOT_ALLOWED} unless it is a
-     *         make-up carried out and not released; {@code PRODUCTION_ORDER_NOTHING_SHORT}; as {@link #drawUp} for the
-     *         choice
+     *         make-up carried out and not handed over; {@code PRODUCTION_ORDER_NOTHING_SHORT};
+     *         {@code MAKE_UP_LOST_CARTONS_NOTE_REQUIRED}; as {@link #drawUp} for the choice
      */
     @Auditable(action = AuditAction.CREATE, resourceType = "production-order", resourceId = "#result?.id()")
-    public ProductionOrder drawUpMakeUp(UUID cardId, WorkshopChoice choice, UUID by) {
+    public ProductionOrder drawUpMakeUp(UUID cardId, WorkshopChoice choice, String lostCartonsNote, UUID by) {
         if (shortfallCards.find(cardId).isEmpty()) {
             throw new BusinessException(ErrorCode.NOT_FOUND, "No shortfall card " + cardId);
         }
@@ -984,41 +1041,54 @@ public class ProductionOrderService {
                     + "delivery waiting for its cartons").formatted(cardId));
         }
         shippingWarehouses.holdMakeUps(makeUp.order());
-        Map<UUID, Integer> lacking = makeUpLacking(makeUp.order(), makeUp.card(), null);
+        MakeUpShortage shortage = makeUpLacking(makeUp.order(), makeUp.card(), null);
+        Map<UUID, Integer> lacking = shortage.withLost();
         if (lacking.values().stream().noneMatch(cartons -> cartons > 0)) {
             throw new BusinessException(ErrorCode.PRODUCTION_ORDER_NOTHING_SHORT, ("The make-up of shortfall card %s "
                     + "lacks nothing: its stock is held, or on its way").formatted(makeUp.card().code()));
         }
-        return saveMakeUp(makeUp, choose(makeUp.order(), lacking, choice), by);
+        Chosen chosen = choose(makeUp.order(), lacking, choice);
+        List<String> lost = chosen.candidates().stream()
+                .filter(c -> c.cartons() > shortage.sure().getOrDefault(c.line().id(), 0))
+                .map(c -> "%s (%d)".formatted(c.sku().sku(),
+                        c.cartons() - shortage.sure().getOrDefault(c.line().id(), 0))).toList();
+        if (!lost.isEmpty() && (lostCartonsNote == null || lostCartonsNote.isBlank())) {
+            throw new BusinessException(ErrorCode.MAKE_UP_LOST_CARTONS_NOTE_REQUIRED, ("Cartons counted missing may still "
+                    + "be found: %s. Say why they are made again, or ask for fewer").formatted(String.join(", ", lost)));
+        }
+        return saveMakeUp(makeUp, chosen, lost.isEmpty() ? null : lostCartonsNote, by);
     }
 
     /** A shortfall card's make-up waiting for its cartons, its order locked. */
     private record MakeUp(Order order, ShortfallCard card) {
     }
 
-    /** The card's make-up, read again under its order's lock; null unless carried out and not released or cancelled. */
+    /** The card's make-up, read again under its order's lock; null unless carried out and not handed over or cancelled. */
     private MakeUp lockMakeUp(UUID cardId) {
         ShortfallCard unlocked = shortfallCards.find(cardId).filter(ProductionOrderService::awaitsCartons).orElse(null);
         if (unlocked == null) {
             return null;
         }
         Order order = orders.findByIdForUpdate(new OrderId(unlocked.orderId())).orElseThrow();
-        // Read again: a release that took the lock first has released the make-up, and nothing is left to draw up.
+        // Read again: a handover or a cancellation that took the lock first leaves nothing to draw up.
         return shortfallCards.find(cardId).filter(ProductionOrderService::awaitsCartons)
                 .map(card -> new MakeUp(order, card)).orElse(null);
     }
 
     private static boolean awaitsCartons(ShortfallCard card) {
-        return card.makeUpAwaitingRelease() && card.executedBy() != null;
+        return card.makeUpToCome() && card.executedBy() != null;
     }
 
-    private ProductionOrder saveMakeUp(MakeUp makeUp, Chosen chosen, UUID by) {
+    private ProductionOrder saveMakeUp(MakeUp makeUp, Chosen chosen, String lostCartonsNote, UUID by) {
         Order order = makeUp.order();
         Instant now = clock.instant();
         LocalDate today = LocalDate.ofInstant(now, BUSINESS_ZONE);
         ProductionOrder drawn = ProductionOrder.drawUpMakeUp(productionOrders.nextCode(today), order.id().value(),
                 makeUp.card().deliveryBatchId(), order.customerId(), order.shippingWarehouseId(),
                 chosen.workshop().id(), today, linesOf(order, chosen), makeUp.card().id(), by, now);
+        if (lostCartonsNote != null) {
+            drawn.confirmLostCartons(lostCartonsNote, now);
+        }
         orders.save(order);
         ProductionOrder saved = productionOrders.save(drawn);
         log.info("Order {}: production order {} drawn up for the make-up of shortfall card {}: {} line(s)",
@@ -1158,8 +1228,12 @@ public class ProductionOrderService {
                 .collect(Collectors.toList());
     }
 
-    /** What a production order could be drawn up for now: the order, and the cartons each of its lines lacks, by line id. */
-    public record Lacking(Order order, Map<UUID, Integer> cartonsByLine) {
+    /**
+     * What a production order could be drawn up for now: the order, and the cartons each of its lines lacks, by line id.
+     *
+     * @param sureByLine of {@code cartonsByLine}, those made without a note on lost cartons (a make-up's only)
+     */
+    public record Lacking(Order order, Map<UUID, Integer> cartonsByLine, Map<UUID, Integer> sureByLine) {
     }
 
     /**
@@ -1176,11 +1250,12 @@ public class ProductionOrderService {
             throw new BusinessException(ErrorCode.NOT_FOUND, "No delivery batch %d of order %s".formatted(batchSeq,
                     salesOrderId));
         }
-        return new Lacking(shortage.order(), shortage.lackingByBatch().getOrDefault(batch.id(), Map.of()));
+        Map<UUID, Integer> lacking = shortage.lackingByBatch().getOrDefault(batch.id(), Map.of());
+        return new Lacking(shortage.order(), lacking, lacking);
     }
 
     /**
-     * What {@link #drawUpMakeUp(UUID, WorkshopChoice, UUID)} would find lacking, no lock taken; empty lines when
+     * What {@link #drawUpMakeUp(UUID, WorkshopChoice, String, UUID)} would find lacking, no lock taken; empty lines when
      * nothing is, or the card has no make-up waiting for its cartons.
      *
      * @throws BusinessException {@code NOT_FOUND} for no such card
@@ -1190,7 +1265,9 @@ public class ProductionOrderService {
         ShortfallCard card = shortfallCards.find(cardId).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND,
                 "No shortfall card " + cardId));
         Order order = orders.findById(new OrderId(card.orderId())).orElseThrow();
-        return new Lacking(order, awaitsCartons(card) ? makeUpLacking(order, card, null) : Map.of());
+        MakeUpShortage shortage = awaitsCartons(card) ? makeUpLacking(order, card, null)
+                : new MakeUpShortage(Map.of(), Map.of());
+        return new Lacking(order, shortage.withLost(), shortage.sure());
     }
 
     /**

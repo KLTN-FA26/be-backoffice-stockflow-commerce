@@ -667,7 +667,14 @@ one workshop in use; with several the coordinator is told (`ShortfallMakeUpAwait
 /production-orders/make-ups`), one or more per card - its cartons are what is made once, not the card. A carton of the SKU
 written off as damaged at the make-up's warehouse since it was carried out may be printed again, by the coordinator and
 only while the make-up lacks it (`makeUpLacking`: less what is held, on its way, or received and not put away yet;
-`check_production_order_make_up_cartons`). Once the make-up is released, a damaged carton is replaced from stock only.
+`check_production_order_make_up_cartons`). It goes on until the make-up is handed over, as often as it takes (issue #689):
+after the release a carton removed at the check station or short at the pick is lacked again once its write-off posts
+(`delivery_shortfall_card_hold.carton_removed_at`), the coordinator prints it, the arrival is held for the make-up by SKU
+(`holdMakeUps` serves every `makeUpToCome` card) and the warehouse manager's reallocation gives that hold back and takes
+the carton (`OrderReservations.giveBackReserve`). A carton **lost** (written off for another reason than damage: a count, #690)
+may be found again, so it is printed again only with the coordinator's `lostCartonsNote` (409
+`MAKE_UP_LOST_CARTONS_NOTE_REQUIRED`), which confirms every loss before it; the coordinator is told of each loss, and one
+found meanwhile is no longer printed. A make-up delivered short draws a card of its own, so the round starts over.
 A closure of the rest or a termination cancels a make-up not handed over (`make_up_cancelled_at`, holds released,
 task withdrawn) and reduces its cartons (OrderReduced); one handed over refuses it (`SHORTFALL_MAKE_UP_ON_ITS_WAY`).
 A reduction that delivers the order publishes OrderDelivered and the order is delivered in full as of it

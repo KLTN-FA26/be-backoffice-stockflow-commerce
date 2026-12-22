@@ -1,13 +1,18 @@
 package com.stockflow.order.internal.service;
 
 import com.stockflow.common.error.ErrorCode;
+import com.stockflow.inventory.api.HoldView;
+import com.stockflow.inventory.api.InventoryService;
 import com.stockflow.order.api.OrderService;
 import com.stockflow.order.api.OrderStatus;
 import com.stockflow.order.api.OrderSummary;
 import com.stockflow.order.api.PartialShipmentDecision;
+import com.stockflow.order.internal.domain.DeliveryFailureCases;
 import com.stockflow.order.internal.domain.Order;
 import com.stockflow.order.internal.domain.OrderId;
 import com.stockflow.order.internal.domain.OrderRepository;
+import com.stockflow.order.internal.domain.ShortfallCard;
+import com.stockflow.order.internal.domain.ShortfallCards;
 import com.stockflow.order.internal.entity.OrderPartialShipmentDecisionJpaEntity;
 import com.stockflow.order.internal.repository.OrderPartialShipmentDecisionJpaRepository;
 import org.junit.jupiter.api.DisplayName;
@@ -165,6 +170,45 @@ class OrderRowLockServicesTest {
 
             assertThat(order.reservationIds()).isEqualTo(before);
             verify(repository, never()).save(any());
+        }
+
+        @Test
+        @DisplayName("issue #689: a replacement stands for the failed delivery or the make-up its task delivers, not for the "
+                + "old batch; a make-up gives back what it held by SKU for it, and only that")
+        void aRedeliverysReplacement() {
+            ShortfallCards cards = mock(ShortfallCards.class);
+            DeliveryFailureCases failures = mock(DeliveryFailureCases.class);
+            InventoryService inventory = mock(InventoryService.class);
+            service.redeliveries(cards, failures, inventory);
+            Order order = locked(OrderFixtures.released());
+            UUID line = order.lines().getFirst().id();
+            UUID card = UUID.randomUUID();
+            UUID failure = UUID.randomUUID();
+            UUID picked = UUID.randomUUID();
+            UUID reserve = UUID.randomUUID();
+            UUID kept = UUID.randomUUID();
+            when(cards.find(card)).thenReturn(Optional.of(mock(ShortfallCard.class)));
+            when(cards.find(failure)).thenReturn(Optional.empty());
+            when(cards.holdsOf(card)).thenReturn(List.of(new ShortfallCards.Hold(card, line, picked, false),
+                    new ShortfallCards.Hold(card, line, reserve, false)));
+            when(inventory.holds(List.of(picked, reserve))).thenReturn(List.of(
+                    new HoldView(picked, "SKU-A", "HCM-A-01", "LOT-1", 5, HoldView.Status.HELD, null, "LPN-1", true),
+                    new HoldView(reserve, "SKU-A", null, null, 15, HoldView.Status.HELD, null)));
+            when(inventory.shrinkHold(reserve, 10)).thenReturn(Optional.of(kept));
+
+            service.giveBackReserve(order.id().value(), card, line, 5);
+            service.giveBackReserve(order.id().value(), failure, line, 5);
+            service.giveBackReserve(order.id().value(), null, line, 5);
+            service.holdReplacement(order.id().value(), line, UUID.randomUUID(), card, List.of(picked));
+            service.holdReplacement(order.id().value(), line, UUID.randomUUID(), failure, List.of(picked));
+
+            verify(inventory).shrinkHold(reserve, 10);
+            verify(inventory, never()).shrinkHold(org.mockito.ArgumentMatchers.eq(picked),
+                    org.mockito.ArgumentMatchers.anyInt());
+            assertThat(order.reservationIds()).contains(kept);
+            verify(cards).carry(reserve, List.of(kept));
+            verify(cards).recordHolds(card, line, List.of(picked));
+            verify(failures).recordHolds(failure, line, List.of(picked));
         }
 
         @Test

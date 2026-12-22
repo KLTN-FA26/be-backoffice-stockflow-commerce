@@ -803,7 +803,7 @@ class PickListServiceTest {
             verify(inventory).reallocateRemoved(command.capture());
             assertThat(command.getValue().reservationId()).isEqualTo(removedHold);
             verify(inventory, never()).reallocate(any());
-            verify(orderReservations).holdReplacement(task.getOrderId(), orderLine, null, List.of(newHold));
+            verify(orderReservations).holdReplacement(task.getOrderId(), orderLine, null, null, List.of(newHold));
             assertThat(task.getStatus()).isEqualTo(PickStatus.PICKING);
             assertThat(removed.getStatus()).isEqualTo(PickLineStatus.PICKED);
         }
@@ -814,6 +814,20 @@ class PickListServiceTest {
             PickLineJpaEntity replacement = new PickLineJpaEntity(UUID.randomUUID(), task.getId(), orderLine, newHold,
                     "SKU-A", "HCM-B-01", "LOT-2", 3, 5, "LPN-NEW", true);
             stored.add(replacement);
+
+            assertThat(refusal(() -> service.reallocateShort(task.getId(), removed.getId(), actor)).errorCode())
+                    .isEqualTo(ErrorCode.PICK_LINE_NOT_OPEN);
+            verify(inventory, never()).reallocateRemoved(any());
+        }
+
+        @Test
+        @DisplayName("issue #689: the task of a redelivery or a make-up wants its own units, not the order line's: with the "
+                + "carton kept it lacks nothing")
+        void wantsTheUnitsOfItsRedelivery() {
+            UUID makeUp = UUID.randomUUID();
+            task.forRedelivery(makeUp);
+            when(orders.redelivery(makeUp)).thenReturn(Optional.of(new com.stockflow.order.api.RedeliveryToPick(makeUp,
+                    UUID.randomUUID(), java.util.Set.of(removedHold, keptHold), java.util.Map.of(orderLine, 5))));
 
             assertThat(refusal(() -> service.reallocateShort(task.getId(), removed.getId(), actor)).errorCode())
                     .isEqualTo(ErrorCode.PICK_LINE_NOT_OPEN);

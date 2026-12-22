@@ -57,8 +57,9 @@ drafting of messages to it are removed. Sending a production order records it an
   print a draft whole, the draft is cancelled and named in the answer, and drawn up again.
 - The production order of a make-up delivery is still drawn up by the system where the warehouse has one workshop; where
   it has several the coordinator is told and draws it up (`POST /production-orders/make-ups`). A shortfall card may have
-  several production orders; the cartons, not the card, are what is made once. A make-up not released yet that loses a
-  carton to a write-off as damaged has that carton printed again, drawn up by the coordinator.
+  several production orders; the cartons, not the card, are what is made once. A make-up not handed
+  over yet that loses a carton has it printed again, drawn up by the coordinator, as often as it takes: a damaged one
+  once its write-off posts, a lost one - it may turn up - only with their note saying why it will not.
 - Taking a workshop out of use is never refused: what was sent to it goes on, its drafts are not sent.
 - The producers' names, contacts and addresses are dropped with no archive (QD-1). Slips already drawn keep the name
   they were printed with. `PlateSetCause.REMAKE_PRODUCER` and the `plate_making` rows holding it stay as history.

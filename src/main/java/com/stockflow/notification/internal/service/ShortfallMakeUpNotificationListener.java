@@ -14,7 +14,7 @@ import java.util.ResourceBundle;
 /**
  * The Production Coordinators hear that a make-up delivery waits for them to choose a workshop (owner 22/12/2026).
  * The audience is whoever may draw the production order up - the permission, never a role name - at its warehouse. Once
- * per card: a replay posts nothing new.
+ * per announcement - a carton lost later is told again - so a replay posts nothing new.
  */
 @Component
 class ShortfallMakeUpNotificationListener {
@@ -38,6 +38,6 @@ class ShortfallMakeUpNotificationListener {
                 texts.getString("inbox.make-up-production.body").formatted(event.cardCode(),
                         String.join(", ", event.skus())),
                 "/admin/orders/" + event.orderId(), "DELIVERY_SHORTFALL", event.cardId().toString(),
-                "make-up-production:" + event.cardId()));
+                "make-up-production:" + event.cardId() + ":" + event.eventId()));
     }
 }

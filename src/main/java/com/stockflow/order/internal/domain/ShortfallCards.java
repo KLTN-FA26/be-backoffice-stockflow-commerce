@@ -67,14 +67,18 @@ public interface ShortfallCards {
 
     // ---- P7c: make-up deliveries ---------------------------------------------------------------------------------
 
-    /** A hold taken for a make-up: a SKU reservation, or after the release one of the allocations that replaced it. */
-    record Hold(UUID cardId, UUID orderLineId, UUID reservationId) {
+    /**
+     * A hold taken for a make-up: a SKU reservation, or after the release one of the allocations that replaced it.
+     *
+     * @param cartonRemoved its picked carton was removed from the make-up, which lacks it again
+     */
+    record Hold(UUID cardId, UUID orderLineId, UUID reservationId, boolean cartonRemoved) {
     }
 
     /** The order's cards carried out as a make-up (released or not, handed over or not), oldest carried out first. */
     List<ShortfallCard> makeUpsOf(UUID orderId);
 
-    /** The orders with a make-up carried out and not released, of any of {@code skus} (any SKU when null). */
+    /** The orders with a make-up carried out and not handed over, of any of {@code skus} (any SKU when null). */
     List<UUID> ordersWantingMakeUpHeld(Collection<String> skus);
 
     List<Hold> holdsOf(UUID cardId);
@@ -86,4 +90,7 @@ public interface ShortfallCards {
 
     /** The holds that replaced {@code replaced} (its allocations at release, or a reallocation) stand for its card. */
     void carry(UUID replaced, Collection<UUID> replacements);
+
+    /** The picked carton of {@code reservationId} was removed from its make-up; idempotent, false for no make-up's hold. */
+    boolean cartonRemoved(UUID reservationId);
 }

@@ -875,10 +875,12 @@ public class ShippingWarehouseService {
     }
 
     /**
-     * P7c (17 §4.16 step 74, §4.13 step 54a): every make-up delivery of the order carried out and not released holds,
+     * P7c (17 §4.16 step 74, §4.13 step 54a): every make-up delivery of the order carried out and not handed over holds,
      * at the warehouse it ships from, the whole cartons of each missing line it does not hold yet - from the SKU's
      * stock there, as any hold; what is not there is held when goods arrive ({@link #topUpWaiting}). The holds are the
      * order line's (as a batch's or a failure case's) and recorded for the card, so the release allocates exactly them.
+     * After its release that is a carton to replace one found damaged or missing since: it waits here, kept from other
+     * orders, until the warehouse manager reallocates the pick line ({@code OrderReservations.giveBackReserve}).
      * Under the order's row lock, taken here.
      *
      * @return whether anything more was held
@@ -903,7 +905,7 @@ public class ShippingWarehouseService {
             return false;
         }
         List<com.stockflow.order.internal.domain.ShortfallCard> wanting = shortfallCards.makeUpsOf(order.id().value())
-                .stream().filter(com.stockflow.order.internal.domain.ShortfallCard::makeUpAwaitingRelease).toList();
+                .stream().filter(com.stockflow.order.internal.domain.ShortfallCard::makeUpToCome).toList();
         if (wanting.isEmpty()) {
             return false;
         }
@@ -1033,13 +1035,27 @@ public class ShippingWarehouseService {
             return held;
         }
         Map<UUID, UUID> lineOf = new HashMap<>();
-        taken.forEach(hold -> lineOf.put(hold.reservationId(), hold.orderLineId()));
+        taken.stream().filter(hold -> !hold.cartonRemoved())
+                .forEach(hold -> lineOf.put(hold.reservationId(), hold.orderLineId()));
         for (HoldView hold : inventory.holds(lineOf.keySet())) {
-            if (hold.status() == HoldView.Status.HELD) {
+            // CONSUMED is picked: still the make-up's until its carton is removed, which leaves it out above.
+            if (hold.status() == HoldView.Status.HELD || hold.status() == HoldView.Status.CONSUMED) {
                 held.merge(lineOf.get(hold.reservationId()), hold.quantity(), Integer::sum);
             }
         }
         return held;
+    }
+
+    /**
+     * What a make-up still holds of the SKU's stock and allocated to no pick line goes back to the other orders: its
+     * shipment left, so it replaces nothing any more.
+     */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void releaseMakeUpReserve(com.stockflow.order.internal.domain.ShortfallCard card) {
+        Set<UUID> ids = new LinkedHashSet<>();
+        shortfallCards.holdsOf(card.id()).forEach(hold -> ids.add(hold.reservationId()));
+        inventory.holds(ids).stream().filter(hold -> hold.status() == HoldView.Status.HELD && hold.locationCode() == null)
+                .forEach(hold -> inventory.release(hold.reservationId(), "MANUAL_OVERRIDE"));
     }
 
     private com.stockflow.order.internal.domain.ShortfallCards shortfallCards;

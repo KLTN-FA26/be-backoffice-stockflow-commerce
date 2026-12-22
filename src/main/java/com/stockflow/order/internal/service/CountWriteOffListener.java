@@ -16,6 +16,9 @@ import org.springframework.stereotype.Component;
  *       enough for its replacement production order to be drawn up (17 §4.13 steps 51-52, SCRUM-839).</li>
  * </ul>
  *
+ * <p>A make-up delivery left short of a lost carton is then told to the Production Coordinator, who alone may have it
+ * made again ({@link ProductionOrderService#announceMakeUpsShort}, issue #690).</p>
+ *
  * <p>After the commit and asynchronous ({@code @ApplicationModuleListener}): the approval holds the SKU lock, and the
  * recompute takes the order's row before it, as every writer of holds does. A failure is thrown, so the publication
  * stays incomplete in the registry and is retried; the recompute is idempotent.</p>
@@ -24,18 +27,25 @@ import org.springframework.stereotype.Component;
 class CountWriteOffListener {
 
     private final ShippingWarehouseService shippingWarehouses;
+    private final ProductionOrderService productionOrders;
 
-    CountWriteOffListener(ShippingWarehouseService shippingWarehouses) {
+    CountWriteOffListener(ShippingWarehouseService shippingWarehouses, ProductionOrderService productionOrders) {
         this.shippingWarehouses = shippingWarehouses;
+        this.productionOrders = productionOrders;
     }
 
     @ApplicationModuleListener
     public void on(StockWrittenOffByCount event) {
         shippingWarehouses.giveUpUncovered(event.sku(), event.warehouseCode());
+        productionOrders.announceMakeUpsShort(event.sku(), event.warehouseCode());
     }
 
     @ApplicationModuleListener
     public void on(StockCartonWrittenOff event) {
         shippingWarehouses.giveUpUncovered(event.sku(), event.warehouseCode());
+        if (!"DAMAGED".equals(event.reasonCode())) {
+            // A damaged carton of a production order's goods is told on its own (ProductionCartonWrittenOffDamaged).
+            productionOrders.announceMakeUpsShort(event.sku(), event.warehouseCode());
+        }
     }
 }

@@ -248,7 +248,7 @@ class ShortfallCardsAdapter implements ShortfallCards {
         }
         StringBuilder sql = new StringBuilder("""
                 SELECT c.order_id, MIN(c.executed_at) AS first_executed FROM ordering.delivery_shortfall_card c
-                 WHERE c.status = 'EXECUTED' AND c.make_up_warehouse_id IS NOT NULL AND c.make_up_released_at IS NULL
+                 WHERE c.status = 'EXECUTED' AND c.make_up_warehouse_id IS NOT NULL AND c.make_up_shipment_id IS NULL
                    AND c.make_up_cancelled_at IS NULL""");
         if (skus != null) {
             sql.append("""
@@ -281,10 +281,11 @@ class ShortfallCardsAdapter implements ShortfallCards {
     private List<Hold> holds(String where, UUID id) {
         @SuppressWarnings("unchecked")
         List<Object[]> rows = entityManager.createNativeQuery("""
-                        SELECT h.card_id, h.order_line_id, h.reservation_id FROM ordering.delivery_shortfall_card_hold h
+                        SELECT h.card_id, h.order_line_id, h.reservation_id, h.carton_removed_at IS NOT NULL
+                          FROM ordering.delivery_shortfall_card_hold h
                          WHERE\s""" + where + " ORDER BY h.created_at, h.reservation_id")
                 .setParameter("id", id).getResultList();
-        return rows.stream().map(r -> new Hold((UUID) r[0], (UUID) r[1], (UUID) r[2])).toList();
+        return rows.stream().map(r -> new Hold((UUID) r[0], (UUID) r[1], (UUID) r[2], (Boolean) r[3])).toList();
     }
 
     @Override
@@ -309,6 +310,14 @@ class ShortfallCardsAdapter implements ShortfallCards {
                             ON CONFLICT (reservation_id) DO NOTHING""")
                     .setParameter("replacement", replacement).setParameter("replaced", replaced).executeUpdate();
         }
+    }
+
+    @Override
+    public boolean cartonRemoved(UUID reservationId) {
+        return entityManager.createNativeQuery("""
+                        UPDATE ordering.delivery_shortfall_card_hold SET carton_removed_at = now()
+                         WHERE reservation_id = :reservation AND carton_removed_at IS NULL""")
+                .setParameter("reservation", reservationId).executeUpdate() > 0;
     }
 
     private List<ShortfallCard> query(String where, Map<String, Object> parameters, int limit) {

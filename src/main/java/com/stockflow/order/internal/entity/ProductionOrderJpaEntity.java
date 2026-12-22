@@ -127,6 +127,13 @@ public class ProductionOrderJpaEntity extends BaseEntity {
     @Column(name = "shortfall_card_id", updatable = false)
     private UUID shortfallCardId;
 
+    /** Why the coordinator is sure the lost cartons a MAKE_UP makes again will not be found; written once. */
+    @Column(name = "lost_cartons_note", updatable = false, length = 500)
+    private String lostCartonsNote;
+
+    @Column(name = "lost_cartons_confirmed_at", updatable = false)
+    private Instant lostCartonsConfirmedAt;
+
     protected ProductionOrderJpaEntity() {
     }
 
@@ -221,6 +228,14 @@ public class ProductionOrderJpaEntity extends BaseEntity {
         this.shortfallCardId = cardId;
     }
 
+    /** The lost cartons a new MAKE_UP makes again were confirmed gone. */
+    public void lostCartons(String note, Instant confirmedAt) {
+        this.lostCartonsNote = note;
+        this.lostCartonsConfirmedAt = confirmedAt;
+    }
+
     public UUID getShortfallCardId() { return shortfallCardId; }
+    public String getLostCartonsNote() { return lostCartonsNote; }
+    public Instant getLostCartonsConfirmedAt() { return lostCartonsConfirmedAt; }
     public UUID getReplacesProductionOrderId() { return replacesProductionOrderId; }
 }

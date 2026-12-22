@@ -31,11 +31,12 @@ public class WorkshopOptionsService {
 
     /**
      * @param lackingCartons the most a production order drawn up now makes of the line, at all workshops together
+     * @param lostCartons    of them, cartons of a make-up a count did not find: made again only with a lostCartonsNote
      * @param keepsPlates    a live plate set of the SKU is at this workshop: nothing is moved or made
      * @param lastPrintedAt  when it last started mass printing the SKU; null for never
      */
-    public record LineOption(UUID orderLineId, String sku, int lackingCartons, boolean printable, boolean keepsPlates,
-                             Instant lastPrintedAt) {
+    public record LineOption(UUID orderLineId, String sku, int lackingCartons, int lostCartons, boolean printable,
+                             boolean keepsPlates, Instant lastPrintedAt) {
     }
 
     private final ProductionOrderService productionOrders;
@@ -94,7 +95,8 @@ public class WorkshopOptionsService {
             Map<String, Instant> last = printed.getOrDefault(workshop.id(), Map.of());
             return new Option(workshop.id(), workshop.code(), workshop.name(), workshop.standardLeadDays(),
                     lines.stream().map(line -> new LineOption(line.id(), line.sku().code(),
-                            lacking.cartonsByLine().get(line.id()), !notPrinted.contains(line.sku().code()),
+                            lacking.cartonsByLine().get(line.id()), lacking.cartonsByLine().get(line.id())
+                                    - lacking.sureByLine().getOrDefault(line.id(), 0), !notPrinted.contains(line.sku().code()),
                             keptBy.getOrDefault(line.sku().code(), Set.of()).contains(workshop.id()),
                             last.get(line.sku().code()))).toList());
         }).toList();

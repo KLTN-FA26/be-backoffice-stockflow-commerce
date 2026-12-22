@@ -3044,10 +3044,11 @@ Table ordering.delivery_shortfall_card [headercolor: #C0392B] {
 }
 
 Table ordering.delivery_shortfall_card_hold [headercolor: #C0392B] {
-  reservation_id uuid [pk]
-  card_id        uuid [not null]
-  order_line_id  uuid [not null]
-  created_at     timestamptz [not null, default: `now()`]
+  reservation_id    uuid [pk]
+  card_id           uuid [not null]
+  order_line_id     uuid [not null]
+  created_at        timestamptz [not null, default: `now()`]
+  carton_removed_at timestamptz
 }
 
 Table ordering.delivery_shortfall_card_line [headercolor: #C0392B] {
@@ -3744,6 +3745,8 @@ Table ordering.production_order [headercolor: #C0392B] {
   shortfall_card_id            uuid
   workshop_id                  uuid [not null]
   workshop_name                varchar(200)
+  lost_cartons_note            varchar(500)
+  lost_cartons_confirmed_at    timestamptz
 }
 
 Table ordering.production_order_line [headercolor: #C0392B] {

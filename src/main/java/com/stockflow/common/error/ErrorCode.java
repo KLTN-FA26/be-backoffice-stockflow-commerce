@@ -1967,6 +1967,8 @@ public enum ErrorCode {
     WORKSHOP_CANNOT_PRINT("This workshop does not print the method of a line's design", 409),
     /** The warehouse has several workshops in use: the coordinator names one, and the cartons it prints. */
     WORKSHOP_CHOICE_REQUIRED("Choose the workshop and the cartons it prints", 409),
+    /** A make-up's carton a count did not find is made again only once the coordinator says why it will not turn up. */
+    MAKE_UP_LOST_CARTONS_NOTE_REQUIRED("Say why the missing cartons are made again", 409),
 
     // ---- 413 / 415: payload problems
     PAYLOAD_TOO_LARGE("The uploaded file is too large", 413),

@@ -27,4 +27,10 @@ public interface DamagedWriteOffs {
      * hold a damaged carton leaves uncovered may be another order's than the one it was printed for.
      */
     Map<String, Integer> cartonsSince(Collection<String> skus, String warehouseCode, Instant since);
+
+    /**
+     * As {@link #cartonsSince}, the cartons written off for any other reason - above all a count that did not find them -
+     * and not found again since: unlike a damaged one, such a carton may still turn up.
+     */
+    Map<String, Integer> lostSince(Collection<String> skus, String warehouseCode, Instant since);
 }

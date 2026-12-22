@@ -34,8 +34,8 @@ class ProductionOrderShortageDirectory implements ProductionOrderDirectory {
 
     /**
      * Read without locks, for a message: the sales order's stock coverage at its shipping warehouse as the order's
-     * own screens show it, narrowed to the SKUs of the production order, with what its make-up deliveries not released
-     * yet still lack of them (no batch of the coverage is short of those). An order with no signed contract has no
+     * own screens show it, narrowed to the SKUs of the production order, with what its make-up deliveries not handed
+     * over yet still lack of them (no batch of the coverage is short of those). An order with no signed contract has no
      * coverage to be short of.
      */
     @Override
@@ -51,7 +51,7 @@ class ProductionOrderShortageDirectory implements ProductionOrderDirectory {
                             .filter(line -> skus.contains(line.sku()))
                             .mapToInt(ShippingWarehouseService.LineCoverage::shortCartons).sum()
                             + shortfallCards.makeUpsOf(order.id().value()).stream()
-                            .filter(ShortfallCard::makeUpAwaitingRelease).mapToInt(card -> {
+                            .filter(ShortfallCard::makeUpToCome).mapToInt(card -> {
                                 var lacking = shippingWarehouses.makeUpShortCartons(order, card);
                                 return card.lines().stream().filter(line -> skus.contains(line.sku()))
                                         .mapToInt(line -> lacking.getOrDefault(line.orderLineId(), 0)).sum();

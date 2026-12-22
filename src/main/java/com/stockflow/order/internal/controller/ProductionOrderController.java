@@ -121,7 +121,11 @@ class ProductionOrderController {
                                @Schema(description = "As in DrawUpProductionOrderRequest") UUID workshopId,
                                @Schema(description = "As in DrawUpProductionOrderRequest")
                                @Size(max = 200, message = "at most 200 lines")
-                               List<@Valid @NotNull ChosenLine> lines) {
+                               List<@Valid @NotNull ChosenLine> lines,
+                               @Schema(description = "Why the cartons counted missing that it makes again will not be "
+                                       + "found. Required when it makes some (lostCartons of the workshop options), "
+                                       + "ignored otherwise")
+                               @Size(max = 500, message = "at most 500 characters") String lostCartonsNote) {
     }
 
     /** What the coordinator draws up a replacement production order from (17 §4.13 step 52, BR-31). */
@@ -406,7 +410,10 @@ class ProductionOrderController {
                                    UUID workshopId, String workshopCode,
                                    @Schema(description = "Its name: today's on a draft, the one it had when the order was "
                                            + "sent afterwards")
-                                   String workshopName) {
+                                   String workshopName,
+                                   @Schema(description = "MAKE_UP: why the lost cartons it makes again will not be "
+                                           + "found; null when it makes none")
+                                   String lostCartonsNote) {
 
         /**
          * @param shown whether the acceptance note and the board go to this caller; left out entirely otherwise (G-2)
@@ -442,7 +449,7 @@ class ProductionOrderController {
                     labels.replacements(p.id()).stream().map(r -> new ReplacementResponse(r.id(), r.code(),
                             r.status())).toList(), labels.acceptedAt(p.id()),
                     labels.handovers(p.id()).stream().map(HandoverResponse::of).toList(),
-                    p.workshopId(), labels.workshopCode(p), labels.workshopName(p));
+                    p.workshopId(), labels.workshopCode(p), labels.workshopName(p), p.lostCartonsNote());
         }
     }
 
@@ -554,15 +561,18 @@ class ProductionOrderController {
     @PostMapping("/make-ups")
     @ResponseStatus(HttpStatus.CREATED)
     @Operation(summary = "Draw up a production order for what the make-up delivery of a shortfall card still lacks "
-            + "(Production Coordinator; 17 §4.16): where the system could not, or its own was cancelled or closed short. "
-            + "409 PRODUCTION_ORDER_NOT_ALLOWED unless the make-up was carried out and is not released; "
-            + "PRODUCTION_ORDER_NOTHING_SHORT; the workshop's refusals as for a delivery batch")
+            + "(Production Coordinator; 17 §4.16): where the system could not, its own was cancelled or closed short, or a "
+            + "carton was damaged or lost since - before the make-up's release or after it, until it is handed over. "
+            + "409 PRODUCTION_ORDER_NOT_ALLOWED unless the make-up was carried out and is not handed over; "
+            + "PRODUCTION_ORDER_NOTHING_SHORT; MAKE_UP_LOST_CARTONS_NOTE_REQUIRED (cartons counted missing are made "
+            + "again only with lostCartonsNote); the workshop's refusals as for a delivery batch")
     @RequiresPermission(resource = OrderResources.PRODUCTION_ORDERS, action = Action.CREATE, scope = DataScope.ALL)
     public ApiResponse<ProductionOrderResponse> drawUpMakeUp(@Valid @RequestBody DrawUpMakeUpRequest request,
                                                              @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
         return ApiResponse.ok(respond(productionOrders.drawUpMakeUp(request.cardId(),
-                ChosenLine.choice(request.workshopId(), request.lines()), user.userId()), null, user));
+                ChosenLine.choice(request.workshopId(), request.lines()), request.lostCartonsNote(), user.userId()), null,
+                user));
     }
 
     @PostMapping("/{id}/replacements")

@@ -2,6 +2,7 @@ package com.stockflow.fulfillment;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.stockflow.common.domain.Sku;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.security.DataScope;
 import com.stockflow.contracts.OrderReduced;
@@ -120,6 +121,7 @@ class ShortfallCardIntegrationTest {
     @Autowired GoodsReceipts receipts;
     @Autowired InventoryService inventory;
     @Autowired StockOperations operations;
+    @Autowired com.stockflow.inventory.internal.service.CycleCounts cycleCounts;
 
     private UUID manager;
     private UUID picker;
@@ -393,8 +395,8 @@ class ShortfallCardIntegrationTest {
         try {
             execute(orderId, card, "\"choice\":\"MAKE_UP_SEPARATE\"").andExpect(status().isOk());
             Await.until("the coordinator told", ASYNC, () -> jdbc.queryForObject("SELECT count(*) FROM "
-                    + "notification.user_notification WHERE recipient_id = ? AND dedupe_key = ?", Long.class, coordinator,
-                    "make-up-production:" + cardId) == 1);
+                    + "notification.user_notification WHERE recipient_id = ? AND dedupe_key LIKE ?", Long.class, coordinator,
+                    "make-up-production:" + cardId + ":%") == 1);
             assertThat(makeUpOrders(cardId)).as("the system chooses no workshop").isEmpty();
 
             UUID line = jdbc.queryForObject("SELECT id FROM ordering.order_line WHERE order_id = ?", UUID.class, orderId);
@@ -475,6 +477,194 @@ class ShortfallCardIntegrationTest {
         assertThat(cardRow(cardId).get("make_up_released_at")).isNotNull();
     }
 
+    @Test
+    @DisplayName("issue #689: a make-up's carton found damaged at the check station after the release is printed again, kept "
+            + "for the make-up and picked in its place - twice over; the make-up ships, comes short again, and its own "
+            + "shortfall is made up the same way")
+    void aCartonDamagedAfterTheReleaseIsPrintedAgainAsOftenAsItTakes() throws Exception {
+        UUID coordinator = staff("PRODUCTION_COORDINATOR");
+        printable(cup.sku());
+        Out out = arrived(3);
+        UUID orderId = orderOf(out.shipment());
+        tolerance(orderId, 0);
+        deliverWithRefused(out, 2);
+        JsonNode card = awaitCard(orderId, "SENT");
+        UUID cardId = UUID.fromString(card.path("cardId").asText());
+        execute(orderId, card, "\"choice\":\"MAKE_UP_SEPARATE\"").andExpect(status().isOk());
+        Await.until("the make-up's production order drawn up", ASYNC, () -> makeUpOrders(cardId).size() == 1);
+        UUID line = jdbc.queryForObject("SELECT id FROM ordering.order_line WHERE order_id = ?", UUID.class, orderId);
+        scoped(() -> putAway(received(cardId, 2, coordinator)));
+        release(orderId);
+        UUID task = task(orderId);
+        pickOpen(task);
+        CartonStationSupport.startAndScanAll(this::packer, jdbc, task);
+
+        for (int round = 1; round <= 2; round++) {
+            String damaged = CartonStationSupport.pickedLpns(jdbc, task).getLast();
+            UUID removed = jdbc.queryForObject("SELECT id FROM fulfillment.pick_line WHERE pick_id = ? AND lpn = ?",
+                    UUID.class, task, damaged);
+            packer(body(post(BASE + "/tasks/" + task + "/cartons/" + damaged + "/removal"), "{\"note\":\"móp góc\"}"))
+                    .andExpect(status().isOk());
+            assertThat(orderStatus(orderId)).as("round %d: held for the carton", round).isEqualTo("ON_HOLD");
+            reallocate(task, removed).andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.errorCode").value("INSUFFICIENT_STOCK"));
+            makeUp(coordinator, cardId, null, line, 1).andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.errorCode").value("PRODUCTION_ORDER_NOTHING_SHORT"));
+
+            packer(body(post(BASE + "/tasks/" + task + "/pick-lines/" + removed + "/put-back"),
+                    "{\"locationCode\":\"HCM-QC01\",\"lpn\":\"" + damaged + "\"}")).andExpect(status().isOk());
+            scoped(() -> operations.approve(writeOff(damaged), manager));
+            makeUp(coordinator, cardId, null, line, 2).andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.errorCode").value("PRODUCTION_ORDER_EXCEEDS_SHORTAGE"));
+            makeUp(coordinator, cardId, null, line, 1).andExpect(status().isCreated());
+            scoped(() -> putAway(received(cardId, 1, coordinator)));
+            assertThat(inventory.availableToPromise(new Sku(cup.sku()))).as("no other order takes it").isZero();
+            makeUp(coordinator, cardId, null, line, 1).andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.errorCode").value("PRODUCTION_ORDER_NOTHING_SHORT"));
+
+            assertThat(data(reallocate(task, removed).andExpect(status().isOk()))).hasSize(1);
+            assertThat(orderStatus(orderId)).as("round %d: replaced, the hold lifted", round).isNotEqualTo("ON_HOLD");
+            pickOpen(task);
+        }
+        assertThat(makeUpOrders(cardId)).containsExactly("RECEIVED", "RECEIVED", "RECEIVED");
+
+        // Shipped, and one of its two cartons refused in turn: a card of its own, made up again.
+        CartonStationSupport.labelAll(this::packer, jdbc, task);
+        UUID makeUpShipment = UUID.fromString(CartonStationSupport.completeOnly(this::packer, json, task, null)
+                .path("shipmentId").asText());
+        Out again = arrivedOnTrip(makeUpShipment);
+        assertThat(cardRow(cardId).get("make_up_shipment_id")).isEqualTo(makeUpShipment);
+        makeUp(coordinator, cardId, null, line, 1).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("PRODUCTION_ORDER_NOT_ALLOWED"));
+        deliverWithRefused(again, 1);
+        Await.until("the make-up's own card", ASYNC, () -> cardRows(orderId).size() == 2);
+        JsonNode second = cards(orderId).get(1);
+        UUID secondId = UUID.fromString(second.path("cardId").asText());
+        assertThat(second.path("missingCartons").asInt()).isEqualTo(1);
+        execute(orderId, second, "\"choice\":\"MAKE_UP_SEPARATE\"").andExpect(status().isOk());
+        Await.until("its production order drawn up", ASYNC, () -> makeUpOrders(secondId).size() == 1);
+        scoped(() -> putAway(received(secondId, 1, coordinator)));
+        release(orderId);
+        record(arrivedOnTrip(packed(orderId)), "{\"result\":\"DELIVERED\",\"version\":$version,\"podUploadIds\":["
+                + file() + "]}").andExpect(status().isOk());
+        assertThat(orderStatus(orderId)).as("three cartons sold, three received in the end").isEqualTo("DELIVERED");
+    }
+
+    @Test
+    @DisplayName("issue #690: a make-up's carton lost at the warehouse is printed again once the coordinator says why it will "
+            + "not be found; lost again after the release - the picker does not find it, the count neither - it takes a new "
+            + "note, and the replacement ships")
+    void aLostCartonIsPrintedAgainOnceTheCoordinatorConfirms() throws Exception {
+        UUID coordinator = staff("PRODUCTION_COORDINATOR");
+        printable(cup.sku());
+        Out out = arrived(2);
+        UUID orderId = orderOf(out.shipment());
+        tolerance(orderId, 0);
+        deliverWithRefused(out, 1);
+        JsonNode card = awaitCard(orderId, "SENT");
+        UUID cardId = UUID.fromString(card.path("cardId").asText());
+        execute(orderId, card, "\"choice\":\"MAKE_UP_SEPARATE\"").andExpect(status().isOk());
+        Await.until("the make-up's production order drawn up", ASYNC, () -> makeUpOrders(cardId).size() == 1);
+        UUID line = jdbc.queryForObject("SELECT id FROM ordering.order_line WHERE order_id = ?", UUID.class, orderId);
+        List<String> made = scoped(() -> received(cardId, 1, coordinator));
+        scoped(() -> putAway(made));
+
+        scoped(() -> operations.approve(writeOff(made.getFirst(), StockAdjustmentReason.LOST), manager));
+        Await.until("the coordinator told", ASYNC, () -> told(coordinator, cardId) == 1);
+        JsonNode option = data(as(coordinator, "PRODUCTION_COORDINATOR", get(PRODUCTION + "/workshop-options")
+                .param("cardId", cardId.toString())).andExpect(status().isOk())).get(0).path("lines").get(0);
+        assertThat(option.path("lackingCartons").asInt()).isEqualTo(1);
+        assertThat(option.path("lostCartons").asInt()).isEqualTo(1);
+        makeUp(coordinator, cardId, null, line, 1).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("MAKE_UP_LOST_CARTONS_NOTE_REQUIRED"));
+        makeUp(coordinator, cardId, null, line, 1, "  ").andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("MAKE_UP_LOST_CARTONS_NOTE_REQUIRED"));
+        JsonNode again = data(makeUp(coordinator, cardId, null, line, 1, "Đã tìm cả kho hai lần")
+                .andExpect(status().isCreated()));
+        assertThat(again.path("lostCartonsNote").asText()).isEqualTo("Đã tìm cả kho hai lần");
+        // Cancelled and drawn up again: what was confirmed stays confirmed.
+        as(coordinator, "PRODUCTION_COORDINATOR", body(post(PRODUCTION + "/" + again.path("id").asText()
+                + "/cancellation"), "{\"version\":" + again.path("version").asLong() + ",\"reason\":\"Máy hỏng\"}"))
+                .andExpect(status().isOk());
+        makeUp(coordinator, cardId, null, line, 1).andExpect(status().isCreated());
+        scoped(() -> putAway(received(cardId, 1, coordinator)));
+        release(orderId);
+
+        UUID task = task(orderId);
+        Map<String, Object> pick = jdbc.queryForMap("SELECT id, lpn, location_code FROM fulfillment.pick_line "
+                + "WHERE pick_id = ? AND status = 'OPEN'", task);
+        String beforeTheHold = orderStatus(orderId);
+        packer(body(post(BASE + "/tasks/" + task + "/pick-lines/" + pick.get("id") + "/short"), "{\"locationCode\":\""
+                + pick.get("location_code") + "\",\"reason\":\"NOT_FOUND\"}")).andExpect(status().isOk());
+        assertThat(orderStatus(orderId)).isEqualTo("ON_HOLD");
+        makeUp(coordinator, cardId, null, line, 1).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("PRODUCTION_ORDER_NOTHING_SHORT"));
+        countedMissing((String) pick.get("lpn"));
+        Await.until("the coordinator told again", ASYNC, () -> told(coordinator, cardId) == 2);
+        makeUp(coordinator, cardId, null, line, 1).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("MAKE_UP_LOST_CARTONS_NOTE_REQUIRED"));
+        makeUp(coordinator, cardId, null, line, 1, "Kiểm kê không thấy, đã tìm lại").andExpect(status().isCreated());
+        scoped(() -> putAway(received(cardId, 1, coordinator)));
+        reallocate(task, (UUID) pick.get("id")).andExpect(status().isOk());
+        assertThat(orderStatus(orderId)).as("replaced, the hold lifted").isEqualTo(beforeTheHold);
+        pickOpen(task);
+        assertThat(arrivedOnTrip(CartonStationSupport.ship(this::packer, jdbc, json, task, null)).shipment())
+                .isEqualTo(cardRow(cardId).get("make_up_shipment_id"));
+    }
+
+    @Test
+    @DisplayName("issue #690: a lost carton found before its replacement is sent - the production order is no longer sent")
+    void aLostCartonFoundIsNotPrintedAgain() throws Exception {
+        UUID coordinator = staff("PRODUCTION_COORDINATOR");
+        printable(cup.sku());
+        Out out = arrived(2);
+        UUID orderId = orderOf(out.shipment());
+        tolerance(orderId, 0);
+        deliverWithRefused(out, 1);
+        JsonNode card = awaitCard(orderId, "SENT");
+        UUID cardId = UUID.fromString(card.path("cardId").asText());
+        execute(orderId, card, "\"choice\":\"MAKE_UP_SEPARATE\"").andExpect(status().isOk());
+        Await.until("the make-up's production order drawn up", ASYNC, () -> makeUpOrders(cardId).size() == 1);
+        UUID line = jdbc.queryForObject("SELECT id FROM ordering.order_line WHERE order_id = ?", UUID.class, orderId);
+        List<String> made = scoped(() -> received(cardId, 1, coordinator));
+        scoped(() -> putAway(made));
+        scoped(() -> operations.approve(writeOff(made.getFirst(), StockAdjustmentReason.LOST), manager));
+        Await.until("the hold the lost carton covered given up", ASYNC, () -> heldForCard(cardId) == 0);
+        makeUp(coordinator, cardId, null, line, 1, "Tìm không ra").andExpect(status().isCreated());
+
+        // Found where it was: what an approved recount posts.
+        scoped(() -> operations.approve(operations.requestPackageAdjustment(new StockOperations.PackageAdjustmentRequest(
+                made.getFirst(), AdjustmentDirection.RESTOCK, StockAdjustmentReason.FOUND, null, picker)).adjustmentId(),
+                manager));
+        Throwable refused = catchThrowable(() -> scoped(() -> received(cardId, 1, coordinator)));
+        assertThat(refused).isInstanceOf(BusinessException.class);
+        assertThat(((BusinessException) refused).errorCode().name()).isEqualTo("PRODUCTION_ORDER_EXCEEDS_SHORTAGE");
+    }
+
+    private long told(UUID coordinator, UUID cardId) {
+        return jdbc.queryForObject("SELECT count(*) FROM notification.user_notification WHERE recipient_id = ? "
+                + "AND dedupe_key LIKE ?", Long.class, coordinator, "make-up-production:" + cardId + ":%");
+    }
+
+    private ResultActions reallocate(UUID task, UUID line) throws Exception {
+        return as(manager, "WAREHOUSE_MANAGER", post(BASE + "/tasks/" + task + "/pick-lines/" + line + "/reallocation"));
+    }
+
+    /** The blind count a short pick asked for: not seen, submitted, its variance approved - the carton is written off. */
+    private void countedMissing(String lpn) {
+        Map<String, Object> counted = jdbc.queryForMap("SELECT l.id, l.cycle_count_id, p.id AS carton FROM "
+                + "inventory.cycle_count_line l JOIN inventory.stock_package p ON p.id = l.stock_package_id "
+                + "WHERE p.lpn = ?", lpn);
+        UUID count = (UUID) counted.get("cycle_count_id");
+        scoped(() -> {
+            cycleCounts.count(count, (UUID) counted.get("id"), false, null, picker, false);
+            cycleCounts.submit(count, picker, false);
+            return operations.approve(jdbc.queryForObject("SELECT id FROM inventory.stock_adjustment "
+                    + "WHERE stock_package_id = ? AND status = 'PENDING_APPROVAL'", UUID.class, counted.get("carton")),
+                    manager);
+        });
+    }
+
     /** The make-up's DRAFT production order sent and its {@code cartons} cartons received, not put away: their LPNs. */
     private List<String> received(UUID cardId, int cartons, UUID coordinator) {
         ProductionOrder draft = productionOrders.detail(jdbc.queryForObject("SELECT id FROM ordering.production_order "
@@ -507,8 +697,12 @@ class ShortfallCardIntegrationTest {
 
     /** A write-off of the carton as DAMAGED, asked by the picker and not approved yet; its id. */
     private UUID writeOff(String lpn) {
+        return writeOff(lpn, StockAdjustmentReason.DAMAGED);
+    }
+
+    private UUID writeOff(String lpn, StockAdjustmentReason reason) {
         return operations.requestPackageAdjustment(new StockOperations.PackageAdjustmentRequest(lpn,
-                AdjustmentDirection.WRITE_OFF, StockAdjustmentReason.DAMAGED, null, picker)).adjustmentId();
+                AdjustmentDirection.WRITE_OFF, reason, null, picker)).adjustmentId();
     }
 
     private <T> T scoped(java.util.function.Supplier<T> action) {
@@ -521,8 +715,14 @@ class ShortfallCardIntegrationTest {
     }
 
     private ResultActions makeUp(UUID coordinator, UUID cardId, UUID workshop, UUID line, int cartons) throws Exception {
+        return makeUp(coordinator, cardId, workshop, line, cartons, null);
+    }
+
+    private ResultActions makeUp(UUID coordinator, UUID cardId, UUID workshop, UUID line, int cartons, String lostNote)
+            throws Exception {
         return as(coordinator, "PRODUCTION_COORDINATOR", body(post(PRODUCTION + "/make-ups"), "{\"cardId\":\"" + cardId
-                + "\"," + (workshop == null ? "" : "\"workshopId\":\"" + workshop + "\",") + "\"lines\":[{\"orderLineId\":\""
+                + "\"," + (workshop == null ? "" : "\"workshopId\":\"" + workshop + "\",")
+                + (lostNote == null ? "" : "\"lostCartonsNote\":\"" + lostNote + "\",") + "\"lines\":[{\"orderLineId\":\""
                 + line + "\",\"cartons\":" + cartons + "}]}"));
     }
 
@@ -688,18 +888,30 @@ class ShortfallCardIntegrationTest {
 
     /** The order's next task - a batch, or a make-up - picked and checked: its one shipment. */
     private UUID packed(UUID orderId) throws Exception {
+        UUID task = task(orderId);
+        pickOpen(task);
+        return CartonStationSupport.ship(this::packer, jdbc, json, task, null);
+    }
+
+    /** The order's next task, assigned and started. */
+    private UUID task(UUID orderId) throws Exception {
         UUID task = UUID.fromString(data(as(manager, "WAREHOUSE_MANAGER", body(post(BASE + "/tasks"),
                 "{\"orderId\":\"" + orderId + "\",\"assignedUserId\":\"" + picker + "\"}"))
                 .andExpect(status().isCreated())).path("taskId").asText());
         packer(post(BASE + "/tasks/" + task + "/picking-start")).andExpect(status().isOk());
+        return task;
+    }
+
+    /** Every open line of the task picked by its LPN, and its picking completed. */
+    private void pickOpen(UUID task) throws Exception {
         for (Map<String, Object> line : jdbc.queryForList(
-                "SELECT id, location_code, lpn AS scan FROM fulfillment.pick_line WHERE pick_id = ?", task)) {
+                "SELECT id, location_code, lpn AS scan FROM fulfillment.pick_line WHERE pick_id = ? AND status = 'OPEN'",
+                task)) {
             packer(body(post(BASE + "/tasks/" + task + "/pick-lines/" + line.get("id") + "/confirmation"),
                     "{\"locationCode\":\"" + line.get("location_code") + "\",\"lpn\":\"" + line.get("scan")
                             + "\"}")).andExpect(status().isOk());
         }
         packer(post(BASE + "/tasks/" + task + "/picking-completion")).andExpect(status().isOk());
-        return CartonStationSupport.ship(this::packer, jdbc, json, task, null);
     }
 
     /** {@code shipment} on a confirmed plan of one 8-tonne truck, crewed, handed over, DEPARTED and ARRIVED. */

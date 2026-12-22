@@ -55,6 +55,21 @@ class DamagedWriteOffsAdapter implements DamagedWriteOffs {
     @Override
     @Transactional(readOnly = true)
     public Map<String, Integer> cartonsSince(Collection<String> skus, String warehouseCode, Instant since) {
+        return writtenOff("a.reason_code = 'DAMAGED'", skus, warehouseCode, since);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<String, Integer> lostSince(Collection<String> skus, String warehouseCode, Instant since) {
+        return writtenOff("""
+                a.reason_code <> 'DAMAGED' AND NOT EXISTS (
+                    SELECT 1 FROM inventory.stock_adjustment found
+                     WHERE found.stock_package_id = a.stock_package_id AND found.direction = 'RESTOCK'
+                       AND found.status = 'POSTED' AND found.posted_at >= a.posted_at)""", skus, warehouseCode, since);
+    }
+
+    private Map<String, Integer> writtenOff(String reason, Collection<String> skus, String warehouseCode,
+                                            Instant since) {
         Map<String, Integer> cartons = new HashMap<>();
         if (skus.isEmpty()) {
             return cartons;
@@ -63,9 +78,8 @@ class DamagedWriteOffsAdapter implements DamagedWriteOffs {
                         SELECT a.sku, count(*) AS cartons
                           FROM inventory.stock_adjustment a
                          WHERE a.sku IN (:skus) AND split_part(a.location_code, '-', 1) = :warehouse
-                           AND a.reason_code = 'DAMAGED' AND a.status = 'POSTED' AND a.direction = 'WRITE_OFF'
-                           AND a.posted_at >= :since
-                         GROUP BY a.sku""",
+                           AND a.status = 'POSTED' AND a.direction = 'WRITE_OFF' AND a.posted_at >= :since
+                           AND\s""" + reason + " GROUP BY a.sku",
                 Map.of("skus", skus, "warehouse", warehouseCode, "since", Timestamp.from(since)),
                 rs -> { cartons.put(rs.getString("sku"), rs.getInt("cartons")); });
         return cartons;

@@ -121,7 +121,12 @@ Chỉ đổi được khi chưa giữ hàng và chưa gửi đơn sản xuất n
     Sửa và gửi đơn dùng cùng giới hạn đó.
   - **Thùng hỏng thì in lại được** (chủ dự án, 22/12): mỗi thùng cùng SKU bị ghi giảm vì hư hỏng tại kho giao bù, kể từ lúc thực hiện
     giao bù, cho phép in thêm một thùng, nhưng chỉ khi đợt giao bù đang thật sự thiếu. Thùng đang giữ, đang về, hoặc đã nhập mà chưa cất
-    đều không tính là thiếu. Điều phối lập đơn bằng đường lập tay bên dưới. Đợt giao bù đã xuất kho thì thùng hỏng chỉ thay bằng hàng có sẵn.
+    đều không tính là thiếu. Điều phối lập đơn bằng đường lập tay bên dưới. Quy tắc này
+    áp dụng cả sau khi cho xuất kho, đến lúc bàn giao, và lặp lại được nhiều lần (issue #689): thùng in lại được giữ riêng cho đợt giao
+    bù, quản lý kho bấm phân bổ lại thì lấy đúng thùng đó.
+  - **Thùng mất thì in lại khi điều phối xác nhận** (chủ dự án, 22/12, issue #690): thùng bị ghi giảm vì lý do khác hư hỏng (kiểm kê
+    không thấy) còn có thể tìm lại, nên chỉ in lại khi điều phối ghi lý do (`lostCartonsNote`). Một lần xác nhận áp dụng cho các thùng
+    mất trước đó; mất thêm thì phải xác nhận lại. Thùng tìm thấy trước khi gửi đơn thì không in nữa. Mỗi lần mất, điều phối được báo.
   - **Thêm đường lập bằng tay:** `POST /api/v1/production-orders/make-ups` (thẻ, và `workshopId`, `lines` theo quy tắc §5.2). Hiện nay đơn
     làm bù bị huỷ hoặc đóng dở thì không có cách nào lập lại; có nhiều xưởng thì chuyện này dễ gặp hơn nên phải sửa cùng lúc.
 - **Thay thùng hỏng** (`REPLACEMENT`): kho nhiều xưởng thì điều phối chọn `workshopId`; các dòng là phần thùng hỏng đã chọn, như hiện nay.
