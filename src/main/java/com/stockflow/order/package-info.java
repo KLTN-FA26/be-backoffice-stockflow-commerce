@@ -25,5 +25,5 @@
  *       you reaching in; {@code ModularityTest} will.</li>
  * </ul>
  */
-@org.springframework.modulith.ApplicationModule(allowedDependencies = {"customer :: api", "catalog :: api", "inventory :: api", "design :: api", "design :: spi", "warehouse :: api", "payment :: api", "identity :: api", "product :: api", "product :: spi", "notification :: api"})
+@org.springframework.modulith.ApplicationModule(allowedDependencies = {"customer :: api", "catalog :: api", "inventory :: api", "inventory :: spi", "design :: api", "design :: spi", "warehouse :: api", "payment :: api", "identity :: api", "product :: api", "product :: spi", "notification :: api"})
 package com.stockflow.order;

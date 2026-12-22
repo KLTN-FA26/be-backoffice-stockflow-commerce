@@ -114,4 +114,51 @@ class ProductionOrderDispatchSecurityIntegrationTest extends ProductionOrderDisp
                 .andExpect(status().isBadRequest());
         assertThat(reread(sent.id()).status().name()).isEqualTo("SENT");
     }
+
+    @Test
+    @DisplayName("2026-12-22: over HTTP the coordinator sees the workshops, draws up for one of two, and finds it by "
+            + "workshop; an edit names another")
+    void theCoordinatorChoosesTheWorkshop() throws Exception {
+        SecuredMvc http = new SecuredMvc(mvc, decoder);
+        Warehouse place = warehouse();
+        java.util.UUID other = tx.execute(s -> com.stockflow.support.WarehousePrints.another(jdbc, place.id(),
+                "Xưởng 2", "SCREEN"));
+        java.util.UUID orderId = confirmedOrder(place);
+        java.util.UUID line = jdbc.queryForObject("SELECT id FROM ordering.order_line WHERE order_id = ?",
+                java.util.UUID.class, orderId);
+        String base = "/api/v1/production-orders";
+
+        http.asRole(Role.PRODUCTION_COORDINATOR, coordinator, get(base + "/workshop-options")
+                        .param("salesOrderId", orderId.toString()).param("batchSeq", "1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(2))
+                .andExpect(jsonPath("$.data[0].lines[0].lackingCartons").value(12))
+                .andExpect(jsonPath("$.data[0].lines[0].printable").value(true));
+        http.asRole(Role.PRODUCTION_COORDINATOR, coordinator, get(base + "/workshop-options")
+                .param("salesOrderId", orderId.toString())).andExpect(status().isBadRequest());
+        http.asRole(Role.WAREHOUSE_MANAGER, warehouseManager, get(base + "/workshop-options")
+                .param("salesOrderId", orderId.toString()).param("batchSeq", "1")).andExpect(status().isForbidden());
+
+        String bare = "{\"salesOrderId\":\"" + orderId + "\",\"deliveryBatchSeq\":1";
+        http.asRole(Role.PRODUCTION_COORDINATOR, coordinator, post(base).contentType(MediaType.APPLICATION_JSON)
+                        .content(bare + "}")).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("WORKSHOP_CHOICE_REQUIRED"));
+        String twice = "{\"orderLineId\":\"" + line + "\",\"cartons\":5}";
+        http.asRole(Role.PRODUCTION_COORDINATOR, coordinator, post(base).contentType(MediaType.APPLICATION_JSON)
+                        .content(bare + ",\"workshopId\":\"" + other + "\",\"lines\":[" + twice + "," + twice + "]}"))
+                .andExpect(status().isBadRequest());
+        http.asRole(Role.PRODUCTION_COORDINATOR, coordinator, post(base).contentType(MediaType.APPLICATION_JSON)
+                        .content(bare + ",\"workshopId\":\"" + other + "\",\"lines\":[" + twice + "]}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.workshopId").value(other.toString()))
+                .andExpect(jsonPath("$.data.workshopName").value("Xưởng 2"))
+                .andExpect(jsonPath("$.data.lines[0].cartons").value(5));
+        http.asRole(Role.PRODUCTION_COORDINATOR, coordinator, get(base).param("workshopId", other.toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.items.length()").value(1));
+        http.asRole(Role.PRODUCTION_COORDINATOR, coordinator, get(base).param("workshopId",
+                        com.stockflow.support.WarehousePrints.workshopOf(jdbc, place.id()).toString()))
+                .andExpect(jsonPath("$.data.items.length()").value(0));
+        http.asRole(Role.PRODUCTION_COORDINATOR, coordinator, post(base + "/make-ups")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"cardId\":\"" + java.util.UUID.randomUUID()
+                                + "\"}")).andExpect(status().isNotFound());
+    }
 }

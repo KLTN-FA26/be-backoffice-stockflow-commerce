@@ -13,9 +13,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * V20270422000400 on the real upgrade path (ADR-0023): the demo's production orders, plate sets and grants, written while
- * producers existed, read afterwards by warehouse. No order under way is stopped (every warehouse prints every active
- * method), a plate set is kept where its goods were printed, and two live sets of a SKU that meet in one warehouse
- * become one.
+ * producers existed, read afterwards by workshop: every warehouse has one, printing every active method, so no order
+ * under way is stopped; a production order is printed by its warehouse's and keeps its name once sent, a plate set is kept
+ * where its goods were printed, and two live sets of a SKU that meet in one workshop become one.
  */
 class WarehousePrintsMigrationUpgradeTest {
 
@@ -24,7 +24,7 @@ class WarehousePrintsMigrationUpgradeTest {
     private static final String SKU = "LY-GIAY-DEMO-12OZ-CPS";
 
     @Test
-    void whatProducersHeldIsHeldByWarehouses() throws Exception {
+    void whatProducersHeldIsHeldByWorkshops() throws Exception {
         try (var postgres = new PostgreSQLContainer<>("postgres:16-alpine")) {
             postgres.start();
             flyway(postgres, BEFORE).migrate();
@@ -55,9 +55,17 @@ class WarehousePrintsMigrationUpgradeTest {
                         + "WHERE NOT ordering.warehouse_prints(p.receiving_warehouse_id, s.print_method_code)"))
                         .as("every order under way stays where it can be printed").isZero();
 
+                assertThat(RawSql.number(db, "SELECT count(*) FROM warehouse.warehouse w WHERE (SELECT count(*) "
+                        + "FROM ordering.workshop k WHERE k.warehouse_id = w.id AND k.status = 'ACTIVE') <> 1"))
+                        .as("one workshop per warehouse").isZero();
+                assertThat(RawSql.number(db, "SELECT count(*) FROM ordering.production_order p JOIN ordering.workshop k "
+                        + "ON k.id = p.workshop_id WHERE k.warehouse_id = p.receiving_warehouse_id AND p.workshop_name "
+                        + "IS NOT DISTINCT FROM CASE WHEN p.sent_at IS NOT NULL THEN k.name END"))
+                        .as("each printed at its warehouse's workshop, named once sent").isEqualTo(orders);
+
                 assertThat(RawSql.number(db, "SELECT count(*) FROM ordering.plate_set s "
-                        + "JOIN warehouse.warehouse w ON w.id = s.holder_warehouse_id"))
-                        .as("every set that had a keeper is kept by a warehouse").isEqualTo(held);
+                        + "JOIN ordering.workshop k ON k.id = s.holder_workshop_id"))
+                        .as("every set that had a keeper is kept by a workshop").isEqualTo(held);
                 assertThat(RawSql.text(db, "SELECT status || ':' || retired_kind FROM ordering.plate_set "
                         + "WHERE id = ?::uuid", merged)).as("the set made earlier").isEqualTo("RETIRED:REPLACED");
                 assertThat(RawSql.text(db, "SELECT status FROM ordering.plate_set WHERE id = ?::uuid", kept))
@@ -70,14 +78,13 @@ class WarehousePrintsMigrationUpgradeTest {
 
                 assertThat(RawSql.texts(db, "SELECT r.code || ' ' || p.code FROM identity.role_permission rp "
                         + "JOIN identity.app_role r ON r.id = rp.role_id JOIN identity.permission p "
-                        + "ON p.id = rp.permission_id WHERE p.code IN ('warehouse-print-profiles:READ', "
-                        + "'warehouse-print-profiles:UPDATE') OR p.code LIKE 'sales-producers%' ORDER BY 1"))
-                        .containsExactly("PRODUCTION_COORDINATOR warehouse-print-profiles:READ",
-                                "PRODUCTION_COORDINATOR warehouse-print-profiles:UPDATE",
-                                "SALES_MANAGER warehouse-print-profiles:READ",
-                                "SYSTEM_ADMIN warehouse-print-profiles:READ",
-                                "SYSTEM_ADMIN warehouse-print-profiles:UPDATE",
-                                "WAREHOUSE_MANAGER warehouse-print-profiles:READ");
+                        + "ON p.id = rp.permission_id WHERE p.resource = 'workshops' "
+                        + "OR p.code LIKE 'sales-producers%' ORDER BY 1"))
+                        .containsExactly("PRODUCTION_COORDINATOR workshops:CREATE",
+                                "PRODUCTION_COORDINATOR workshops:READ", "PRODUCTION_COORDINATOR workshops:UPDATE",
+                                "SALES_MANAGER workshops:READ", "SYSTEM_ADMIN workshops:CREATE",
+                                "SYSTEM_ADMIN workshops:READ", "SYSTEM_ADMIN workshops:UPDATE",
+                                "WAREHOUSE_MANAGER workshops:READ");
                 assertThat(RawSql.number(db,
                         "SELECT version FROM identity.app_role WHERE code = 'PRODUCTION_COORDINATOR'"))
                         .as("the role's cached grants are stale").isGreaterThan(coordinatorRole);

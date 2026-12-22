@@ -97,6 +97,7 @@ public enum ErrorCode {
     CUSTOMER_NOT_FOUND("Customer not found", 404),
     ADDRESS_NOT_FOUND("Address not found", 404),
     WAREHOUSE_NOT_FOUND("Warehouse not found", 404),
+    WORKSHOP_NOT_FOUND("Workshop not found", 404),
     /** G4-5: a parcel of another task is not found either. */
     PACKAGE_NOT_FOUND("Package not found", 404),
     SHIPMENT_NOT_FOUND("Shipment not found", 404),
@@ -1955,10 +1956,17 @@ public enum ErrorCode {
     /** A design holds at most 20 source files (task 4.3, {@code DesignSourceFileService.MAX_SOURCE_FILES}). */
     DESIGN_SOURCE_FILE_LIMIT_REACHED("This design already has the most source files allowed", 409),
     /**
-     * Owner 22/12 (ADR-0023): the warehouse does not declare the print method of a line's design - refused when it is
-     * chosen for an order, at draw-up and at sending. The details name the SKU and the method.
+     * Owner 22/12 (ADR-0023): no workshop in use of the warehouse declares the print method of a line's design - refused
+     * when it is chosen for an order, at draw-up and at sending. The details name the SKU and the method.
      */
     WAREHOUSE_CANNOT_PRINT("This warehouse does not print the method of a line's design", 409),
+    WORKSHOP_CODE_TAKEN("Another workshop has this code", 409),
+    WORKSHOP_NAME_TAKEN("Another workshop of this warehouse has this name", 409),
+    WORKSHOP_INACTIVE("This workshop is out of use", 409),
+    /** The workshop chosen for a production order does not declare the method of one of its lines (as above). */
+    WORKSHOP_CANNOT_PRINT("This workshop does not print the method of a line's design", 409),
+    /** The warehouse has several workshops in use: the coordinator names one, and the cartons it prints. */
+    WORKSHOP_CHOICE_REQUIRED("Choose the workshop and the cartons it prints", 409),
 
     // ---- 413 / 415: payload problems
     PAYLOAD_TOO_LARGE("The uploaded file is too large", 413),

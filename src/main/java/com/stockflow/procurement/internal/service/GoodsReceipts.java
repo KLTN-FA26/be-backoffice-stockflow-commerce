@@ -119,15 +119,16 @@ public interface GoodsReceipts {
 
     /**
      * The names next to the ids are for display (SCRUM-464); a name is null when its row is gone. {@code productionOrder*}:
-     * the production order of a PRODUCTION receipt (4A-5). {@code handover}: the lines handed over, the most the
-     * warehouse counts; empty on a receipt started without a handover.
+     * the production order of a PRODUCTION receipt (4A-5), and {@code workshop*} the workshop that printed it. {@code
+     * handover}: the lines handed over, the most the warehouse counts; empty on a receipt started without a handover.
      */
     record ReceiptView(UUID id, String number, UUID warehouseId, String warehouseCode, String warehouseName,
                        GoodsReceiptStatus status, String deliveryNote, String note, Instant receivedAt,
                        UUID receivedBy, String receivedByName, Instant confirmedAt, UUID confirmedBy,
                        String confirmedByName, Instant closedAt, List<LineView> lines,
                        GoodsReceiptType receiptType, UUID productionOrderId, String productionOrderCode,
-                       String productionOrderStatus, List<HandoverLineView> handover) {
+                       String productionOrderStatus, List<HandoverLineView> handover, UUID workshopId,
+                       String workshopCode, String workshopName) {
     }
 
     /**
@@ -138,7 +139,7 @@ public interface GoodsReceipts {
                GoodsReceiptStatus status, String deliveryNote, Instant receivedAt, UUID receivedBy,
                String receivedByName, Instant confirmedAt, UUID confirmedBy, String confirmedByName,
                Instant closedAt, GoodsReceiptType receiptType, UUID productionOrderId, String productionOrderCode,
-               int cartons, int handedOverCartons) {
+               int cartons, int handedOverCartons, UUID workshopId, String workshopCode, String workshopName) {
     }
 
     /**

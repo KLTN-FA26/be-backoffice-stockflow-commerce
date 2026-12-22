@@ -6,8 +6,9 @@ import java.util.UUID;
 
 /**
  * How many warehouses print each print method (design-3d-print plan §3.6, §10 V11;
- * {@code ordering.warehouse_print_method}). Implemented by {@code order}, which keeps what each warehouse prints; see the package
- * documentation for why the interface lives here. Nothing is refused on these numbers: they inform.
+ * {@code ordering.workshop_print_method}): one with several workshops printing it counts once. Implemented by {@code order},
+ * which keeps the workshops; see the package documentation for why the interface lives here. Nothing is refused on
+ * these numbers: they inform.
  */
 public interface PrintMethodWarehouses {
 

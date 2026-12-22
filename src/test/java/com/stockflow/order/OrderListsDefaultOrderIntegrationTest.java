@@ -82,7 +82,7 @@ class OrderListsDefaultOrderIntegrationTest {
                 new Quotes.Criteria(null, List.of(), null, 0, 20, null))));
         SqlLog.assertUpdatedFirst("ordering.sales_contract", () -> asAdmin(() -> contracts.list(
                 new SalesContracts.ContractQuery(Set.of(), null, null, null, null, 0, 20))));
-        SqlLog.assertUpdatedFirst("ordering.production_order", () -> asAdmin(() -> productionOrders.list(null, null,
+        SqlLog.assertUpdatedFirst("ordering.production_order", () -> asAdmin(() -> productionOrders.list(null, null, null,
                 null, false, 0, 20, null)));
     }
 

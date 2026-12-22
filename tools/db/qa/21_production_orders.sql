@@ -139,9 +139,10 @@ SET CONSTRAINTS ALL DEFERRED;
 CREATE FUNCTION pg_temp.draft(po_id UUID, warehouse_prefix TEXT, sample_default BOOLEAN, sample BOOLEAN, waiver TEXT,
                               po_code TEXT) RETURNS void LANGUAGE sql AS $$
     INSERT INTO ordering.production_order (id, code, sales_order_id, delivery_batch_id, customer_id,
-                                           receiving_warehouse_id, need_by_date, status, sample_approval_required,
+                                           receiving_warehouse_id, workshop_id, need_by_date, status, sample_approval_required,
                                            sample_required_by_default, sample_waiver_reason, drawn_up_by)
     SELECT po_id, po_code, o.id, md5('qa21:b2')::uuid, o.customer_id, w.id,
+           (SELECT k.id FROM ordering.workshop k WHERE k.warehouse_id = w.id),
            CURRENT_DATE + 44, 'DRAFT', sample, sample_default, waiver, md5('demo:user:editor')::uuid
       FROM ordering.customer_order o, warehouse.warehouse w
      WHERE o.id = md5('qa21:order')::uuid AND w.prefix = warehouse_prefix
@@ -172,10 +173,11 @@ SELECT pg_temp.expect_fail('PO4b drawn up as anything but a draft (17 §5.3)', $
     SELECT pg_temp.draft(md5('qa21:po0')::uuid, 'HCM', TRUE, TRUE, NULL, 'PRD-20261109-0901');
     SELECT pg_temp.line(md5('qa21:po0')::uuid, 10, 'QA-PRD-OWN');
     INSERT INTO ordering.production_order (id, code, sales_order_id, delivery_batch_id, customer_id,
-                                           receiving_warehouse_id, need_by_date, status, submitted_at,
+                                           receiving_warehouse_id, workshop_id, need_by_date, status, submitted_at,
                                            sample_approval_required, sample_required_by_default, drawn_up_by)
     SELECT md5('qa21:po9')::uuid, 'PRD-20261109-0909', sales_order_id, delivery_batch_id, customer_id,
-           receiving_warehouse_id, need_by_date, 'PENDING_APPROVAL', NOW(), TRUE, TRUE, drawn_up_by
+           receiving_warehouse_id,
+           (SELECT k.id FROM ordering.workshop k WHERE k.warehouse_id = receiving_warehouse_id), need_by_date, 'PENDING_APPROVAL', NOW(), TRUE, TRUE, drawn_up_by
       FROM ordering.production_order WHERE id = md5('qa21:po0')::uuid $q$);
 SELECT pg_temp.expect_ok('PO5 a draft for batch 2: 10 cartons of 50 at HCM, a sample wanted', $q$
     SELECT pg_temp.draft(md5('qa21:po1')::uuid, 'HCM', TRUE, TRUE, NULL, 'PRD-20261109-0901');
@@ -183,7 +185,7 @@ SELECT pg_temp.expect_ok('PO5 a draft for batch 2: 10 cartons of 50 at HCM, a sa
 SELECT pg_temp.expect_true('PO5a its line counts its units', (SELECT total_units FROM ordering.production_order_line
     WHERE production_order_id = md5('qa21:po1')::uuid) = 500);
 SELECT pg_temp.expect_fail('PO6 sent with no one named as its sender', $q$
-    UPDATE ordering.production_order SET status = 'SENT', sent_at = NOW() WHERE id = md5('qa21:po1')::uuid $q$);
+    UPDATE ordering.production_order SET status = 'SENT', workshop_name = 'Xuong QA', sent_at = NOW() WHERE id = md5('qa21:po1')::uuid $q$);
 SELECT pg_temp.expect_fail('PO7 moved to another sales order', $q$
     UPDATE ordering.production_order SET sales_order_id = gen_random_uuid() WHERE id = md5('qa21:po1')::uuid $q$);
 SELECT pg_temp.expect_fail('PO8 submitted for approval: the step is gone (V20261213000100)', $q$
@@ -199,14 +201,14 @@ SELECT pg_temp.expect_fail('PO9d a price written to it', $q$
 
 \echo '--- sent by the coordinator, with no approval (BR-23 rewritten 2026-11-20)'
 SELECT pg_temp.expect_ok('PO8a sent by the coordinator who drew it up', $q$
-    UPDATE ordering.production_order SET status = 'SENT', sent_by = md5('demo:user:editor')::uuid, sent_at = NOW()
+    UPDATE ordering.production_order SET status = 'SENT', sent_by = md5('demo:user:editor')::uuid, workshop_name = 'Xuong QA', sent_at = NOW()
      WHERE id = md5('qa21:po1')::uuid $q$);
 SELECT pg_temp.expect_fail('PO9 its need-by date changed once sent (B33)', $q$
     UPDATE ordering.production_order SET need_by_date = need_by_date + 1 WHERE id = md5('qa21:po1')::uuid $q$);
 SELECT pg_temp.expect_fail('PO9a its note changed once sent (B33)', $q$
     UPDATE ordering.production_order SET note = 'one more thing' WHERE id = md5('qa21:po1')::uuid $q$);
 SELECT pg_temp.expect_fail('PO9b a sent production order back to draft', $q$
-    UPDATE ordering.production_order SET status = 'DRAFT', sent_by = NULL, sent_at = NULL
+    UPDATE ordering.production_order SET status = 'DRAFT', sent_by = NULL, sent_at = NULL, workshop_name = NULL
      WHERE id = md5('qa21:po1')::uuid $q$);
 SELECT pg_temp.expect_fail('PO10 its lines changed once sent', $q$
     UPDATE ordering.production_order_line SET cartons = 9 WHERE production_order_id = md5('qa21:po1')::uuid $q$);

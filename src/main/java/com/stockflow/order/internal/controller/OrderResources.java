@@ -115,10 +115,11 @@ public final class OrderResources {
     public static final String SHIPPING_WAREHOUSES = "sales-order-shipping-warehouses";
 
     /**
-     * What each warehouse prints (owner 22/12, ADR-0023): READ for whoever plans or follows production, UPDATE for the
-     * Production Coordinator. It replaced the producer catalogue ({@code sales-producers}, V20270422000400).
+     * The workshops of the warehouses (owner 22/12, ADR-0023): READ for whoever plans or follows production, CREATE and
+     * UPDATE for the Production Coordinator. It replaced the producer catalogue ({@code sales-producers},
+     * V20270422000400).
      */
-    public static final String WAREHOUSE_PRINT_PROFILES = "warehouse-print-profiles";
+    public static final String WORKSHOPS = "workshops";
 
     /**
      * 4A-2 (kltn-docs 17 §4.3): production orders - the Production Coordinator draws up, edits, sends, cancels and

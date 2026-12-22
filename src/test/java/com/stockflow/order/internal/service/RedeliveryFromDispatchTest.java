@@ -58,7 +58,7 @@ class RedeliveryFromDispatchTest {
             cases, mock(WarehouseCapacityService.class),
             mock(org.springframework.context.ApplicationEventPublisher.class), cartonReturns,
             mock(WarehousePrintCapability.class), mock(com.stockflow.product.api.CustomerSkus.class),
-            mock(PlateSetService.class));
+            mock(PlateSetService.class), mock(com.stockflow.order.internal.domain.WorkshopRepository.class));
 
     private final Order order = OrderFixtures.confirmed();
     private final OrderLine cups = order.lines().get(0);

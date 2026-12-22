@@ -37,6 +37,7 @@ import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.PrintSamples;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.TestPdfs;
+import com.stockflow.support.WarehousePrints;
 import com.stockflow.support.WithCurrentUser;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
@@ -290,7 +291,7 @@ class ProductionSampleIntegrationTest {
 
     /** Drawn up for the order's batch and sent by the coordinator: SENT, a print sample wanted (BR-24). */
     private ProductionOrder sent(UUID orderId) {
-        ProductionOrder draft = productionOrders.drawUp(orderId, 1, coordinator);
+        ProductionOrder draft = productionOrders.drawUp(orderId, 1, ProductionOrderService.WorkshopChoice.NONE, coordinator);
         return productionOrders.send(draft.id(), draft.version(), coordinator);
     }
 
@@ -367,7 +368,7 @@ class ProductionSampleIntegrationTest {
 
         // Waived: the coordinator starts it by hand, with a new day.
         UUID otherOrder = confirmedOrder(null);
-        ProductionOrder draft = productionOrders.drawUp(otherOrder, 1, coordinator);
+        ProductionOrder draft = productionOrders.drawUp(otherOrder, 1, ProductionOrderService.WorkshopChoice.NONE, coordinator);
         ProductionOrder waived = productionOrders.edit(draft.id(), draft.version(), new ProductionOrder.Draft(
                 draft.needByDate(), null, false, "A re-run of a tested design", null));
         ProductionOrder sentWaived = productionOrders.send(waived.id(), waived.version(), coordinator);

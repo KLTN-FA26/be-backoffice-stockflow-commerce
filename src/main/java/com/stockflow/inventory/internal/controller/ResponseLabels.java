@@ -1,8 +1,10 @@
 package com.stockflow.inventory.internal.controller;
 
 import com.stockflow.identity.api.IdentityService;
+import com.stockflow.inventory.spi.PrintingWorkshops;
 import com.stockflow.warehouse.api.WarehouseService;
 import com.stockflow.warehouse.api.WarehouseView;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
@@ -25,8 +27,11 @@ class ResponseLabels {
 
     private final IdentityService identities;
     private final WarehouseService warehouses;
+    private final ObjectProvider<PrintingWorkshops> workshops;
 
-    ResponseLabels(IdentityService identities, WarehouseService warehouses) {
+    ResponseLabels(IdentityService identities, WarehouseService warehouses,
+                   ObjectProvider<PrintingWorkshops> workshops) {
+        this.workshops = workshops;
         this.identities = identities;
         this.warehouses = warehouses;
     }
@@ -41,6 +46,13 @@ class ResponseLabels {
     public Map<UUID, WarehouseView> warehouses(Stream<UUID> warehouseIds) {
         List<UUID> ids = warehouseIds.filter(Objects::nonNull).distinct().toList();
         return ids.isEmpty() ? Map.of() : warehouses.findWarehouses(ids);
+    }
+
+    /** The workshop each of these production orders is printed at, by production order id; an unknown one is absent. */
+    public Map<UUID, PrintingWorkshops.Workshop> workshops(Stream<UUID> productionOrderIds) {
+        List<UUID> ids = productionOrderIds.filter(Objects::nonNull).distinct().toList();
+        PrintingWorkshops answering = ids.isEmpty() ? null : workshops.getIfAvailable();
+        return answering == null ? Map.of() : answering.workshopsOf(ids);
     }
 
     static String name(Map<UUID, String> names, UUID userId) {

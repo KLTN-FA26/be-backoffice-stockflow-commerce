@@ -139,9 +139,10 @@ SET CONSTRAINTS ALL DEFERRED;
 CREATE FUNCTION pg_temp.draft(po_id UUID, warehouse_prefix TEXT, sample_default BOOLEAN, sample BOOLEAN, waiver TEXT,
                               po_code TEXT) RETURNS void LANGUAGE sql AS $$
     INSERT INTO ordering.production_order (id, code, sales_order_id, delivery_batch_id, customer_id,
-                                           receiving_warehouse_id, need_by_date, status, sample_approval_required,
+                                           receiving_warehouse_id, workshop_id, need_by_date, status, sample_approval_required,
                                            sample_required_by_default, sample_waiver_reason, drawn_up_by)
     SELECT po_id, po_code, o.id, md5('qa25:b2')::uuid, o.customer_id, w.id,
+           (SELECT k.id FROM ordering.workshop k WHERE k.warehouse_id = w.id),
            CURRENT_DATE + 44, 'DRAFT', sample, sample_default, waiver, md5('demo:user:editor')::uuid
       FROM ordering.customer_order o, warehouse.warehouse w
      WHERE o.id = md5('qa25:order')::uuid AND w.prefix = warehouse_prefix
@@ -196,7 +197,7 @@ SELECT pg_temp.draft(md5('qa25:po1')::uuid, 'HCM', TRUE, TRUE, NULL, 'PRD-202611
 SELECT pg_temp.line(md5('qa25:po1')::uuid, 10, 'QA-PRD-OWN');
 SELECT pg_temp.draft(md5('qa25:po2')::uuid, 'HCM', TRUE, FALSE, 'a re-run of a tested design', 'PRD-20261109-2502');
 SELECT pg_temp.line(md5('qa25:po2')::uuid, 10, 'QA-PRD-OWN');
-UPDATE ordering.production_order SET status = 'SENT', sent_by = md5('demo:user:editor')::uuid, sent_at = NOW()
+UPDATE ordering.production_order SET status = 'SENT', sent_by = md5('demo:user:editor')::uuid, workshop_name = 'Xuong QA', sent_at = NOW()
  WHERE id IN (md5('qa25:po1')::uuid, md5('qa25:po2')::uuid);
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;

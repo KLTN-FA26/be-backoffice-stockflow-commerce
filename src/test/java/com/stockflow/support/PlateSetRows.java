@@ -164,7 +164,7 @@ public final class PlateSetRows {
     }
 
     /**
-     * Set {@code setId} made at {@code warehouseId} on {@code madeOn}, with its MADE history row, as the first production
+     * Set {@code setId} made at the workshop of {@code warehouseId} on {@code madeOn}, with its MADE history row, as the first production
      * order going into production makes it - written as rows, for a test whose production chain is not the point, or
      * that needs a set made long ago (expired by its idle months). Inside the caller's transaction.
      */
@@ -172,13 +172,13 @@ public final class PlateSetRows {
         jdbc.update("""
                 INSERT INTO ordering.plate_set_change (id, plate_set_id, action, holder_after, changed_by, changed_at)
                 SELECT ?, s.id, 'MADE', ?, s.entered_by, NOW() FROM ordering.plate_set s WHERE s.id = ?""",
-                Identifiers.newId(), warehouseId, setId);
-        jdbc.update("UPDATE ordering.plate_set SET status = 'IN_USE', holder_warehouse_id = ?, made_on = ? WHERE id = ?",
-                warehouseId, madeOn, setId);
+                Identifiers.newId(), WarehousePrints.workshopOf(jdbc, warehouseId), setId);
+        jdbc.update("UPDATE ordering.plate_set SET status = 'IN_USE', holder_workshop_id = ?, made_on = ? WHERE id = ?",
+                WarehousePrints.workshopOf(jdbc, warehouseId), madeOn, setId);
     }
 
     /**
-     * A second kept FLEXO set of SKU {@code sku}, made at {@code warehouseId} on {@code madeOn} and paid for - what a SKU
+     * A second kept FLEXO set of SKU {@code sku}, made at the workshop of {@code warehouseId} on {@code madeOn} and paid for - what a SKU
      * printed at two warehouses has (new plates made at the second). Written as a set from before the plate module
      * ({@code BACKFILL}, born in use): its fee state is NONE, nothing owed (QUYET-DINH-16-12 C5) - a set made through
      * {@link #made} keeps the OWED it was born with, as a making nobody carried does. Needs no base. Inside the caller's
@@ -188,19 +188,20 @@ public final class PlateSetRows {
         UUID set = Identifiers.newId();
         jdbc.update("""
                 INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
-                                                origin_snapshot_id, status, holder_warehouse_id, made_on, entered_by,
+                                                origin_snapshot_id, status, holder_workshop_id, made_on, entered_by,
                                                 entered_at)
                 SELECT ?, 'FLEXO', 'REUSABLE', 4, 1500000, 'BACKFILL', FALSE, c.design_snapshot_id, 'IN_USE', ?, ?,
                        (SELECT u.id FROM identity.app_user u WHERE u.status = 'ACTIVE' ORDER BY u.created_at, u.id
                          LIMIT 1), NOW()
-                  FROM product.customer_skus c WHERE c.sku = ?""", set, warehouseId, madeOn, sku);
+                  FROM product.customer_skus c WHERE c.sku = ?""", set, WarehousePrints.workshopOf(jdbc, warehouseId),
+                madeOn, sku);
         jdbc.update("""
                 INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku)
                 SELECT ?, c.id, c.sku FROM product.customer_skus c WHERE c.sku = ?""", set, sku);
         jdbc.update("""
                 INSERT INTO ordering.plate_set_change (id, plate_set_id, action, cost_after, holder_after, changed_by,
                                                        changed_at)
-                SELECT ?, s.id, 'CREATED', s.cost, s.holder_warehouse_id, s.entered_by, s.entered_at
+                SELECT ?, s.id, 'CREATED', s.cost, s.holder_workshop_id, s.entered_by, s.entered_at
                   FROM ordering.plate_set s WHERE s.id = ?""", Identifiers.newId(), set);
         return set;
     }

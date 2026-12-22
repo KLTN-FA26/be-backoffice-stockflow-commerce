@@ -56,7 +56,7 @@ class SalesOrderCancellationListenerTest {
 
     private static ProductionOrder production(ProductionOrderStatus status, long version) {
         return new ProductionOrder(UUID.randomUUID(), "PRD-20261109-%04d".formatted(version), ORDER, UUID.randomUUID(),
-                UUID.randomUUID(), UUID.randomUUID(), LocalDate.of(2026, 12, 1), status, false,
+                UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), "Xưởng in", LocalDate.of(2026, 12, 1), status, false,
                 false, null, null, UUID.randomUUID(), null, null, null, null, null, null, null, null, null,
                 null, null, null, null, List.of(), version);
     }

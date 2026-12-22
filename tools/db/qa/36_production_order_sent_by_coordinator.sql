@@ -46,10 +46,11 @@ END $$;
 -- Fixtures: a DRAFT production order {po_code} for the batch of SO-…-910010, copied from the one it has.
 CREATE FUNCTION pg_temp.draft(po_id UUID, po_code TEXT) RETURNS void LANGUAGE sql AS $$
     INSERT INTO ordering.production_order (id, code, sales_order_id, delivery_batch_id, customer_id,
-                                           receiving_warehouse_id, need_by_date, status, sample_approval_required,
+                                           receiving_warehouse_id, workshop_id, need_by_date, status, sample_approval_required,
                                            sample_required_by_default, sample_waiver_reason, drawn_up_by)
     SELECT po_id, po_code, p.sales_order_id, p.delivery_batch_id, p.customer_id,
-           p.receiving_warehouse_id, p.need_by_date, 'DRAFT', FALSE, p.sample_required_by_default,
+           p.receiving_warehouse_id,
+           (SELECT k.id FROM ordering.workshop k WHERE k.warehouse_id = p.receiving_warehouse_id), p.need_by_date, 'DRAFT', FALSE, p.sample_required_by_default,
            p.sample_waiver_reason, p.drawn_up_by
       FROM ordering.production_order p JOIN ordering.customer_order o ON o.id = p.sales_order_id
      WHERE o.order_number LIKE 'SO-%-910010' AND p.status <> 'DRAFT';
@@ -60,7 +61,7 @@ CREATE FUNCTION pg_temp.draft(po_id UUID, po_code TEXT) RETURNS void LANGUAGE sq
            -- a live set of the SKU, the warehouse's own first (the old line's may have been replaced since)
            (SELECT s.id FROM ordering.plate_set_sku k JOIN ordering.plate_set s ON s.id = k.plate_set_id
              WHERE k.sku = l.sku AND s.status <> 'RETIRED'
-             ORDER BY (s.holder_warehouse_id IS NOT DISTINCT FROM p.receiving_warehouse_id) DESC, s.id LIMIT 1)
+             ORDER BY (s.holder_workshop_id IS NOT DISTINCT FROM p.workshop_id) DESC, s.id LIMIT 1)
       FROM ordering.production_order_line l JOIN ordering.production_order p ON p.id = l.production_order_id
       JOIN ordering.customer_order o ON o.id = p.sales_order_id
      WHERE o.order_number LIKE 'SO-%-910010' AND p.status <> 'DRAFT';
@@ -83,12 +84,12 @@ SELECT pg_temp.expect_true('PS2 the 15 edges: DRAFT -> SENT in, every edge into 
 
 \echo '--- sent by the coordinator: who and when, written together and once (BR-23 rewritten)'
 SELECT pg_temp.expect_fail_like('PS3 sent with no sender', 'ck_production_order_sent', $q$
-    UPDATE ordering.production_order SET status = 'SENT', sent_at = NOW() WHERE id = md5('qa36:po1')::uuid $q$);
+    UPDATE ordering.production_order SET status = 'SENT', workshop_name = 'Xuong QA', sent_at = NOW() WHERE id = md5('qa36:po1')::uuid $q$);
 SELECT pg_temp.expect_fail_like('PS4 a sender on a draft', 'ck_production_order_sent', $q$
-    UPDATE ordering.production_order SET sent_by = md5('demo:user:editor')::uuid, sent_at = NOW()
+    UPDATE ordering.production_order SET sent_by = md5('demo:user:editor')::uuid, workshop_name = 'Xuong QA', sent_at = NOW()
      WHERE id = md5('qa36:po1')::uuid $q$);
 SELECT pg_temp.expect_ok('PS5 sent by the one who drew it up, with no approval', $q$
-    UPDATE ordering.production_order SET status = 'SENT', sent_by = drawn_up_by, sent_at = NOW()
+    UPDATE ordering.production_order SET status = 'SENT', sent_by = drawn_up_by, workshop_name = 'Xuong QA', sent_at = NOW()
      WHERE id = md5('qa36:po1')::uuid $q$);
 SELECT pg_temp.expect_true('PS5a nothing approved it', (SELECT approved_by IS NULL AND approved_at IS NULL
     AND submitted_at IS NULL FROM ordering.production_order WHERE id = md5('qa36:po1')::uuid));

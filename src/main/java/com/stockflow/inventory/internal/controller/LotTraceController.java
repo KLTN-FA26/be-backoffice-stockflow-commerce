@@ -11,6 +11,7 @@ import com.stockflow.common.security.RequiresPermission;
 import com.stockflow.inventory.internal.controller.dto.LotTraceResponse;
 import com.stockflow.inventory.internal.domain.LotTrace;
 import com.stockflow.inventory.internal.service.LotTraces;
+import com.stockflow.inventory.spi.PrintingWorkshops;
 import com.stockflow.warehouse.api.WarehouseView;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -28,7 +29,8 @@ import java.util.UUID;
 import java.util.stream.Stream;
 
 /**
- * The lot traceability report (SCRUM-153, WBS 3.6.2.3): supplier and goods receipt, then every ledger line, then
+ * The lot traceability report (SCRUM-153, WBS 3.6.2.3): the production order, the workshop that
+ * printed it and the goods receipt, then every ledger line, then
  * the allocations, picks and customer orders, with the balance left now. Read with {@code inventory-lot-traces:READ}
  * (V20261209000300): kltn-docs 20 §3 gives the report to the warehouse, Sales (customer care) and the Production
  * Coordinator, and the last two do not read the stock ledger itself ({@code inventory-stock-movements:READ}). A
@@ -65,7 +67,9 @@ class LotTraceController {
                 orderId, page, size == null ? Pages.DEFAULT_PAGE_SIZE : size));
         Map<UUID, WarehouseView> warehouses = labels.warehouses(lots.items().stream()
                 .map(LotTrace.Summary::receivingWarehouseId));
-        return ApiResponse.ok(lots.map(lot -> toResponse(lot, warehouses)));
+        Map<UUID, PrintingWorkshops.Workshop> workshops = labels.workshops(lots.items().stream()
+                .map(LotTrace.Summary::productionOrderId));
+        return ApiResponse.ok(lots.map(lot -> toResponse(lot, warehouses, workshops)));
     }
 
     @GetMapping("/{lotId}")
@@ -76,7 +80,8 @@ class LotTraceController {
                                                @AuthenticatedUser Optional<CurrentUser> user) {
         LotTrace trace = traces.trace(lotId, warehouseId, BlindCount.visibilityFor(user));
         return ApiResponse.ok(new LotTraceResponse(toResponse(trace.lot(),
-                        labels.warehouses(Stream.of(trace.lot().receivingWarehouseId()))),
+                        labels.warehouses(Stream.of(trace.lot().receivingWarehouseId())),
+                        labels.workshops(Stream.ofNullable(trace.lot().productionOrderId()))),
                 trace.balances().stream().map(b -> new LotTraceResponse.Balance(b.locationCode(), b.status(),
                         b.onHand(), b.held(), b.hiddenDuringCount())).toList(),
                 trace.holds().stream().map(h -> new LotTraceResponse.Hold(h.reservationId(), h.orderId(),
@@ -107,11 +112,16 @@ class LotTraceController {
                 m.reason(), ResponseLabels.name(names, m.actorId()))));
     }
 
-    private static LotTraceResponse.Lot toResponse(LotTrace.Summary l, Map<UUID, WarehouseView> warehouses) {
+    private static LotTraceResponse.Lot toResponse(LotTrace.Summary l, Map<UUID, WarehouseView> warehouses,
+                                                   Map<UUID, PrintingWorkshops.Workshop> workshops) {
+        PrintingWorkshops.Workshop printed = l.productionOrderId() == null ? null
+                : workshops.get(l.productionOrderId());
         return new LotTraceResponse.Lot(l.lotId(), l.sku(), l.lotNumber(), l.receivedAt(), l.origin(),
                 l.receivingWarehouseId(), l.receivedQuantity(), l.onHand(),
                 l.available(), l.held(), l.productionOrderId(), l.productionOrderCode(),
                 ResponseLabels.code(warehouses, l.receivingWarehouseId()),
-                ResponseLabels.warehouseName(warehouses, l.receivingWarehouseId()));
+                ResponseLabels.warehouseName(warehouses, l.receivingWarehouseId()),
+                printed == null ? null : printed.id(), printed == null ? null : printed.code(),
+                printed == null ? null : printed.name());
     }
 }

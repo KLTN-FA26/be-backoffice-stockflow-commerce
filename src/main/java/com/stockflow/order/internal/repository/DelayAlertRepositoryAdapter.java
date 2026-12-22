@@ -146,14 +146,14 @@ class DelayAlertRepositoryAdapter implements DelayAlertRepository, ProductionSch
             """;
 
     @Override
-    public List<ScheduledProduction> openProductionOrders(UUID warehouseId, LocalDate from,
+    public List<ScheduledProduction> openProductionOrders(UUID warehouseId, UUID workshopId, LocalDate from,
                                                           LocalDate to, Collection<UUID> warehouses,
                                                           boolean alertsOnly, int limit) {
         if (warehouses != null && warehouses.isEmpty()) {
             return List.of();
         }
         MapSqlParameterSource params = new MapSqlParameterSource()
-                .addValue("warehouse", warehouseId)
+                .addValue("warehouse", warehouseId).addValue("workshop", workshopId)
                 .addValue("from", from == null ? null : Date.valueOf(from))
                 .addValue("to", to == null ? null : Date.valueOf(to))
                 .addValue("warehouses", warehouses).addValue("limit", limit);
@@ -162,8 +162,10 @@ class DelayAlertRepositoryAdapter implements DelayAlertRepository, ProductionSch
                        p.sales_order_id, o.order_number, p.customer_id, p.delivery_batch_id, b.seq, w.w_start,
                        w.w_end, p.receiving_warehouse_id, p.need_by_date, p.expected_completion_date,
                        COALESCE(l.cartons, 0) AS cartons, COALESCE(l.received, 0) AS received,
-                       p.sample_approval_required, p.kind
+                       p.sample_approval_required, p.kind, p.workshop_id, k.code AS workshop_code,
+                       COALESCE(p.workshop_name, k.name) AS workshop_name
                   FROM ordering.production_order p
+                  JOIN ordering.workshop k ON k.id = p.workshop_id
                   JOIN ordering.customer_order o ON o.id = p.sales_order_id
                   JOIN ordering.delivery_batch b ON b.id = p.delivery_batch_id
                 """ + WINDOW_IN_FORCE + """
@@ -173,6 +175,7 @@ class DelayAlertRepositoryAdapter implements DelayAlertRepository, ProductionSch
                  WHERE p.status IN """ + OPEN_STATUSES + """
 
                    AND (CAST(:warehouse AS uuid) IS NULL OR p.receiving_warehouse_id = :warehouse)
+                   AND (CAST(:workshop AS uuid) IS NULL OR p.workshop_id = :workshop)
                    AND (CAST(:from AS date) IS NULL OR p.need_by_date >= :from)
                    AND (CAST(:to AS date) IS NULL OR p.need_by_date <= :to)
                 """ + (warehouses == null ? "" : "   AND p.receiving_warehouse_id IN (:warehouses)\n")
@@ -190,7 +193,9 @@ class DelayAlertRepositoryAdapter implements DelayAlertRepository, ProductionSch
                 rs.getInt("seq"), date(rs, "w_start"), date(rs, "w_end"),
                 rs.getObject("receiving_warehouse_id", UUID.class), date(rs, "need_by_date"),
                 date(rs, "expected_completion_date"), rs.getInt("cartons"), rs.getInt("received"),
-                rs.getBoolean("sample_approval_required"), ProductionOrderKind.valueOf(rs.getString("kind"))));
+                rs.getBoolean("sample_approval_required"), ProductionOrderKind.valueOf(rs.getString("kind")),
+                rs.getObject("workshop_id", UUID.class), rs.getString("workshop_code"),
+                rs.getString("workshop_name")));
     }
 
     @Override

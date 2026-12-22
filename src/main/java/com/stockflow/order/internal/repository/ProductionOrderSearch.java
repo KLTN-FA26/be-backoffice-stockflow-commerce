@@ -15,7 +15,7 @@ public interface ProductionOrderSearch {
      * Every filter null means "any". {@code warehouses} not null: only production orders received at one of them (a
      * warehouse-bound caller's warehouses); {@code ids} not null: only those among them.
      */
-    Page<ProductionOrder> search(UUID receivingWarehouseId, ProductionOrderStatus status,
+    Page<ProductionOrder> search(UUID receivingWarehouseId, UUID workshopId, ProductionOrderStatus status,
                                  UUID salesOrderId, Collection<UUID> warehouses, Collection<UUID> ids,
                                  Pageable pageable);
 }

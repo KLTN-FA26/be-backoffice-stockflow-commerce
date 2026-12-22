@@ -66,7 +66,9 @@ class ProductionSampleQueueController {
                         @Schema(description = "Whole days since waitingSince, in Vietnam's time") long daysWaiting,
                         @Schema(description = "How many lines (SKUs) the production order prints") int skuCount,
                         @Schema(description = "SKUs of the latest round with their answers; empty for NEEDS_ROUND")
-                        List<SkuResponse> skus) {
+                        List<SkuResponse> skus,
+                        @Schema(description = "The workshop that prints the sample")
+                        UUID workshopId, String workshopCode, String workshopName) {
     }
 
     private final ProductionSampleService samples;
@@ -109,6 +111,6 @@ class ProductionSampleQueueController {
                 names.orderNumber(p.salesOrderId()), p.customerId(), customer == null ? null : customer.name(),
                 p.receivingWarehouseId(), p.needByDate(), latest == null ? null : latest.id(),
                 latest == null ? null : latest.roundNo(), item.waitingSince(), item.daysWaiting(), p.lines().size(),
-                skus);
+                skus, p.workshopId(), names.workshopCode(p), names.workshopName(p));
     }
 }

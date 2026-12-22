@@ -236,8 +236,8 @@ public class PricingCostService {
                 .filter(set -> set.status() != PlateSetStatus.RETIRED).findFirst()
                 .map(set -> new PricingRequestViews.FactPlateSet(set.id(), set.status().name(), set.expired(),
                         set.plateReuse(), set.cost(), set.feeState() == null ? null : set.feeState().name(),
-                        set.holderId() == null ? null
-                                : warehouses.findWarehouse(set.holderId()).map(PricingRequestReads::warehouseRef)
+                        set.holderWarehouseId() == null ? null
+                                : warehouses.findWarehouse(set.holderWarehouseId()).map(PricingRequestReads::warehouseRef)
                                         .orElse(null)))
                 .orElse(null);
     }

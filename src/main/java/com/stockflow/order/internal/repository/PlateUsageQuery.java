@@ -47,7 +47,7 @@ public class PlateUsageQuery {
      * {@code customerSkus}: the SKUs of the customer asked for, read by the caller from {@code product :: api} (an
      * empty list matches nothing).
      */
-    public record Filter(UUID holderId, String status, Integer expiringWithinDays, String sku,
+    public record Filter(UUID holderWorkshopId, String status, Integer expiringWithinDays, String sku,
                          Collection<String> customerSkus) {
     }
 
@@ -55,8 +55,8 @@ public class PlateUsageQuery {
     public record LineRef(UUID lineId, String sku, UUID plateSetId) {
     }
 
-    /** A line of a production order not yet in production (nor cancelled or closed), and that order's warehouse. */
-    public record OpenLine(UUID lineId, String sku, UUID warehouseId) {
+    /** A line of a production order not yet in production (nor cancelled or closed), and that order's workshop. */
+    public record OpenLine(UUID lineId, String sku, UUID workshopId) {
     }
 
     /** A page of set ids, in the list's order, and how many match. */
@@ -121,7 +121,7 @@ public class PlateUsageQuery {
     /** The lines printing with set {@code setId} whose production order has not gone into production, in id order. */
     public List<OpenLine> openLinesOf(UUID setId) {
         return jdbc.query("""
-                SELECT l.id, l.sku, o.receiving_warehouse_id
+                SELECT l.id, l.sku, o.workshop_id
                   FROM ordering.production_order_line l
                   JOIN ordering.production_order o ON o.id = l.production_order_id
                  WHERE l.plate_set_id = ? AND o.production_started_at IS NULL
@@ -172,6 +172,35 @@ public class PlateUsageQuery {
                 SELECT DISTINCT id FROM built""",
                 rs -> {
                     found.add(rs.getObject(1, UUID.class));
+                }, (Object) setIds.toArray(UUID[]::new));
+        return found;
+    }
+
+    /**
+     * The workshops with a production order in production, its goods not all received, that prints with plates of each of
+     * {@code setIds} - the set's own or its bases' ({@code ordering.plate_set_printing}). A set made for every run is
+     * nobody else's; a set printed nowhere now is absent.
+     */
+    public Map<UUID, Set<UUID>> printingAt(Collection<UUID> setIds) {
+        Map<UUID, Set<UUID>> found = new HashMap<>();
+        if (setIds.isEmpty()) {
+            return found;
+        }
+        jdbc.query("""
+                WITH asked AS (
+                    SELECT s.id, p.id AS plates FROM ordering.plate_set s
+                     CROSS JOIN LATERAL ordering.plate_set_printing(s.id) p
+                     WHERE s.id = ANY (?) AND s.plate_reuse <> 'PER_RUN'),
+                running AS (
+                    SELECT DISTINCT o.workshop_id, p.id AS plates
+                      FROM ordering.production_order o
+                      JOIN ordering.production_order_line l ON l.production_order_id = o.id
+                     CROSS JOIN LATERAL ordering.plate_set_printing(l.plate_set_id) p
+                     WHERE o.status IN ('IN_PRODUCTION', 'PARTIALLY_RECEIVED'))
+                SELECT DISTINCT a.id, r.workshop_id FROM asked a JOIN running r ON r.plates = a.plates""",
+                rs -> {
+                    found.computeIfAbsent(rs.getObject(1, UUID.class), id -> new HashSet<>())
+                            .add(rs.getObject(2, UUID.class));
                 }, (Object) setIds.toArray(UUID[]::new));
         return found;
     }
@@ -571,9 +600,9 @@ public class PlateUsageQuery {
         List<Object> args = new ArrayList<>();
         args.add(json.toString());
         args.add(Date.valueOf(today));
-        if (filter.holderId() != null) {
-            where.append(" AND x.holder_warehouse_id = ?");
-            args.add(filter.holderId());
+        if (filter.holderWorkshopId() != null) {
+            where.append(" AND x.holder_workshop_id = ?");
+            args.add(filter.holderWorkshopId());
         }
         if (filter.status() != null) {
             switch (filter.status()) {
@@ -604,7 +633,7 @@ public class PlateUsageQuery {
                      use AS (""" + USAGE + """
                  GROUP BY s.id),
                      x AS (
-                SELECT s.id, s.status, s.holder_warehouse_id, s.last_modified_at, s.created_at,
+                SELECT s.id, s.status, s.holder_workshop_id, s.last_modified_at, s.created_at,
                        CASE WHEN s.plate_reuse = 'REUSABLE' AND s.status <> 'NOT_MADE' AND lim.idle IS NOT NULL
                             THEN greatest((coalesce(u.last_used, s.made_on) + make_interval(months => lim.idle))::date,
                                           s.extended_until) END AS keep_until,

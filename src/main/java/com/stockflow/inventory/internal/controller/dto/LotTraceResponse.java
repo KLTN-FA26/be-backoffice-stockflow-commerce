@@ -39,7 +39,12 @@ public record LotTraceResponse(Lot lot, List<Balance> balances, List<Hold> holds
                       @Schema(description = "Code (location prefix) of receivingWarehouseId; null when unknown",
                               example = "HCM", nullable = true)
                       String receivingWarehouseCode,
-                      @Schema(nullable = true) String receivingWarehouseName) { }
+                      @Schema(nullable = true) String receivingWarehouseName,
+                      @Schema(description = "The workshop that printed a PRODUCTION_ORDER lot, by the name it had when "
+                              + "the production order was sent; null otherwise", nullable = true)
+                      UUID workshopId,
+                      @Schema(nullable = true) String workshopCode,
+                      @Schema(nullable = true) String workshopName) { }
 
     @Schema(name = "LotBalance")
     public record Balance(String locationCode, String status,

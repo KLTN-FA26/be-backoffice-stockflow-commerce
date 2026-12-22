@@ -248,7 +248,7 @@ public class ProductionReceivables {
         shippingWarehouses.choose(orderId, warehouseId, sales.userId());
 
         UUID coordinator = tx.execute(s -> ReferenceRows.user(entityManager));
-        ProductionOrder draft = productionOrders.drawUp(orderId, 1, coordinator);
+        ProductionOrder draft = productionOrders.drawUp(orderId, 1, ProductionOrderService.WorkshopChoice.NONE, coordinator);
         ProductionOrder waived = productionOrders.edit(draft.id(), draft.version(), new ProductionOrder.Draft(
                 draft.needByDate(), draft.note(), false,
                 "The customer approved the same print on paper", null));

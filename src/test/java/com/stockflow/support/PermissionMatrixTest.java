@@ -609,9 +609,10 @@ class PermissionMatrixTest {
             // V20261209000400 (17 §3, BR-30): DELIVERY_LATE is listed to, and told to, those who follow delivery.
             Map.entry("delivery-delay-alerts:READ", Set.of(Role.SALES_MANAGER, Role.SALES_STAFF,
                     Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
-            // V20270422000400 (owner 22/12): what each warehouse prints, kept by the Production Coordinator.
-            Map.entry("warehouse-print-profiles:UPDATE", Set.of(Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
-            Map.entry("warehouse-print-profiles:READ", Set.of(Role.PRODUCTION_COORDINATOR, Role.SALES_MANAGER,
+            // V20270422000400 (owner 22/12): the workshops and what each prints, kept by the Production Coordinator.
+            Map.entry("workshops:CREATE", Set.of(Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
+            Map.entry("workshops:UPDATE", Set.of(Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
+            Map.entry("workshops:READ", Set.of(Role.PRODUCTION_COORDINATOR, Role.SALES_MANAGER,
                     Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
             Map.entry("fulfillment-delivery-outcomes:UPDATE", Set.of(Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
             Map.entry("fulfillment-delivery-outcomes:APPROVE", Set.of(Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),

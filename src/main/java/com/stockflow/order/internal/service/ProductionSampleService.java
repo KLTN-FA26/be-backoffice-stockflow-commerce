@@ -483,7 +483,7 @@ public class ProductionSampleService {
         if (answered.result() == SampleRound.Result.APPROVED) {
             // SOAT-CODE-2 #1, #3, #8: approved, it goes into production - the plate locks before anything is written,
             // and each line's set settled while it may still change.
-            plateSets.prepareForProduction(production.id(), production.receivingWarehouseId());
+            plateSets.prepareForProduction(production.id(), production.workshopId());
         }
         // The SKUs and the round first: tg_production_order_sample starts mass printing once every SKU is approved.
         sampleRounds.update(answered);

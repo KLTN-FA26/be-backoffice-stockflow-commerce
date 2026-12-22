@@ -10,6 +10,7 @@ import com.stockflow.order.internal.domain.LinePrintMethods;
 import com.stockflow.order.internal.domain.ProductionOrder;
 import com.stockflow.order.internal.service.ProductionOrderDispatch;
 import com.stockflow.order.internal.service.ProductionOrderDispatch.DossierFileKind;
+import com.stockflow.order.internal.service.ProductionOrderService;
 import com.stockflow.support.WarehousePrints;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
@@ -89,7 +90,7 @@ class ProductionOrderDossierIntegrationTest extends ProductionOrderDispatchFixtu
 
         tx.executeWithoutResult(s -> WarehousePrints.only(jdbc, prints.id(), "SCREEN", "DRY_OFFSET"));
         shippingWarehouses.choose(order, prints.id(), coordinator);
-        ProductionOrder drafted = productionOrders.drawUp(order, 1, coordinator);
+        ProductionOrder drafted = productionOrders.drawUp(order, 1, ProductionOrderService.WorkshopChoice.NONE, coordinator);
         assertThat(drafted.lines()).extracting(ProductionOrder.Line::sku).containsExactly(sku.sku());
 
         // It stops declaring screen before the order is sent: the send is refused, line by line.

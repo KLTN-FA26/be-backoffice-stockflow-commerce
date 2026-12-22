@@ -438,13 +438,16 @@ for code in ("caphemoc", "kemtuoi"):
     ins("customer.default_payment_installment", schedule_id=sid, seq=2, name="Thanh toán sau giao hàng", percent=70,
         milestone="AFTER_DELIVERY", due_days=30)
 
-# ============================================================================ 5. what each warehouse prints
-section("5. what each warehouse prints: every active method")
+# ============================================================================ 5. the workshop of each warehouse
+section("5. one workshop in each warehouse, printing by every active method")
+WORKSHOP = {"HAN": (uid("workshop:HAN"), "Xưởng in Kho Hà Nội", "Đinh Công Sơn", "0901 555 102"),
+            "BDG": (uid("workshop:BDG"), "Xưởng in Kho Bình Dương", "Lý Hoàng Long", "0901 555 101")}
 for p in WH:
-    ins("ordering.warehouse_print_profile", at(date(2026, 8, 21), 9), warehouse_id=WID[p],
-        standard_lead_days=10 if p == "HAN" else 12)
-    raw("INSERT INTO ordering.warehouse_print_method (warehouse_id, print_method_id) "
-        f"SELECT {q(WID[p])}, id FROM product.print_methods WHERE status = 'ACTIVE';")
+    wid, wname, manager, phone = WORKSHOP[p]
+    ins("ordering.workshop", at(date(2026, 8, 21), 9), id=wid, warehouse_id=WID[p], code=f"XI-{p}", name=wname,
+        manager_name=manager, manager_phone=phone, standard_lead_days=10 if p == "HAN" else 12)
+    raw("INSERT INTO ordering.workshop_print_method (workshop_id, print_method_id) "
+        f"SELECT {q(wid)}, id FROM product.print_methods WHERE status = 'ACTIVE';")
 
 # ============================================================================ 6. designs and customer SKUs
 section("6. designs approved for customers, and the SKUs issued on them")
@@ -1030,7 +1033,7 @@ class ProductionOrder:
         self.rounds = 0
         ins("ordering.production_order", when, id=self.id, code=self.code, sales_order_id=o.id,
             delivery_batch_id=self.batch["id"], customer_id=o.c["id"],
-            receiving_warehouse_id=WID[o.p], need_by_date=self.batch["start"] - timedelta(days=3), status="DRAFT",
+            receiving_warehouse_id=WID[o.p], workshop_id=WORKSHOP[o.p][0], need_by_date=self.batch["start"] - timedelta(days=3), status="DRAFT",
             sample_approval_required=sample, sample_required_by_default=True,
             sample_waiver_reason=None if sample else (waiver or "Mẫu in đã được khách duyệt ở đơn trước"),
             note=f"Đợt {seq} của {o.contract_number}", drawn_up_by=U["dieuphoi"])
@@ -1067,7 +1070,8 @@ class ProductionOrder:
         commit()
 
     def send(self, when):
-        self.move("SENT", when, U["dieuphoi"], "Gửi sản xuất", sent_by=U["dieuphoi"], sent_at=when)
+        self.move("SENT", when, U["dieuphoi"], "Gửi sản xuất", sent_by=U["dieuphoi"], sent_at=when,
+                  workshop_name=WORKSHOP[self.o.p][1])
         slip = stored_file("documents", uid("slip:" + self.key), "application/pdf", when, f"Phieu san xuat {self.code}")
         ins("ordering.production_order_slip", when, production_order_id=self.id, storage_key=slip["key"],
             sha256=slip["checksum"], size_bytes=slip["size"])

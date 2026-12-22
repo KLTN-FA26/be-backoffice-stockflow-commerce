@@ -176,7 +176,7 @@ SELECT pg_temp.expect_fail('P15 confirmed with a blank note', 'ck_pricing_reques
 SELECT pg_temp.expect_fail('P16 confirmed with no costing deadline', 'ck_pricing_request_feasibility',
     pg_temp.feasible('qa-pr:r1', NULL, cost_due => 'NULL'));
 SELECT pg_temp.expect_fail('P17 confirmed while no active warehouse prints DO''s method', 'tg_pricing_request_producible',
-    $q$ DELETE FROM ordering.warehouse_print_method m USING product.print_methods pm
+    $q$ DELETE FROM ordering.workshop_print_method m USING product.print_methods pm
          WHERE pm.id = m.print_method_id AND pm.code = (SELECT p.print_method_code FROM design.design_snapshot p
                                                          JOIN qa_ref r ON r.snapshot_id = p.id); $q$
     || pg_temp.feasible('qa-pr:r1', NULL));

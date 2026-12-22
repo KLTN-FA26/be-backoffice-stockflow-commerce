@@ -278,7 +278,7 @@ class FlowAuditHandOffTest {
                     List.of(new ShippingWarehouseService.LineCoverage(line, "CUP-12OZ", 20, held, 20 - held)),
                     List.of(new ShippingWarehouseService.BatchCoverage(1, batch.windowStart(), batch.windowEnd(),
                             held >= 20, List.of(new ShippingWarehouseService.LineCoverage(line, "CUP-12OZ", 20, held,
-                            20 - held))))));
+                            20 - held)))), List.of()));
             return order;
         }
 

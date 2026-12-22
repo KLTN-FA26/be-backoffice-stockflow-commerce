@@ -19,5 +19,8 @@ public record GoodsReceiptRowResponse(UUID id, String number, UUID warehouseId, 
                                       @io.swagger.v3.oas.annotations.media.Schema(description = "The cartons the "
                                               + "production coordinator handed over with it, to be counted while it "
                                               + "is a DRAFT; 0 for a receipt started without a handover")
-                                      int handedOverCartons) {
+                                      int handedOverCartons,
+                                      @io.swagger.v3.oas.annotations.media.Schema(description = "The workshop that "
+                                              + "printed the goods")
+                                      UUID workshopId, String workshopCode, String workshopName) {
 }

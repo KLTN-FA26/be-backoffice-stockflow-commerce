@@ -7,6 +7,7 @@ import com.stockflow.common.id.Identifiers;
 import com.stockflow.common.security.Role;
 import com.stockflow.order.internal.domain.ProductionOrder;
 import com.stockflow.order.internal.domain.SampleRound;
+import com.stockflow.order.internal.service.ProductionOrderService;
 import com.stockflow.order.internal.service.ProductionProgressService;
 import com.stockflow.order.internal.service.ProductionSampleService;
 import com.stockflow.support.Await;
@@ -139,7 +140,7 @@ class ProductionProgressIntegrationTest extends ProductionOrderDispatchFixtures 
     @DisplayName("G-1 view AWAITING_SAMPLE: the batch whose production order waits for the customer's answer on a print "
             + "sample, with the round and the free rounds; the production order without its note")
     void aPrintSampleWaitingForTheCustomer() throws Exception {
-        ProductionOrder draft = productionOrders.drawUp(orderId, 1, coordinator);
+        ProductionOrder draft = productionOrders.drawUp(orderId, 1, ProductionOrderService.WorkshopChoice.NONE, coordinator);
         ProductionOrder sent = productionOrders.send(draft.id(), draft.version(), coordinator);
         ProductionOrder accepted = productionOrders.accept(sent.id(), sent.version(), today.plusDays(10), "note",
                 coordinator);
@@ -260,13 +261,13 @@ class ProductionProgressIntegrationTest extends ProductionOrderDispatchFixtures 
                     .isEqualTo(1);
         }
 
-        ProductionOrder second = productionOrders.drawUp(orderId, 2, coordinator);
+        ProductionOrder second = productionOrders.drawUp(orderId, 2, ProductionOrderService.WorkshopChoice.NONE, coordinator);
         for (String mine : List.of("false", "true")) {
             assertThat(firstBatch(mine)).as("responsibleToMe=%s: a production order drawn up for batch 2".formatted(mine))
                     .isEqualTo(2);
         }
 
-        productionOrders.drawUp(orderId, 1, coordinator);
+        productionOrders.drawUp(orderId, 1, ProductionOrderService.WorkshopChoice.NONE, coordinator);
         for (String mine : List.of("false", "true")) {
             assertThat(firstBatch(mine)).as("responsibleToMe=%s: then one for batch 1".formatted(mine)).isEqualTo(1);
         }
@@ -289,7 +290,7 @@ class ProductionProgressIntegrationTest extends ProductionOrderDispatchFixtures 
     @DisplayName("G-1: nothing of the production's own in the answer, whatever the caller; a warehouse manager of another "
             + "warehouse does not see the order")
     void nothingInternalAndTheWarehouseRule() throws Exception {
-        ProductionOrder draft = productionOrders.drawUp(orderId, 2, coordinator);
+        ProductionOrder draft = productionOrders.drawUp(orderId, 2, ProductionOrderService.WorkshopChoice.NONE, coordinator);
         productionOrders.send(draft.id(), draft.version(), coordinator);
         assertNothingInternal(ofOrder(Role.PRODUCTION_COORDINATOR, coordinator, "ALL"));
         assertNothingInternal(ofOrder(Role.SALES_STAFF, owner, "ALL"));

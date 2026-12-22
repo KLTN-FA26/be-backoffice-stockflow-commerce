@@ -29,6 +29,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.ResourceBundle;
 import java.util.UUID;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Draws a production order slip (4A-3, kltn-docs 17 §4.3 steps 6-7): the paper the goods are printed from at the
@@ -54,7 +56,8 @@ class ProductionOrderSlipDocument {
      * Everything the slip says. Text a person typed (note, packing requirements) is printed as written; any optional
      * part that is null or blank is left out.
      */
-    record Facts(String code, Instant sentAt, String companyName, String warehouseName, String warehouseAddress, LocalDate needByDate,
+    record Facts(String code, Instant sentAt, String companyName, String warehouseName, String warehouseAddress,
+                 String workshopName, String workshopManager, String workshopPhone, LocalDate needByDate,
                  boolean sampleApprovalRequired, String note, String drawnUpByName, String drawnUpByEmail,
                  List<SlipLine> lines) {
     }
@@ -107,6 +110,8 @@ class ProductionOrderSlipDocument {
 
         List<Field> facts = new ArrayList<>();
         facts.add(field(t, "production-order.pdf.needBy", DocumentFormats.date(f.needByDate())));
+        facts.add(field(t, "production-order.pdf.workshop", Stream.of(f.workshopName(), f.workshopManager(),
+                f.workshopPhone()).filter(ProductionOrderSlipDocument::present).collect(Collectors.joining(" - "))));
         facts.add(field(t, "production-order.pdf.deliverTo", present(f.warehouseAddress())
                 ? f.warehouseName() + " - " + f.warehouseAddress() : f.warehouseName()));
         facts.add(field(t, "production-order.pdf.sample",

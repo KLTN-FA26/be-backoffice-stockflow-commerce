@@ -35,6 +35,7 @@ import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.TestPdfs;
+import com.stockflow.support.WarehousePrints;
 import com.stockflow.support.WithCurrentUser;
 import com.stockflow.warehouse.api.PutawayTaskView;
 import com.stockflow.warehouse.api.PutawayTasks;
@@ -285,7 +286,7 @@ class AwaitingStockReceiptIntegrationTest {
 
     /** Drawn up, the sample waived with a reason (goods can be received while SENT): still a DRAFT. */
     private ProductionOrder draftWithoutSample(UUID orderId, int batch) {
-        ProductionOrder draft = productionOrders.drawUp(orderId, batch, coordinator);
+        ProductionOrder draft = productionOrders.drawUp(orderId, batch, ProductionOrderService.WorkshopChoice.NONE, coordinator);
         ProductionOrder waived = productionOrders.edit(draft.id(), draft.version(), new ProductionOrder.Draft(
                 draft.needByDate(), draft.note(), false,
                 "The customer approved the same print on paper", null));

@@ -41,7 +41,8 @@ class GoodsReceiptQueriesImplTest {
         return new GoodsReceipts.Row(UUID.randomUUID(), "GR-20261028-0001", UUID.randomUUID(), "HCM",
                 "Kho Hồ Chí Minh", status, "PGH-778", received, UUID.randomUUID(), "Trần Thị Nhận",
                 received.plusSeconds(600), UUID.randomUUID(), "Lê Văn Xác Nhận", null, GoodsReceiptType.PRODUCTION,
-                UUID.randomUUID(), "LSX-HCM-0007", 12, 0);
+                UUID.randomUUID(), "LSX-HCM-0007", 12, 0, UUID.randomUUID(), "XI-HCM",
+                "Xưởng in Kho HCM");
     }
 
     @Test

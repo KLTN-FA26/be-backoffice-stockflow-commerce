@@ -75,7 +75,10 @@ class ProductionScheduleController {
                          boolean sampleApprovalRequired,
                          @Schema(description = "STANDARD, or REPLACEMENT of damaged cartons (17 §4.13)")
                          ProductionOrderKind kind,
-                         List<FlagResponse> alerts) {
+                         List<FlagResponse> alerts,
+                         @Schema(description = "The workshop that prints it; its name as the order was sent with, a "
+                                 + "draft's as it is today")
+                         UUID workshopId, String workshopCode, String workshopName) {
 
         static EntryResponse of(ProductionScheduleService.Entry entry) {
             ScheduledProduction p = entry.production();
@@ -84,7 +87,7 @@ class ProductionScheduleController {
                     entry.customerName(), entry.customerCode(), p.deliveryBatchId(), p.batchSeq(), p.windowStart(),
                     p.windowEnd(), p.receivingWarehouseId(), entry.warehouseCode(), p.needByDate(),
                     p.expectedCompletionDate(), p.cartons(), p.receivedCartons(), p.sampleApprovalRequired(), p.kind(),
-                    FlagResponse.of(entry.alerts()));
+                    FlagResponse.of(entry.alerts()), p.workshopId(), p.workshopCode(), p.workshopName());
         }
     }
 
@@ -196,20 +199,22 @@ class ProductionScheduleController {
 
     @GetMapping
     @Operation(summary = "Open production orders, and delivery batches still short with no production "
-            + "order covering them; filters: warehouse, a range of days (need-by day / window start), only "
+            + "order covering them; filters: warehouse, workshop (the production orders only), "
+            + "a range of days (need-by day / window start), only "
             + "what carries an open delay alert; each list holds at most limit rows (default 100, at most 200), truncated "
             + "says one was cut")
     @RequiresPermission(resource = OrderResources.PRODUCTION_SCHEDULE, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<ScheduleResponse> schedule(
             @RequestParam(required = false) UUID warehouseId,
+            @RequestParam(required = false) UUID workshopId,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
             @RequestParam(defaultValue = "false") boolean alertsOnly,
             @RequestParam(required = false) Integer limit,
             @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
-        ProductionScheduleService.Schedule found = schedule.schedule(warehouseId, from, to, alertsOnly,
-                limit == null ? ProductionScheduleService.DEFAULT_LIMIT : limit);
+        ProductionScheduleService.Schedule found = schedule.schedule(warehouseId, workshopId, from, to,
+                alertsOnly, limit == null ? ProductionScheduleService.DEFAULT_LIMIT : limit);
         return ApiResponse.ok(new ScheduleResponse(found.productionOrders().stream()
                 .map(EntryResponse::of).toList(),
                 found.shortBatches().stream().map(ShortBatchResponse::of).toList(), found.truncated()));

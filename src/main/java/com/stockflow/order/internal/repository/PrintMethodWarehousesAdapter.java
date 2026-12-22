@@ -11,15 +11,15 @@ import java.util.UUID;
 
 /**
  * The order module's answer to {@link PrintMethodWarehouses} (design-3d-print plan §10 V11, task 3.5): the print methods
- * screen shows, beside a method, how many warehouses print it. Counted over {@code ordering.warehouse_print_method},
- * whatever the warehouse's status: nothing is refused on the number.
+ * screen shows, beside a method, how many warehouses print it: those with a workshop declaring it
+ * ({@code ordering.workshop_print_method}), whatever the status of either: nothing is refused on the number.
  */
 @Component
 class PrintMethodWarehousesAdapter implements PrintMethodWarehouses {
 
-    private final WarehousePrintProfileJpaRepository jpa;
+    private final WorkshopJpaRepository jpa;
 
-    PrintMethodWarehousesAdapter(WarehousePrintProfileJpaRepository jpa) {
+    PrintMethodWarehousesAdapter(WorkshopJpaRepository jpa) {
         this.jpa = jpa;
     }
 
@@ -30,7 +30,7 @@ class PrintMethodWarehousesAdapter implements PrintMethodWarehouses {
             return Map.of();
         }
         Map<UUID, Long> counts = new HashMap<>();
-        for (Object[] row : jpa.countByPrintMethod(printMethodIds)) {
+        for (Object[] row : jpa.countWarehousesByPrintMethod(printMethodIds)) {
             counts.put((UUID) row[0], (Long) row[1]);
         }
         return counts;

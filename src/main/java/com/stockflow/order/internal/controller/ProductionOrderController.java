@@ -2,6 +2,8 @@ package com.stockflow.order.internal.controller;
 
 import com.stockflow.common.api.ApiResponse;
 import com.stockflow.common.api.PageResponse;
+import com.stockflow.common.error.BusinessException;
+import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.persistence.Pages;
 import com.stockflow.common.security.Action;
 import com.stockflow.common.security.AuthenticatedUser;
@@ -21,6 +23,7 @@ import com.stockflow.order.internal.service.PlateSetService;
 import com.stockflow.order.internal.service.ProductionOrderLabels;
 import com.stockflow.order.internal.service.ProductionOrderService;
 import com.stockflow.order.internal.service.WarehouseCapacityService;
+import com.stockflow.order.internal.service.WorkshopOptionsService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -81,7 +84,44 @@ class ProductionOrderController {
     record DrawUpRequest(@NotNull(message = "salesOrderId is required") UUID salesOrderId,
                          @Schema(description = "The delivery batch of the order's schedule, by its number")
                          @NotNull(message = "deliveryBatchSeq is required") @Min(value = 1, message = "deliveryBatchSeq is at least 1")
-                         Integer deliveryBatchSeq) {
+                         Integer deliveryBatchSeq,
+                         @Schema(description = "The workshop of the order's warehouse that prints it; may be left out "
+                                 + "only while the warehouse has one in use")
+                         UUID workshopId,
+                         @Schema(description = "The lines it prints and the cartons of each, never more than lacking; "
+                                 + "left out: all that is lacking, only while the warehouse has one workshop in use")
+                         @Size(max = 200, message = "at most 200 lines") List<@Valid @NotNull ChosenLine> lines) {
+    }
+
+    /** The cartons of one line a workshop is given. */
+    @Schema(name = "ProductionOrderChosenLine")
+    record ChosenLine(@NotNull(message = "orderLineId is required") UUID orderLineId,
+                      @NotNull(message = "cartons is required") @Min(value = 1, message = "cartons is at least 1")
+                      Integer cartons) {
+
+        /** @throws BusinessException {@code VALIDATION_FAILED} for a line named twice */
+        static ProductionOrderService.WorkshopChoice choice(UUID workshopId, List<ChosenLine> lines) {
+            Map<UUID, Integer> cartons = new LinkedHashMap<>();
+            if (lines != null) {
+                for (ChosenLine line : lines) {
+                    if (cartons.put(line.orderLineId(), line.cartons()) != null) {
+                        throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Order line " + line.orderLineId()
+                                + " is named twice");
+                    }
+                }
+            }
+            return new ProductionOrderService.WorkshopChoice(workshopId, cartons);
+        }
+    }
+
+    /** What the coordinator draws up the production order of a make-up delivery from (17 §4.16). */
+    @Schema(name = "DrawUpMakeUpProductionOrderRequest")
+    record DrawUpMakeUpRequest(@Schema(description = "The shortfall card whose make-up still lacks cartons")
+                               @NotNull(message = "cardId is required") UUID cardId,
+                               @Schema(description = "As in DrawUpProductionOrderRequest") UUID workshopId,
+                               @Schema(description = "As in DrawUpProductionOrderRequest")
+                               @Size(max = 200, message = "at most 200 lines")
+                               List<@Valid @NotNull ChosenLine> lines) {
     }
 
     /** What the coordinator draws up a replacement production order from (17 §4.13 step 52, BR-31). */
@@ -90,7 +130,10 @@ class ProductionOrderController {
             @Schema(description = "Posted DAMAGED write-offs of cartons of the production order replaced, one carton "
                     + "each, none already made up by a live replacement")
             @NotEmpty(message = "adjustmentIds is required") @Size(max = 500, message = "at most 500 write-offs")
-            Set<@NotNull UUID> adjustmentIds) {
+            Set<@NotNull UUID> adjustmentIds,
+            @Schema(description = "The workshop that prints them; may be left out only while the order's warehouse has "
+                    + "one in use")
+            UUID workshopId) {
     }
 
     /** A posted damaged write-off of a carton of a production order's goods, and what makes it up. */
@@ -102,14 +145,14 @@ class ProductionOrderController {
                             String madeUpBy) {
     }
 
-    /** A line's new cartons and packing requirements, and what to do with plates kept by another warehouse. */
+    /** A line's new cartons and packing requirements, and what to do with plates kept by another workshop. */
     @Schema(name = "ProductionOrderLineEdit")
     record LineEditRequest(@NotNull(message = "orderLineId is required") UUID orderLineId,
                            @NotNull(message = "cartons is required") @Min(value = 1, message = "cartons is at least 1")
                            Integer cartons,
                            @Size(max = 500, message = "packingRequirements is at most 500 characters")
                            String packingRequirements,
-                           @Schema(description = "When the line's plates are kept by another warehouse: TRANSFER them "
+                           @Schema(description = "When the line's plates are kept by another workshop: TRANSFER them "
                                    + "when it goes into production (default), or NEW_AT_PRODUCER: new plates there, "
                                    + "borne by the company, for plateCost")
                            ProductionOrder.PlateAction plateAction,
@@ -126,7 +169,10 @@ class ProductionOrderController {
                        boolean sampleApprovalRequired,
                        @Size(max = 500, message = "sampleWaiverReason is at most 500 characters")
                        String sampleWaiverReason,
-                       @Size(max = 200, message = "at most 200 lines") List<@Valid @NotNull LineEditRequest> lines) {
+                       @Size(max = 200, message = "at most 200 lines") List<@Valid @NotNull LineEditRequest> lines,
+                       @Schema(description = "Another workshop in use of the same warehouse, printing every line: the "
+                               + "lines' plates are chosen again for it. Null keeps the workshop")
+                       UUID workshopId) {
     }
 
     /** A move of status, at the version read. */
@@ -176,15 +222,19 @@ class ProductionOrderController {
                         String previewUrl,
                         @Schema(description = "Task 3.1: what the design is printed with; null when it has none. "
                                 + "Descriptive, never priced. Its minOrderQuantity and leadTimeDays are the "
-                                + "warehouse's own for the method, else the method's; "
+                                + "workshop's own for the method, else the method's; "
                                 + "belowMinimum compares totalUnits")
                         com.stockflow.order.internal.controller.dto.LinePrintResponse print,
                         @Schema(description = "The plate set it prints with (THIET-KE k.8); holderName and keepUntil "
                                 + "null when nobody keeps it yet or it is made for every run")
                         PlateResponse plate,
-                        @Schema(description = "The plates are kept by another warehouse: transferred when it goes "
+                        @Schema(description = "The plates are kept by another workshop: transferred when it goes "
                                 + "into production, unless new plates are made there (plateAction)")
                         boolean plateHolderDiffers,
+                        @Schema(description = "Another workshop has a production order printing with these plates and "
+                                + "not all received: it may still need them. A warning, never a refusal; false once "
+                                + "this one is in production or over")
+                        boolean plateInUseElsewhere,
                         @Schema(description = "Cartons handed over to the warehouse and not counted in yet")
                         int awaitingReceiptCartons,
                         @Schema(description = "Cartons still to be made: cartons less awaitingReceiptCartons less "
@@ -192,11 +242,12 @@ class ProductionOrderController {
                         int remainingCartons) {
 
         /**
-         * The line with what its warehouse states for the design's method, else the method's figures, against its
+         * The line with what its workshop states for the design's method, else the method's figures, against its
          * pieces: shown to the coordinator, never a refusal or a date.
          */
         static LineResponse of(ProductionOrder.Line l, ProductionOrderLabels.Labels labels, ProductionOrder order) {
-            UUID warehouseId = order.receivingWarehouseId();
+            UUID workshopId = order.workshopId();
+            PlateSetService.LinePlate plate = labels.plate(l.plateSetId());
             com.stockflow.design.api.SkuDesign design = labels.design(l.sku());
             int awaiting = labels.handovers(order.id()).stream()
                     .mapToInt(h -> h.cartonsByLine().getOrDefault(l.id(), 0)).sum();
@@ -204,23 +255,20 @@ class ProductionOrderController {
                     l.designSnapshotId(), l.printFileChecksum(), l.packingRequirements(), l.receivedCartons(),
                     labels.productName(l.sku()), design == null ? null : design.name(),
                     design == null ? null : design.previewUrl(),
-                    print(design == null ? null : design.print(), l.totalUnits(), labels, warehouseId),
-                    PlateResponse.of(labels.plate(l.plateSetId())),
-                    holderDiffers(labels.plate(l.plateSetId()), warehouseId), awaiting,
+                    print(design == null ? null : design.print(), l.totalUnits(), labels, workshopId),
+                    PlateResponse.of(plate), plate != null && plate.holderDiffers(workshopId),
+                    plate != null && order.productionStartedAt() == null && order.status().open()
+                            && plate.inUseElsewhere(workshopId), awaiting,
                     order.status().open() ? Math.max(l.cartons() - awaiting - l.receivedCartons(), 0) : 0);
-        }
-
-        private static boolean holderDiffers(PlateSetService.LinePlate plate, UUID warehouseId) {
-            return plate != null && plate.holderDiffers(warehouseId);
         }
 
         private static com.stockflow.order.internal.controller.dto.LinePrintResponse print(
                 com.stockflow.design.api.DesignPrint print, int units, ProductionOrderLabels.Labels labels,
-                UUID warehouseId) {
+                UUID workshopId) {
             if (print == null) {
                 return null;
             }
-            com.stockflow.order.internal.domain.WarehousePrintTerms terms = labels.printTerms(warehouseId,
+            com.stockflow.order.internal.domain.WorkshopPrintTerms terms = labels.printTerms(workshopId,
                     print.methodCode()).effective(print.minOrderQuantity(), print.leadTimeDays());
             return com.stockflow.order.internal.controller.dto.LinePrintResponse.of(print, units,
                     terms.minOrderQuantity(), terms.leadTimeDays());
@@ -233,7 +281,7 @@ class ProductionOrderController {
 
         static PlateResponse of(PlateSetService.LinePlate plate) {
             return plate == null ? null : new PlateResponse(plate.setId(), plate.status(), plate.expired(),
-                    plate.holderName(), plate.keepUntil());
+                    plate.holderWorkshopName(), plate.keepUntil());
         }
     }
 
@@ -353,7 +401,12 @@ class ProductionOrderController {
                                    Instant acceptedAt,
                                    @Schema(description = "What was handed over to the warehouse and not counted in "
                                            + "yet, one entry per draft receipt; empty when nothing is awaited")
-                                   List<HandoverResponse> openHandovers) {
+                                   List<HandoverResponse> openHandovers,
+                                   @Schema(description = "The workshop of the receiving warehouse that prints it")
+                                   UUID workshopId, String workshopCode,
+                                   @Schema(description = "Its name: today's on a draft, the one it had when the order was "
+                                           + "sent afterwards")
+                                   String workshopName) {
 
         /**
          * @param shown whether the acceptance note and the board go to this caller; left out entirely otherwise (G-2)
@@ -388,7 +441,8 @@ class ProductionOrderController {
                     p.replacement().map(r -> labels.productionOrderCode(r.replacesId())).orElse(null),
                     labels.replacements(p.id()).stream().map(r -> new ReplacementResponse(r.id(), r.code(),
                             r.status())).toList(), labels.acceptedAt(p.id()),
-                    labels.handovers(p.id()).stream().map(HandoverResponse::of).toList());
+                    labels.handovers(p.id()).stream().map(HandoverResponse::of).toList(),
+                    p.workshopId(), labels.workshopCode(p), labels.workshopName(p));
         }
     }
 
@@ -400,9 +454,11 @@ class ProductionOrderController {
     private final ProductionOrderService productionOrders;
     private final WarehouseCapacityService capacity;
     private final ProductionOrderLabels labels;
+    private final WorkshopOptionsService workshopOptions;
 
     ProductionOrderController(ProductionOrderService productionOrders, WarehouseCapacityService capacity,
-                              ProductionOrderLabels labels) {
+                              ProductionOrderLabels labels, WorkshopOptionsService workshopOptions) {
+        this.workshopOptions = workshopOptions;
         this.productionOrders = productionOrders;
         this.capacity = capacity;
         this.labels = labels;
@@ -420,12 +476,13 @@ class ProductionOrderController {
     }
 
     @GetMapping
-    @Operation(summary = "Production orders, latest first; filter by warehouse, status, sales order and only those "
+    @Operation(summary = "Production orders, latest first; filter by warehouse, workshop, status, sales order and only those "
             + "with an open delay flag. A warehouse-bound caller sees those of their warehouses. acceptanceNote is "
             + "absent without production-dispatch:READ, capacity without warehouse-capacity:READ")
     @RequiresPermission(resource = OrderResources.PRODUCTION_ORDERS, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<PageResponse<ProductionOrderResponse>> list(
             @RequestParam(required = false) UUID warehouseId,
+            @RequestParam(required = false) UUID workshopId,
             @RequestParam(required = false) ProductionOrderStatus status,
             @RequestParam(required = false) UUID salesOrderId,
             @Parameter(description = "Only those carrying an open delay flag of their own or a DELIVERY_LATE on their "
@@ -437,8 +494,8 @@ class ProductionOrderController {
             @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
         Shown shown = Shown.to(user);
-        PageResponse<ProductionOrder> found = productionOrders.list(warehouseId, status, salesOrderId, alertsOnly,
-                page, size == null ? Pages.DEFAULT_PAGE_SIZE : size, sort);
+        PageResponse<ProductionOrder> found = productionOrders.list(warehouseId, workshopId, status, salesOrderId,
+                alertsOnly, page, size == null ? Pages.DEFAULT_PAGE_SIZE : size, sort);
         // One board per warehouse on the page, not one per production order - and none for a caller not sent it.
         Map<UUID, WarehouseCapacityService.ProductionOrderCapacity> capacities = shown.capacity()
                 ? capacity.ofProductionOrders(found.items()) : Map.of();
@@ -462,13 +519,50 @@ class ProductionOrderController {
     @Operation(summary = "Draw up a production order for what a delivery batch of a confirmed order of a contract "
             + "lacks at its shipping warehouse (Production Coordinator). 409 PRODUCTION_ORDER_NOTHING_SHORT; 409 "
             + "PRINT_FILE_MISSING / PRINT_FILE_MISMATCH when a SKU's approved design files are gone or changed (12 BR-10). "
-            + "409 WAREHOUSE_CANNOT_PRINT when that warehouse no longer prints one of the lines")
+            + "409 WAREHOUSE_CANNOT_PRINT when that warehouse no longer prints one of the lines; "
+            + "409 WORKSHOP_CHOICE_REQUIRED without workshopId and lines while the warehouse has several "
+            + "workshops in use; WORKSHOP_CANNOT_PRINT, WORKSHOP_INACTIVE, PRODUCTION_ORDER_EXCEEDS_SHORTAGE; 404 "
+            + "WORKSHOP_NOT_FOUND, another warehouse's included")
     @RequiresPermission(resource = OrderResources.PRODUCTION_ORDERS, action = Action.CREATE, scope = DataScope.ALL)
     public ApiResponse<ProductionOrderResponse> drawUp(@Valid @RequestBody DrawUpRequest request,
                                                        @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
         return ApiResponse.ok(respond(productionOrders.drawUp(request.salesOrderId(),
-                request.deliveryBatchSeq(), user.userId()), null, user));
+                request.deliveryBatchSeq(), ChosenLine.choice(request.workshopId(), request.lines()), user.userId()),
+                null, user));
+    }
+
+    @GetMapping("/workshop-options")
+    @Operation(summary = "The workshops in use of an order's warehouse and what each means for the lines still lacking: "
+            + "whether it prints them, keeps their plates, and when it last printed them. Facts, never a suggestion. For a "
+            + "delivery batch (salesOrderId and batchSeq) or for a make-up (cardId). 404 NOT_FOUND")
+    @RequiresPermission(resource = OrderResources.PRODUCTION_ORDERS, action = Action.CREATE, scope = DataScope.ALL)
+    public ApiResponse<List<WorkshopOptionsService.Option>> workshopOptions(
+            @RequestParam(required = false) UUID salesOrderId,
+            @RequestParam(required = false) Integer batchSeq,
+            @RequestParam(required = false) UUID cardId,
+            @AuthenticatedUser CurrentUser user) {
+        ScopeGuards.requireBackOffice(user);
+        boolean ofBatch = salesOrderId != null && batchSeq != null;
+        if (ofBatch == (cardId != null)) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Name salesOrderId and batchSeq, or cardId");
+        }
+        return ApiResponse.ok(ofBatch ? workshopOptions.ofBatch(salesOrderId, batchSeq)
+                : workshopOptions.ofMakeUp(cardId));
+    }
+
+    @PostMapping("/make-ups")
+    @ResponseStatus(HttpStatus.CREATED)
+    @Operation(summary = "Draw up a production order for what the make-up delivery of a shortfall card still lacks "
+            + "(Production Coordinator; 17 §4.16): where the system could not, or its own was cancelled or closed short. "
+            + "409 PRODUCTION_ORDER_NOT_ALLOWED unless the make-up was carried out and is not released; "
+            + "PRODUCTION_ORDER_NOTHING_SHORT; the workshop's refusals as for a delivery batch")
+    @RequiresPermission(resource = OrderResources.PRODUCTION_ORDERS, action = Action.CREATE, scope = DataScope.ALL)
+    public ApiResponse<ProductionOrderResponse> drawUpMakeUp(@Valid @RequestBody DrawUpMakeUpRequest request,
+                                                             @AuthenticatedUser CurrentUser user) {
+        ScopeGuards.requireBackOffice(user);
+        return ApiResponse.ok(respond(productionOrders.drawUpMakeUp(request.cardId(),
+                ChosenLine.choice(request.workshopId(), request.lines()), user.userId()), null, user));
     }
 
     @PostMapping("/{id}/replacements")
@@ -478,14 +572,16 @@ class ProductionOrderController {
             + "sales order still short of them, never more cartons than were written off. 409 "
             + "PRODUCTION_ORDER_WRITE_OFF_INVALID, PRODUCTION_ORDER_WRITE_OFF_MADE_UP, PRODUCTION_ORDER_NOTHING_SHORT "
             + "(the cartons were surplus), PRODUCTION_ORDER_NOT_ALLOWED (the order cancelled, closed or on hold), "
-            + "PRINT_FILE_MISSING / PRINT_FILE_MISMATCH, WAREHOUSE_CANNOT_PRINT")
+            + "PRINT_FILE_MISSING / PRINT_FILE_MISMATCH, WAREHOUSE_CANNOT_PRINT, "
+            + "WORKSHOP_CHOICE_REQUIRED (several workshops in use, none named), WORKSHOP_CANNOT_PRINT (draw the SKUs up "
+            + "in two)")
     @RequiresPermission(resource = OrderResources.PRODUCTION_ORDERS, action = Action.CREATE, scope = DataScope.ALL)
     public ApiResponse<ProductionOrderResponse> drawUpReplacement(@PathVariable UUID id,
                                                                   @Valid @RequestBody DrawUpReplacementRequest request,
                                                                   @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
         return ApiResponse.ok(respond(productionOrders.drawUpReplacement(id, request.adjustmentIds(),
-                user.userId()), null, user));
+                request.workshopId(), user.userId()), null, user));
     }
 
     @GetMapping("/{id}/write-offs")
@@ -501,7 +597,8 @@ class ProductionOrderController {
     }
 
     @PutMapping("/{id}")
-    @Operation(summary = "Edit a draft production order (need-by date, note, sample flag, lines)")
+    @Operation(summary = "Edit a draft production order (need-by date, note, sample flag, lines, workshop). "
+            + "409 WORKSHOP_CANNOT_PRINT, WORKSHOP_INACTIVE; 404 WORKSHOP_NOT_FOUND")
     @RequiresPermission(resource = OrderResources.PRODUCTION_ORDERS, action = Action.UPDATE, scope = DataScope.ALL)
     public ApiResponse<ProductionOrderResponse> edit(@PathVariable UUID id, @Valid @RequestBody EditRequest request,
                                                      @AuthenticatedUser CurrentUser user) {
@@ -515,14 +612,14 @@ class ProductionOrderController {
         return ApiResponse.ok(respond(productionOrders.edit(id, request.version(),
                 new ProductionOrder.Draft(request.needByDate(),
                         request.note(), request.sampleApprovalRequired(), request.sampleWaiverReason(), lines,
-                        user.userId())), null, user));
+                        user.userId(), request.workshopId())), null, user));
     }
 
     @PostMapping("/{id}/sending")
     @Operation(summary = "Send a draft production order into printing (Production Coordinator; no approval step - "
             + "the one who drew it up may send it). The print files are checked first: 409 PRINT_FILE_MISSING when "
             + "one is no longer in file storage, 409 PRINT_FILE_MISMATCH when one changed; 409 "
-            + "WAREHOUSE_CANNOT_PRINT when its warehouse no longer prints one of its lines")
+            + "WAREHOUSE_CANNOT_PRINT, WORKSHOP_CANNOT_PRINT or WORKSHOP_INACTIVE when it is no longer printed there")
     @RequiresPermission(resource = OrderResources.PRODUCTION_ORDERS, action = Action.UPDATE, scope = DataScope.ALL)
     public ApiResponse<ProductionOrderResponse> send(@PathVariable UUID id, @Valid @RequestBody VersionRequest request,
                                                      @AuthenticatedUser CurrentUser user) {

@@ -35,13 +35,13 @@ class DelayAlertEvaluatorTest {
     private static final UUID LINE_B = UUID.randomUUID();
 
     private static Facts production(ProductionOrderStatus status, LocalDate needBy, LocalDate expected) {
-        return new Facts(List.of(new Production(PRODUCTION, status, needBy, expected)), List.of(), true, true, 14);
+        return new Facts(List.of(new Production(PRODUCTION, status, needBy, expected)), List.of(), true, true);
     }
 
     private static Facts batch(int uncovered, boolean handedOver, LocalDate start, LocalDate end,
                                boolean shortageFollowed, boolean deliveryFollowed, int leadDays) {
-        return new Facts(List.of(), List.of(new Batch(BATCH, start, end, uncovered, handedOver)), shortageFollowed,
-                deliveryFollowed, leadDays);
+        return new Facts(List.of(), List.of(new Batch(BATCH, start, end, uncovered, handedOver, leadDays)), shortageFollowed,
+                deliveryFollowed);
     }
 
     private static Set<Condition> holding(Facts facts) {
@@ -198,7 +198,7 @@ class DelayAlertEvaluatorTest {
         }
 
         @Test
-        @DisplayName("counts with the lead time given (B44: per warehouse, 14 by default)")
+        @DisplayName("counts with the lead time given (B44: per workshop, 14 by default)")
         void leadTime() {
             LocalDate start = TODAY.plusDays(20);
             assertThat(holding(batch(1, false, start, start, true, true, 14)))
@@ -211,11 +211,11 @@ class DelayAlertEvaluatorTest {
         @DisplayName("plan 2 section B: counts to the need-by day, N days before the window, not to the window")
         void countsToTheNeedByDay() {
             LocalDate start = TODAY.plusDays(17);
-            assertThat(holding(new Facts(List.of(), List.of(new Batch(BATCH, start, start, 1, false)), true, true,
-                    14, 0))).as("17 days to the window, 14-day lead time").doesNotContain(
+            assertThat(holding(new Facts(List.of(), List.of(new Batch(BATCH, start, start, 1, false, 14)), true, true,
+                    0))).as("17 days to the window, 14-day lead time").doesNotContain(
                     condition(DelayAlertType.PO_NEEDED));
-            assertThat(holding(new Facts(List.of(), List.of(new Batch(BATCH, start, start, 1, false)), true, true,
-                    14, 3))).as("needed by 3 days earlier: 14 days to the need-by day").contains(
+            assertThat(holding(new Facts(List.of(), List.of(new Batch(BATCH, start, start, 1, false, 14)), true, true,
+                    3))).as("needed by 3 days earlier: 14 days to the need-by day").contains(
                     condition(DelayAlertType.PO_NEEDED));
         }
 

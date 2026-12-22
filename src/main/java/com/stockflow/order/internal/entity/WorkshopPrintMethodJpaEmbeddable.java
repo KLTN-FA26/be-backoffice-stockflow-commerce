@@ -7,16 +7,16 @@ import java.util.Objects;
 import java.util.UUID;
 
 /**
- * One row of {@code ordering.warehouse_print_method}: a print method the warehouse prints, with the minimum order
+ * One row of {@code ordering.workshop_print_method}: a print method the workshop prints, with the minimum order
  * quantity and lead time it states for it (null: the method's).
  *
  * <p>Mapped as an element of a bag ({@code List} without an order column), never a {@code Set}: Hibernate rewrites a
- * changed bag whole (delete the warehouse's rows, insert the new ones), while a set deletes row by row with every column
+ * changed bag whole (delete the workshop's rows, insert the new ones), while a set deletes row by row with every column
  * in the WHERE clause - and {@code min_order_quantity = NULL} matches nothing, so a row with an unstated figure would
  * never be deleted.</p>
  */
 @Embeddable
-public class WarehousePrintMethodJpaEmbeddable {
+public class WorkshopPrintMethodJpaEmbeddable {
 
     @Column(name = "print_method_id", nullable = false)
     private UUID printMethodId;
@@ -27,10 +27,10 @@ public class WarehousePrintMethodJpaEmbeddable {
     @Column(name = "lead_time_days")
     private Integer leadTimeDays;
 
-    protected WarehousePrintMethodJpaEmbeddable() {
+    protected WorkshopPrintMethodJpaEmbeddable() {
     }
 
-    public WarehousePrintMethodJpaEmbeddable(UUID printMethodId, Integer minOrderQuantity, Integer leadTimeDays) {
+    public WorkshopPrintMethodJpaEmbeddable(UUID printMethodId, Integer minOrderQuantity, Integer leadTimeDays) {
         this.printMethodId = printMethodId;
         this.minOrderQuantity = minOrderQuantity;
         this.leadTimeDays = leadTimeDays;
@@ -42,7 +42,7 @@ public class WarehousePrintMethodJpaEmbeddable {
 
     @Override
     public boolean equals(Object other) {
-        return other instanceof WarehousePrintMethodJpaEmbeddable that && Objects.equals(printMethodId,
+        return other instanceof WorkshopPrintMethodJpaEmbeddable that && Objects.equals(printMethodId,
                 that.printMethodId) && Objects.equals(minOrderQuantity, that.minOrderQuantity)
                 && Objects.equals(leadTimeDays, that.leadTimeDays);
     }

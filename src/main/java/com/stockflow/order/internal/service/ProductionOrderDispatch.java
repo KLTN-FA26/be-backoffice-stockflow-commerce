@@ -38,6 +38,7 @@ import com.stockflow.order.internal.domain.ProductionOrderSlipRepository;
 import com.stockflow.order.internal.domain.ProductionOrderStatus;
 import com.stockflow.order.internal.domain.SalesContract;
 import com.stockflow.order.internal.domain.SalesContractRepository;
+import com.stockflow.order.internal.domain.Workshop;
 import com.stockflow.product.api.CustomerSku;
 import com.stockflow.product.api.CustomerSkus;
 import com.stockflow.warehouse.api.WarehouseService;
@@ -211,9 +212,9 @@ public class ProductionOrderDispatch {
      * @return the stored slip; close it when the send is done - it deletes the file unless the send adopted it
      */
     @Transactional(propagation = org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
-    public PreparedSlip prepareSlip(ProductionOrder production, Instant at) {
+    public PreparedSlip prepareSlip(ProductionOrder production, Workshop workshop, Instant at) {
         // Read in one short read-only transaction - the aggregates are mapped inside it - then drawn and stored outside.
-        Slip facts = readOnly.execute(status -> slipFacts(production, at));
+        Slip facts = readOnly.execute(status -> slipFacts(production, workshop, at));
         byte[] pdf = document.render(facts.facts());
         PreparedFiles stored = files.prepare(FileCategory.DOCUMENT, new FileUpload(
                 ProductionOrderSlip.fileName(production.code()), "application/pdf", pdf.length,
@@ -226,7 +227,7 @@ public class ProductionOrderDispatch {
     private record Slip(ProductionOrderSlipDocument.Facts facts, BigDecimal volumeM3) {
     }
 
-    private Slip slipFacts(ProductionOrder production, Instant at) {
+    private Slip slipFacts(ProductionOrder production, Workshop workshop, Instant at) {
         Map<String, PackagingSpec.CartonSpec> sizes = cartonSizes(production);
         Optional<WarehouseView> warehouse = warehouses.findWarehouse(production.receivingWarehouseId());
         // The slip no longer prints the delivery batch (design 2026-11-19), but sending a production order whose
@@ -252,7 +253,8 @@ public class ProductionOrderDispatch {
         var coordinator = identity.user(production.drawnUpBy());
         return new Slip(new ProductionOrderSlipDocument.Facts(production.code(), at, seller.name(),
                 warehouse.map(WarehouseView::name).orElse(production.receivingWarehouseId().toString()),
-                warehouse.map(WarehouseView::address).orElse(null), production.needByDate(),
+                warehouse.map(WarehouseView::address).orElse(null), workshop.name(), workshop.managerName(),
+                workshop.managerPhone(), production.needByDate(),
                 production.sampleApprovalRequired(), production.note(), person(coordinator), coordinator.email(),
                 lines), volume(production,
                 occupancy.cartonVolumesM3(production.lines().stream().map(ProductionOrder.Line::sku).toList())));

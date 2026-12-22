@@ -291,10 +291,12 @@ VALUES (md5('qa47:ol:old')::uuid, md5('qa47:so')::uuid, 'LY-GIAY-DEMO-12OZ-XANH'
        (md5('qa47:ol:new')::uuid, md5('qa47:so')::uuid, 'LY-GIAY-DEMO-12OZ-XANH', 50, 2000, 'VND',
         md5('qa47:new')::uuid, 5, 10);
 INSERT INTO ordering.production_order (id, code, sales_order_id, delivery_batch_id, customer_id,
-                                       receiving_warehouse_id, need_by_date, status, sample_approval_required,
+                                       receiving_warehouse_id, workshop_id, workshop_name, need_by_date, status, sample_approval_required,
                                        sample_required_by_default, drawn_up_by, sent_by, sent_at)
 VALUES (md5('qa47:prod')::uuid, 'PRD-20261231-4701', md5('qa47:so')::uuid, md5('qa47:batch')::uuid,
-        md5('qa47:cust')::uuid, md5('demo:wh:HCM')::uuid, CURRENT_DATE + 30, 'SENT', FALSE,
+        md5('qa47:cust')::uuid, md5('demo:wh:HCM')::uuid,
+           (SELECT k.id FROM ordering.workshop k WHERE k.warehouse_id = md5('demo:wh:HCM')::uuid),
+           (SELECT k.name FROM ordering.workshop k WHERE k.warehouse_id = md5('demo:wh:HCM')::uuid), CURRENT_DATE + 30, 'SENT', FALSE,
         FALSE, md5('demo:user:editor')::uuid, md5('demo:user:editor')::uuid, NOW());
 INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku, cartons, units_per_carton,
                                             design_snapshot_id, print_file_checksum, plate_set_id)

@@ -53,9 +53,9 @@ class PlateSetTest {
     @DisplayName("a kept set is born NOT_MADE, kept by nobody; a set made for every run IN_USE")
     void birth() {
         assertThat(kept().status()).isEqualTo(PlateSetStatus.NOT_MADE);
-        assertThat(kept().holderWarehouseId()).isNull();
+        assertThat(kept().holderWorkshopId()).isNull();
         assertThat(perRun().status()).isEqualTo(PlateSetStatus.IN_USE);
-        assertThat(perRun().holderWarehouseId()).isNull();
+        assertThat(perRun().holderWorkshopId()).isNull();
     }
 
     @Test
@@ -84,10 +84,10 @@ class PlateSetTest {
     void madeAndMoved() {
         PlateSet made = kept().made(WAREHOUSE_A, TODAY);
         assertThat(made.status()).isEqualTo(PlateSetStatus.IN_USE);
-        assertThat(made.holderWarehouseId()).isEqualTo(WAREHOUSE_A);
+        assertThat(made.holderWorkshopId()).isEqualTo(WAREHOUSE_A);
         assertThat(refusal(() -> made.made(WAREHOUSE_B, TODAY))).isEqualTo(ErrorCode.PLATE_SET_STATE_INVALID);
         assertThat(refusal(() -> made.transferredTo(WAREHOUSE_A))).isEqualTo(ErrorCode.PLATE_SET_STATE_INVALID);
-        assertThat(made.transferredTo(WAREHOUSE_B).holderWarehouseId()).isEqualTo(WAREHOUSE_B);
+        assertThat(made.transferredTo(WAREHOUSE_B).holderWorkshopId()).isEqualTo(WAREHOUSE_B);
         assertThat(refusal(() -> kept().transferredTo(WAREHOUSE_B))).isEqualTo(ErrorCode.PLATE_SET_STATE_INVALID);
         assertThat(refusal(() -> perRun().transferredTo(WAREHOUSE_B))).isEqualTo(ErrorCode.PLATE_SET_STATE_INVALID);
     }
@@ -196,7 +196,7 @@ class PlateSetTest {
             assertThat(adopted.baseSetId()).isEqualTo(remade.id());
             assertThat(adopted.basedOnSetId()).as("a PARTIAL set replaces no set (9-#2)").isNull();
             assertThat(adopted.status()).isEqualTo(PlateSetStatus.IN_USE);
-            assertThat(adopted.holderWarehouseId()).isEqualTo(WAREHOUSE_A);
+            assertThat(adopted.holderWorkshopId()).isEqualTo(WAREHOUSE_A);
             assertThat(adopted.cause()).isEqualTo(PlateSetCause.PARTIAL);
             assertThat(adopted.cost()).isEqualByComparingTo("600000");
         }

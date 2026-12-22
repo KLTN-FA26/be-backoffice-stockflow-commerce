@@ -44,7 +44,7 @@ SELECT p.id AS po, p.code, p.sales_order_id, p.delivery_batch_id, p.customer_id,
        o.shipping_warehouse_id, l.order_line_id, l.sku, l.units_per_carton, l.design_snapshot_id, l.print_file_checksum,
        (SELECT s.id FROM ordering.plate_set_sku k JOIN ordering.plate_set s ON s.id = k.plate_set_id
          WHERE k.sku = l.sku AND s.status <> 'RETIRED'
-         ORDER BY (s.holder_warehouse_id IS NOT DISTINCT FROM p.receiving_warehouse_id) DESC, s.id LIMIT 1) AS plate_set_id
+         ORDER BY (s.holder_workshop_id IS NOT DISTINCT FROM p.workshop_id) DESC, s.id LIMIT 1) AS plate_set_id
   FROM ordering.production_order p
   JOIN ordering.customer_order o ON o.id = p.sales_order_id
   JOIN LATERAL (SELECT * FROM ordering.production_order_line x WHERE x.production_order_id = p.id
@@ -88,9 +88,10 @@ SET LOCAL session_replication_role = origin;
 CREATE FUNCTION pg_temp.draft(po_id UUID, po_code TEXT, po_kind TEXT, replaces UUID) RETURNS void
     LANGUAGE sql AS $$
     INSERT INTO ordering.production_order (id, code, sales_order_id, delivery_batch_id, customer_id,
-                                           receiving_warehouse_id, need_by_date, status, sample_approval_required,
+                                           receiving_warehouse_id, workshop_id, need_by_date, status, sample_approval_required,
                                            sample_required_by_default, drawn_up_by, kind, replaces_production_order_id)
     SELECT po_id, po_code, sales_order_id, delivery_batch_id, customer_id, shipping_warehouse_id,
+           (SELECT k.id FROM ordering.workshop k WHERE k.warehouse_id = shipping_warehouse_id),
            CURRENT_DATE + 30, 'DRAFT', FALSE, FALSE, md5('demo:user:editor')::uuid, po_kind, replaces
       FROM base
 $$;

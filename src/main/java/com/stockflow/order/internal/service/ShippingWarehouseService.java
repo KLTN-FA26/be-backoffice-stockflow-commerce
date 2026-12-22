@@ -20,6 +20,8 @@ import com.stockflow.order.internal.domain.OrderRepository;
 import com.stockflow.order.internal.domain.SalesContract;
 import com.stockflow.order.internal.domain.SalesContractRepository;
 import com.stockflow.order.internal.domain.WarehouseDirectory;
+import com.stockflow.order.internal.domain.Workshop;
+import com.stockflow.order.internal.domain.WorkshopRepository;
 import com.stockflow.product.api.CustomerSkus;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -98,7 +100,9 @@ public class ShippingWarehouseService {
      * §4.2 step 2, BR-25; 06 §4.6). m³ to three decimals; the free columns may be negative.
      *
      * @param unprintableLines     the order's lines it does not print (owner 22/12): one or more and it cannot be chosen
-     * @param plateSkus            the order's SKUs whose plates are kept there: printing elsewhere moves or remakes them
+     * @param plateSkus            the order's SKUs whose plates one of its workshops keeps: printing elsewhere moves or
+     *                             remakes them
+     * @param workshops            its workshops in use, by code: with several, each production order names one
      * @param projectedFreeM3      the warehouse's projected free room, as its capacity board shows it
      * @param pendingM3            its production orders not sent yet
      * @param freeIfAllApprovedM3  projected free - pending
@@ -110,7 +114,7 @@ public class ShippingWarehouseService {
      */
     public record Option(UUID warehouseId, String warehouseCode, String warehouseName, boolean holdsEveryLine,
                          int availableCartons, List<LineAvailability> lines, List<UnprintableLine> unprintableLines,
-                         List<String> plateSkus, BigDecimal projectedFreeM3,
+                         List<String> plateSkus, List<WorkshopRef> workshops, BigDecimal projectedFreeM3,
                          BigDecimal pendingM3, BigDecimal freeIfAllApprovedM3, BigDecimal neededM3,
                          boolean exceedsProjected, boolean exceedsIfAllApproved) {
 
@@ -121,7 +125,8 @@ public class ShippingWarehouseService {
          */
         public Option withoutRoom() {
             return new Option(warehouseId, warehouseCode, warehouseName, holdsEveryLine, availableCartons, lines,
-                    unprintableLines, plateSkus, null, null, null, null, exceedsProjected, exceedsIfAllApproved);
+                    unprintableLines, plateSkus, workshops, null, null, null, null, exceedsProjected,
+                    exceedsIfAllApproved);
         }
 
         /** Whether it prints every line of the order, so it may be chosen. */
@@ -131,7 +136,14 @@ public class ShippingWarehouseService {
         }
     }
 
-    /** A line a warehouse does not print: its SKU and the method (code) its design was approved for. */
+    /** A workshop named. */
+    public record WorkshopRef(UUID workshopId, String workshopCode, String workshopName) {
+    }
+
+    /**
+     * A line no workshop in use of a warehouse prints: its SKU and the method (code) its design was approved for, null
+     * for a design approved with none.
+     */
     public record UnprintableLine(String sku, String printMethod) {
     }
 
@@ -194,9 +206,18 @@ public class ShippingWarehouseService {
      * Where an order's stock stands at its shipping warehouse: per line, and per delivery batch. {@code warehouseName}
      * names {@code warehouseId} next to its code, so the order card can say "Kho Hà Nội" and not only "HAN" without
      * reading the warehouse list; null where {@code warehouseCode} is.
+     *
+     * @param cancelledProductionOrders the codes of the drafts the choice just made cancelled, for no one workshop of the
+     *                                  new warehouse could take them over: the coordinator draws them up again. Empty
+     *                                  whenever nothing was chosen
      */
     public record Coverage(UUID orderId, UUID warehouseId, String warehouseCode, String warehouseName,
-                           boolean fullyHeld, List<LineCoverage> lines, List<BatchCoverage> batches) {
+                           boolean fullyHeld, List<LineCoverage> lines, List<BatchCoverage> batches,
+                           List<String> cancelledProductionOrders) {
+    }
+
+    /** The workshop a draft goes to with its order's new warehouse, and the plate set of each of its lines there, by line id. */
+    private record DraftMove(UUID workshopId, Map<UUID, UUID> plates) {
     }
 
     /** The delivery batch an order delivers next, and whether every carton of it is held (4A-6). */
@@ -246,6 +267,7 @@ public class ShippingWarehouseService {
     private final WarehousePrintCapability printCapability;
     private final CustomerSkus customerSkus;
     private final PlateSetService plateSets;
+    private final WorkshopRepository workshops;
 
     @SuppressWarnings("java:S107") // one collaborator per fact the choice weighs
     ShippingWarehouseService(OrderRepository orders, InventoryService inventory, WarehouseDirectory warehouses,
@@ -256,7 +278,8 @@ public class ShippingWarehouseService {
                              WarehouseCapacityService capacity, ApplicationEventPublisher events,
                              com.stockflow.inventory.api.CartonReturns cartonReturns,
                              WarehousePrintCapability printCapability, CustomerSkus customerSkus,
-                             PlateSetService plateSets) {
+                             PlateSetService plateSets, WorkshopRepository workshops) {
+        this.workshops = workshops;
         this.printCapability = printCapability;
         this.customerSkus = customerSkus;
         this.plateSets = plateSets;
@@ -348,6 +371,8 @@ public class ShippingWarehouseService {
         Map<UUID, List<WarehousePrintCapability.Unprintable>> unprintable = printCapability.unprintable(
                 active.stream().map(WarehouseDirectory.Warehouse::id).toList(), printed(codes));
         Map<String, Set<UUID>> plateHolders = plateSets.holdersOf(codes);
+        Map<UUID, List<Workshop>> workshopsOf = workshops.activeOf(active.stream()
+                .map(WarehouseDirectory.Warehouse::id).toList());
         List<Option> options = new ArrayList<>();
         for (WarehouseDirectory.Warehouse warehouse : active) {
             boolean chosen = warehouse.id().equals(chosenWarehouseId);
@@ -360,7 +385,9 @@ public class ShippingWarehouseService {
             options.add(option(warehouse, every, cartons, availability, unprintable.get(warehouse.id()).stream()
                             .map(u -> new UnprintableLine(u.sku(), u.methodCode())).toList(),
                     codes.stream().filter(sku -> plateHolders.getOrDefault(sku, Set.of()).contains(warehouse.id()))
-                            .toList(), boards.get(warehouse.id()), production, cartonVolumes));
+                            .toList(), workshopsOf.get(warehouse.id()).stream()
+                            .map(w -> new WorkshopRef(w.id(), w.code(), w.name())).toList(),
+                    boards.get(warehouse.id()), production, cartonVolumes));
         }
         options.sort(RANKING);
         return options;
@@ -401,12 +428,13 @@ public class ShippingWarehouseService {
      */
     private static Option option(WarehouseDirectory.Warehouse warehouse, boolean every, int cartons,
                                  List<LineAvailability> availability, List<UnprintableLine> unprintable,
-                                 List<String> plateSkus, WarehouseCapacityService.Computed board,
+                                 List<String> plateSkus, List<WorkshopRef> workshops,
+                                 WarehouseCapacityService.Computed board,
                                  List<com.stockflow.order.internal.domain.ProductionOrder> production,
                                  Map<String, BigDecimal> cartonVolumes) {
         if (board == null) {
             return new Option(warehouse.id(), warehouse.code(), warehouse.name(), every, cartons, availability,
-                    unprintable, plateSkus, null, null, null, null, false, false);
+                    unprintable, plateSkus, workshops, null, null, null, null, false, false);
         }
         BigDecimal needed = BigDecimal.ZERO;
         for (LineAvailability line : availability) {
@@ -439,8 +467,8 @@ public class ShippingWarehouseService {
         }
         var check = board.board().check(needed, ownIncoming, ownPending);
         return new Option(warehouse.id(), warehouse.code(), warehouse.name(), every, cartons, availability,
-                unprintable, plateSkus, board.view().projectedFreeM3(), board.view().pendingM3(), board.view().freeIfAllApprovedM3(),
-                check.neededM3(), check.exceedsProjected(), check.exceedsIfAllApproved());
+                unprintable, plateSkus, workshops, board.view().projectedFreeM3(), board.view().pendingM3(),
+                board.view().freeIfAllApprovedM3(), check.neededM3(), check.exceedsProjected(), check.exceedsIfAllApproved());
     }
 
     /**
@@ -461,10 +489,10 @@ public class ShippingWarehouseService {
      */
     @Auditable(action = AuditAction.UPDATE, resourceType = "order-shipping-warehouse", resourceId = "#orderId")
     public Coverage choose(UUID orderId, UUID warehouseId, UUID by) {
-        Map<UUID, Map<UUID, UUID>> plates = new HashMap<>();
-        Order order = lockServingReturnedGoodsFirst(orderId, locked -> plates.putAll(
-                platesAt(locked, activeWarehouse(warehouseId))));
-        return choose(order, activeWarehouse(warehouseId), plates, by);
+        Map<UUID, DraftMove> drafts = new HashMap<>();
+        Order order = lockServingReturnedGoodsFirst(orderId, locked -> drafts.putAll(
+                draftsAt(locked, activeWarehouse(warehouseId))));
+        return choose(order, activeWarehouse(warehouseId), drafts, by);
     }
 
     /**
@@ -483,10 +511,10 @@ public class ShippingWarehouseService {
      */
     @Auditable(action = AuditAction.UPDATE, resourceType = "order-shipping-warehouse", resourceId = "#orderId")
     public java.util.Optional<Coverage> chooseFirst(UUID orderId, UUID warehouseId, UUID by) {
-        Map<UUID, Map<UUID, UUID>> plates = new HashMap<>();
+        Map<UUID, DraftMove> drafts = new HashMap<>();
         Order order = lockServingReturnedGoodsFirst(orderId, locked -> {
             if (locked.shippingWarehouseId() == null && locked.status() == OrderStatus.CONFIRMED) {
-                plates.putAll(platesAt(locked, activeWarehouse(warehouseId)));
+                drafts.putAll(draftsAt(locked, activeWarehouse(warehouseId)));
             }
         });
         if (order.shippingWarehouseId() != null || order.status() != OrderStatus.CONFIRMED) {
@@ -494,39 +522,53 @@ public class ShippingWarehouseService {
                     order.status(), order.shippingWarehouseId() == null ? "" : " with a shipping warehouse");
             return java.util.Optional.empty();
         }
-        return java.util.Optional.of(choose(order, activeWarehouse(warehouseId), plates, by));
+        return java.util.Optional.of(choose(order, activeWarehouse(warehouseId), drafts, by));
     }
 
     /**
      * What another warehouse than the order's means for printing it (owner 22/12), settled under the order's lock and
      * before any stock is held: it must print every line of the order - one in stock today too, which may be printed
-     * again there later - and the production orders not yet sent, printed there from now on, choose their plates again.
+     * again there later. The production orders not yet sent go to its workshop, their plates chosen again for it, when it
+     * has one in use and that one prints all of theirs; which of several would print them is the coordinator's to say, so
+     * any other draft is cancelled ({@link #choose}) - a draft is a calculation, drawn up again at no loss.
      * The plate locks taken here come after the order and before the SKU locks, as everywhere. A SKU with no live set
      * keeps the one its line names: making it again is settled before the order is sent, not here.
      *
-     * @return per production order moved, the plate set of each of its lines, by line id
+     * @return per draft that goes with it, its workshop and plates; a draft it does not name is cancelled
      * @throws BusinessException {@code WAREHOUSE_CANNOT_PRINT}
      */
-    private Map<UUID, Map<UUID, UUID>> platesAt(Order order, WarehouseDirectory.Warehouse warehouse) {
-        Map<UUID, Map<UUID, UUID>> plates = new HashMap<>();
+    private Map<UUID, DraftMove> draftsAt(Order order, WarehouseDirectory.Warehouse warehouse) {
+        Map<UUID, DraftMove> moves = new HashMap<>();
         if (warehouse.id().equals(order.shippingWarehouseId())) {
-            return plates;
+            return moves;
         }
         printCapability.requirePrints(warehouse.id(), printed(order.lines().stream().map(line -> line.sku().code())
                 .distinct().toList()));
-        List<com.stockflow.order.internal.domain.ProductionOrder> moving = productionOrders
+        List<com.stockflow.order.internal.domain.ProductionOrder> drafts = productionOrders
                 .ofSalesOrder(order.id().value()).stream()
                 .filter(p -> p.status() == com.stockflow.order.internal.domain.ProductionOrderStatus.DRAFT).toList();
-        Map<String, UUID> chosen = plateSets.chooseLive(warehouse.id(), moving.stream()
-                .flatMap(p -> p.lines().stream()).map(com.stockflow.order.internal.domain.ProductionOrder.Line::sku)
-                .collect(Collectors.toSet()));
+        List<Workshop> active = workshops.activeOf(warehouse.id());
+        if (drafts.isEmpty() || active.size() != 1) {
+            return moves;
+        }
+        UUID workshop = active.getFirst().id();
+        Set<String> notPrinted = printCapability.unprintableBy(active, printed(skusOf(drafts))).get(workshop).stream()
+                .map(WarehousePrintCapability.Unprintable::sku).collect(Collectors.toSet());
+        List<com.stockflow.order.internal.domain.ProductionOrder> moving = drafts.stream()
+                .filter(p -> p.lines().stream().noneMatch(line -> notPrinted.contains(line.sku()))).toList();
+        Map<String, UUID> chosen = plateSets.chooseLive(workshop, skusOf(moving));
         for (com.stockflow.order.internal.domain.ProductionOrder draft : moving) {
             Map<UUID, UUID> ofLines = new HashMap<>();
             draft.lines().stream().filter(line -> chosen.containsKey(line.sku()))
                     .forEach(line -> ofLines.put(line.id(), chosen.get(line.sku())));
-            plates.put(draft.id(), ofLines);
+            moves.put(draft.id(), new DraftMove(workshop, ofLines));
         }
-        return plates;
+        return moves;
+    }
+
+    private static Set<String> skusOf(List<com.stockflow.order.internal.domain.ProductionOrder> production) {
+        return production.stream().flatMap(p -> p.lines().stream())
+                .map(com.stockflow.order.internal.domain.ProductionOrder.Line::sku).collect(Collectors.toSet());
     }
 
     /** The customers' own SKUs among {@code skus}, each with the design it is printed to; another SKU is not printed. */
@@ -543,7 +585,7 @@ public class ShippingWarehouseService {
     }
 
     /** {@link #choose} on the order its caller locked, serving returned goods first. */
-    private Coverage choose(Order order, WarehouseDirectory.Warehouse warehouse, Map<UUID, Map<UUID, UUID>> plates,
+    private Coverage choose(Order order, WarehouseDirectory.Warehouse warehouse, Map<UUID, DraftMove> drafts,
                             UUID by) {
         UUID orderId = order.id().value();
         boolean holdsStock = heldUnitsByLine(order).values().stream().anyMatch(units -> units > 0);
@@ -569,17 +611,31 @@ public class ShippingWarehouseService {
             events.publishEvent(new OrderShippingWarehouseChanged(orderId, order.orderNumber().value(), previous,
                     warehouse.id(), by, at));
         }
+        List<String> cancelled = new ArrayList<>();
         if (changed) {
             // Those not sent yet are printed at and received into the new warehouse (17 §4.2 step 2) - after the order's row says it,
             // which the production order's own check reads (check_production_order).
             for (com.stockflow.order.internal.domain.ProductionOrder draft : production) {
-                if (draft.receiveAt(warehouse.id())) {
-                    draft.assignPlates(plates.getOrDefault(draft.id(), Map.of()));
-                    productionOrders.save(draft);
+                if (draft.status() != com.stockflow.order.internal.domain.ProductionOrderStatus.DRAFT) {
+                    continue;
                 }
+                DraftMove move = drafts.get(draft.id());
+                if (move == null) {
+                    draft.cancel("The order is printed at warehouse %s now, where no one workshop takes this draft over: "
+                            .formatted(warehouse.code()) + "draw it up again for a workshop there", by, at);
+                    cancelled.add(draft.code());
+                    log.info("Production order {} cancelled: its order moved to {}", draft.code(), warehouse.code());
+                } else {
+                    draft.moveTo(warehouse.id(), move.workshopId());
+                    draft.assignPlates(move.plates());
+                }
+                productionOrders.save(draft);
             }
         }
-        return coverageOf(order, warehouse);
+        Coverage coverage = coverageOf(order, warehouse);
+        return cancelled.isEmpty() ? coverage : new Coverage(coverage.orderId(), coverage.warehouseId(),
+                coverage.warehouseCode(), coverage.warehouseName(), coverage.fullyHeld(), coverage.lines(),
+                coverage.batches(), List.copyOf(cancelled));
     }
 
     /**
@@ -1765,7 +1821,7 @@ public class ShippingWarehouseService {
         List<LineCoverage> lineCover = perLine;
         return new Coverage(order.id().value(), order.shippingWarehouseId(),
                 warehouse == null ? null : warehouse.code(), warehouse == null ? null : warehouse.name(),
-                lineCover.stream().allMatch(l -> l.shortCartons() == 0), lineCover, batches);
+                lineCover.stream().allMatch(l -> l.shortCartons() == 0), lineCover, batches, List.of());
     }
 
     /**

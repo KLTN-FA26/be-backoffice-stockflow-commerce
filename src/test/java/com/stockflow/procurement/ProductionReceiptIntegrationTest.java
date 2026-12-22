@@ -48,6 +48,7 @@ import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.PrintSamples;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.TestPdfs;
+import com.stockflow.support.WarehousePrints;
 import com.stockflow.support.WithCurrentUser;
 import com.stockflow.warehouse.api.PutawayTaskView;
 import com.stockflow.warehouse.api.PutawayTasks;
@@ -307,14 +308,14 @@ class ProductionReceiptIntegrationTest {
 
     /** Drawn up for {@code batch} and sent by the coordinator: SENT, a print sample to approve first. */
     private ProductionOrder sentWithSample(UUID orderId, int batch) {
-        ProductionOrder draft = productionOrders.drawUp(orderId, batch, coordinator);
+        ProductionOrder draft = productionOrders.drawUp(orderId, batch, ProductionOrderService.WorkshopChoice.NONE, coordinator);
         assertThat(draft.sampleApprovalRequired()).as("BR-24: a SKU never produced wants a sample").isTrue();
         return productionOrders.send(draft.id(), draft.version(), coordinator);
     }
 
     /** As {@link #sentWithSample}, the sample waived with a reason: goods can be received while it is SENT. */
     private ProductionOrder sentWithoutSample(UUID orderId, int batch) {
-        ProductionOrder draft = productionOrders.drawUp(orderId, batch, coordinator);
+        ProductionOrder draft = productionOrders.drawUp(orderId, batch, ProductionOrderService.WorkshopChoice.NONE, coordinator);
         ProductionOrder waived = productionOrders.edit(draft.id(), draft.version(), new ProductionOrder.Draft(
                 draft.needByDate(), draft.note(), false,
                 "The customer approved the same print on paper", null));
@@ -431,7 +432,7 @@ class ProductionReceiptIntegrationTest {
                 .hasMessageContaining("print sample");
         assertThat(ErrorCode.PRODUCTION_ORDER_NOT_RECEIVABLE.httpStatus()).isEqualTo(409);
 
-        ProductionOrder draft = productionOrders.drawUp(orderId, 2, coordinator);
+        ProductionOrder draft = productionOrders.drawUp(orderId, 2, ProductionOrderService.WorkshopChoice.NONE, coordinator);
         assertThatThrownBy(() -> start(draft)).as("a DRAFT is not sent yet")
                 .satisfies(e -> assertThat(code(e)).isEqualTo(ErrorCode.PRODUCTION_ORDER_NOT_RECEIVABLE))
                 .hasMessageContaining("DRAFT");
@@ -807,8 +808,9 @@ class ProductionReceiptIntegrationTest {
         receipts.confirm(receipt.id(), clerk);
 
         assertThat(reread(production.id()).status()).isEqualTo(ProductionOrderStatus.PARTIALLY_RECEIVED);
-        assertThat(jdbc.queryForMap("SELECT status, holder_warehouse_id FROM ordering.plate_set WHERE id = ?", kept))
-                .containsEntry("status", "IN_USE").containsEntry("holder_warehouse_id", a.id());
+        assertThat(jdbc.queryForMap("SELECT status, holder_workshop_id FROM ordering.plate_set WHERE id = ?", kept))
+                .containsEntry("status", "IN_USE").containsEntry("holder_workshop_id",
+                        WarehousePrints.workshopOf(jdbc, a.id()));
         assertThat(jdbc.queryForList("SELECT action || ':' || production_order_id || ':' || changed_by FROM "
                 + "ordering.plate_set_change WHERE plate_set_id = ? AND action = 'MADE'", String.class, kept))
                 .containsExactly("MADE:" + production.id() + ":" + clerk);
@@ -844,9 +846,10 @@ class ProductionReceiptIntegrationTest {
         UUID remade = jdbc.queryForObject("SELECT plate_set_id FROM ordering.production_order_line WHERE id = ?",
                 UUID.class, lineId(production));
         assertThat(remade).isNotEqualTo(kept);
-        assertThat(jdbc.queryForMap("SELECT status, holder_warehouse_id, based_on_set_id FROM ordering.plate_set "
+        assertThat(jdbc.queryForMap("SELECT status, holder_workshop_id, based_on_set_id FROM ordering.plate_set "
                 + "WHERE id = ?", remade)).containsEntry("status", "IN_USE")
-                .containsEntry("holder_warehouse_id", a.id()).containsEntry("based_on_set_id", kept);
+                .containsEntry("holder_workshop_id",
+                        WarehousePrints.workshopOf(jdbc, a.id())).containsEntry("based_on_set_id", kept);
         assertThat(reread(production.id()).status()).isEqualTo(ProductionOrderStatus.PARTIALLY_RECEIVED);
     }
 
@@ -950,7 +953,7 @@ class ProductionReceiptIntegrationTest {
     }
 
     private UUID firstListed() {
-        return productionOrders.list(a.id(), null, null, false, 0, 20, null).items().getFirst().id();
+        return productionOrders.list(a.id(), null, null, null, false, 0, 20, null).items().getFirst().id();
     }
 
     private void assertOnTop(ProductionOrder production, String step) {
@@ -1104,7 +1107,7 @@ class ProductionReceiptIntegrationTest {
     @DisplayName("17 BR-07: a production order never sent, its sales order cancelled: stopped, and nobody is told")
     void neverSentIsStoppedWithoutTellingAnyone() {
         UUID orderId = confirmedOrderAtA();
-        ProductionOrder draft = productionOrders.drawUp(orderId, 1, coordinator);
+        ProductionOrder draft = productionOrders.drawUp(orderId, 1, ProductionOrderService.WorkshopChoice.NONE, coordinator);
 
         asSales(() -> orders.cancel(orderId, new CancelOrderCommand(CancellationReasonCode.CUSTOMER_REQUEST,
                 "Customer changed supplier", null, sales.userId())));
@@ -1126,7 +1129,7 @@ class ProductionReceiptIntegrationTest {
     void databaseHoldsTheRules() {
         UUID orderId = confirmedOrderAtA();
         ProductionOrder production = sentWithoutSample(orderId, 1);
-        ProductionOrder draftOrder = productionOrders.drawUp(orderId, 2, coordinator);
+        ProductionOrder draftOrder = productionOrders.drawUp(orderId, 2, ProductionOrderService.WorkshopChoice.NONE, coordinator);
         ReceiptView receipt = start(production);
         UUID countedLine = count(receipt, lineId(production), cartons(4)).lines().getFirst().id();
         UUID area = jdbc.queryForObject("SELECT id FROM warehouse.storage_location WHERE location_code = ?",

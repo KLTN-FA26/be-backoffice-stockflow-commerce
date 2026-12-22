@@ -16,12 +16,14 @@ import com.stockflow.order.internal.domain.Order;
 import com.stockflow.order.internal.domain.OrderId;
 import com.stockflow.order.internal.domain.OrderLine;
 import com.stockflow.order.internal.domain.OrderRepository;
-import com.stockflow.order.internal.domain.WarehousePrintProfileRepository;
 import com.stockflow.order.internal.domain.ProductionOrder;
 import com.stockflow.order.internal.domain.ProductionOrderRepository;
 import com.stockflow.order.internal.domain.SalesContract;
 import com.stockflow.order.internal.domain.SalesContractRepository;
 import com.stockflow.order.internal.domain.ProductionScheduleQuery;
+import com.stockflow.order.internal.domain.Workshop;
+import com.stockflow.order.internal.domain.WorkshopRepository;
+import com.stockflow.product.api.CustomerSkus;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -114,7 +116,9 @@ public class DelayAlertService {
     private final ProductionOrderRepository productionOrders;
     private final ProductionOrderService productionOrderService;
     private final SalesContractRepository contracts;
-    private final WarehousePrintProfileRepository printProfiles;
+    private final WorkshopRepository workshops;
+    private final WarehousePrintCapability printCapability;
+    private final CustomerSkus customerSkus;
     private final ApplicationEventPublisher events;
     private final Clock clock;
     private final int defaultLeadDays;
@@ -122,7 +126,8 @@ public class DelayAlertService {
 
     DelayAlertService(DelayAlertRepository alerts, ProductionScheduleQuery query, OrderRepository orders,
                       ProductionOrderRepository productionOrders, ProductionOrderService productionOrderService,
-                      SalesContractRepository contracts, WarehousePrintProfileRepository printProfiles,
+                      SalesContractRepository contracts, WorkshopRepository workshops,
+                      WarehousePrintCapability printCapability, CustomerSkus customerSkus,
                       ApplicationEventPublisher events, Clock clock,
                       @Value("${stockflow.production-schedule.default-lead-days:14}") int defaultLeadDays,
                       ProductionNeedBy needBy) {
@@ -136,7 +141,9 @@ public class DelayAlertService {
         this.productionOrders = productionOrders;
         this.productionOrderService = productionOrderService;
         this.contracts = contracts;
-        this.printProfiles = printProfiles;
+        this.workshops = workshops;
+        this.printCapability = printCapability;
+        this.customerSkus = customerSkus;
         this.events = events;
         this.clock = clock;
         this.defaultLeadDays = defaultLeadDays;
@@ -181,13 +188,14 @@ public class DelayAlertService {
         List<DelayAlertEvaluator.Production> productions = production.stream()
                 .map(p -> new DelayAlertEvaluator.Production(p.id(), p.status(), p.needByDate(), expected.get(p.id())))
                 .toList();
+        Map<UUID, Integer> leadDays = leadDays(order, lacking);
         List<DelayAlertEvaluator.Batch> batches = schedule.stream()
                 .map(b -> new DelayAlertEvaluator.Batch(b.id(), b.windowStart(), b.windowEnd(),
                         lacking.getOrDefault(b.id(), Map.of()).values().stream().mapToInt(Integer::intValue).sum(),
-                        handedOver.contains(b.id())))
+                        handedOver.contains(b.id()), leadDays.getOrDefault(b.id(), defaultLeadDays)))
                 .toList();
         DelayAlertEvaluator.Facts facts = new DelayAlertEvaluator.Facts(productions, batches, shortageFollowed,
-                deliveryFollowed, leadDays(order), needBy.leadDays());
+                deliveryFollowed, needBy.leadDays());
         Set<DelayAlertEvaluator.Condition> holding = DelayAlertEvaluator.conditions(facts, today());
         Map<UUID, ProductionOrder> productionById = production.stream()
                 .collect(Collectors.toMap(ProductionOrder::id, p -> p));
@@ -258,12 +266,39 @@ public class DelayAlertService {
     }
 
     /**
-     * BR-30, B44: PO_NEEDED counts with the standard lead time of the order's warehouse, which prints it, and with the
-     * configured default (14 days) while none is chosen.
+     * BR-30, B44: the lead time PO_NEEDED counts each batch with, by batch id: for each line it lacks the shortest standard
+     * lead time among the workshops in use printing it, then the longest of its lines - the batch waits for the last. A
+     * batch is absent, counted with the configured default (14 days), while its order has no warehouse, and when no
+     * workshop in use prints a line of it.
      */
-    private int leadDays(Order order) {
-        return order.shippingWarehouseId() == null ? defaultLeadDays
-                : printProfiles.of(order.shippingWarehouseId()).standardLeadDays();
+    private Map<UUID, Integer> leadDays(Order order, Map<UUID, Map<UUID, Integer>> lacking) {
+        Map<UUID, String> skuOf = new HashMap<>();
+        order.lines().forEach(line -> skuOf.put(line.id(), line.sku().code()));
+        Set<String> skus = lacking.values().stream().flatMap(lines -> lines.entrySet().stream())
+                .filter(line -> line.getValue() > 0).map(line -> skuOf.get(line.getKey())).collect(Collectors.toSet());
+        Map<UUID, Integer> days = new HashMap<>();
+        if (order.shippingWarehouseId() == null || skus.isEmpty()) {
+            return days;
+        }
+        List<Workshop> active = workshops.activeOf(order.shippingWarehouseId());
+        Map<UUID, List<WarehousePrintCapability.Unprintable>> refused = printCapability.unprintableBy(active,
+                customerSkus.findAll(skus).values().stream().map(own -> new WarehousePrintCapability.PrintedLine(
+                        own.sku(), own.designSnapshotId())).toList());
+        Map<String, Integer> shortest = new HashMap<>();
+        for (Workshop workshop : active) {
+            Set<String> notPrinted = refused.get(workshop.id()).stream()
+                    .map(WarehousePrintCapability.Unprintable::sku).collect(Collectors.toSet());
+            skus.stream().filter(sku -> !notPrinted.contains(sku))
+                    .forEach(sku -> shortest.merge(sku, workshop.standardLeadDays(), Math::min));
+        }
+        lacking.forEach((batchId, lines) -> {
+            List<String> wanted = lines.entrySet().stream().filter(line -> line.getValue() > 0)
+                    .map(line -> skuOf.get(line.getKey())).toList();
+            if (!wanted.isEmpty() && shortest.keySet().containsAll(wanted)) {
+                days.put(batchId, wanted.stream().mapToInt(shortest::get).max().orElseThrow());
+            }
+        });
+        return days;
     }
 
     /** Per carton line, the cartons handed over (and not come back) or closed: what of the line no batch owes. */

@@ -4,12 +4,14 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stockflow.common.security.Role;
 import com.stockflow.order.internal.domain.ProductionOrder;
+import com.stockflow.order.internal.service.ProductionOrderService;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.PresigningStorage;
 import com.stockflow.support.RedisContainer;
 import com.stockflow.support.SalesOwners;
 import com.stockflow.support.SecuredMvc;
+import com.stockflow.support.WarehousePrints;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -122,10 +124,10 @@ class ProductionInternalsVisibilityIntegrationTest extends ProductionOrderDispat
             + "time, against the line's pieces; nothing refused")
     void theLineShowsTheWarehousesOwnFigures() throws Exception {
         Warehouse own = warehouse();
-        tx.executeWithoutResult(s -> jdbc.update("UPDATE ordering.warehouse_print_method SET min_order_quantity = 500 "
-                + "WHERE warehouse_id = ? AND print_method_id = (SELECT id FROM product.print_methods "
-                + "WHERE code = 'SCREEN')", own.id()));
-        ProductionOrder draft = productionOrders.drawUp(confirmedOrder(own), 1, coordinator);
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE ordering.workshop_print_method SET min_order_quantity = 500 "
+                + "WHERE workshop_id = ? AND print_method_id = (SELECT id FROM product.print_methods "
+                + "WHERE code = 'SCREEN')", WarehousePrints.workshopOf(jdbc, own.id())));
+        ProductionOrder draft = productionOrders.drawUp(confirmedOrder(own), 1, ProductionOrderService.WorkshopChoice.NONE, coordinator);
         JsonNode print = read(Role.PRODUCTION_COORDINATOR, coordinator,
                 get("/api/v1/production-orders/" + draft.id())).path("lines").get(0).path("print");
         assertThat(print.path("minOrderQuantity").asInt()).as("its own").isEqualTo(500);

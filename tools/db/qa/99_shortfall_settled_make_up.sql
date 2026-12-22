@@ -171,7 +171,7 @@ SELECT pg_temp.expect_fail('a separate make-up is never "switched"',
 CREATE TEMP TABLE po AS SELECT * FROM ordering.production_order
  WHERE sales_order_id = (SELECT order_id FROM fx) AND delivery_batch_id = (SELECT delivery_batch_id FROM fx) LIMIT 1;
 UPDATE po SET id = gen_random_uuid(), code = 'PRD-20261212-9901', status = 'DRAFT', kind = 'MAKE_UP',
-              shortfall_card_id = (SELECT card_id FROM fx), sent_at = NULL, sent_by = NULL,
+              shortfall_card_id = (SELECT card_id FROM fx), sent_at = NULL, sent_by = NULL, workshop_name = NULL,
               production_started_at = NULL, expected_completion_date = NULL, acceptance_note = NULL, version = 0;
 CREATE TEMP TABLE pol AS SELECT * FROM ordering.production_order_line
  WHERE production_order_id = (SELECT id FROM ordering.production_order WHERE code <> 'PRD-20261212-9901'
@@ -186,13 +186,33 @@ SELECT pg_temp.expect_fail('a MAKE_UP makes no more cartons than its card misses
     $$INSERT INTO ordering.production_order SELECT * FROM po;
       INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku, cartons, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons, plate_set_id)
       SELECT id, production_order_id, order_line_id, sku, 3, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons, plate_set_id FROM pol$$);
-SELECT pg_temp.expect_ok('a MAKE_UP of the card''s missing cartons',
+-- V20270422000400: several production orders - one per workshop - may share a card, never more in all than it misses.
+SELECT pg_temp.expect_ok('a MAKE_UP of one of the card''s two missing cartons',
     $$INSERT INTO ordering.production_order SELECT * FROM po;
       INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku, cartons, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons, plate_set_id)
-      SELECT id, production_order_id, order_line_id, sku, 2, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons, plate_set_id FROM pol$$);
-SELECT pg_temp.expect_fail('one live MAKE_UP per card',
+      SELECT gen_random_uuid(), (SELECT id FROM po), order_line_id, sku, 1, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons, plate_set_id FROM pol$$);
+SELECT pg_temp.expect_fail('a second MAKE_UP over what the first leaves',
     $$UPDATE po SET id = gen_random_uuid(), code = 'PRD-20261212-9902';
-      INSERT INTO ordering.production_order SELECT * FROM po$$);
+      INSERT INTO ordering.production_order SELECT * FROM po;
+      INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku, cartons, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons, plate_set_id)
+      SELECT gen_random_uuid(), (SELECT id FROM po), order_line_id, sku, 2, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons, plate_set_id FROM pol$$);
+SELECT pg_temp.expect_ok('a second MAKE_UP of the other carton',
+    $$UPDATE po SET id = gen_random_uuid(), code = 'PRD-20261212-9902';
+      INSERT INTO ordering.production_order SELECT * FROM po;
+      INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku, cartons, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons, plate_set_id)
+      SELECT gen_random_uuid(), (SELECT id FROM po), order_line_id, sku, 1, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons, plate_set_id FROM pol$$);
+SELECT pg_temp.expect_fail('a third while both are open',
+    $$UPDATE po SET id = gen_random_uuid(), code = 'PRD-20261212-9903';
+      INSERT INTO ordering.production_order SELECT * FROM po;
+      INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku, cartons, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons, plate_set_id)
+      SELECT gen_random_uuid(), (SELECT id FROM po), order_line_id, sku, 1, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons, plate_set_id FROM pol$$);
+SELECT pg_temp.expect_ok('... but not once one was cancelled',
+    $$UPDATE ordering.production_order SET status = 'CANCELLED', cancelled_at = NOW(), cancelled_by = drawn_up_by,
+             cancellation_reason = 'QA' WHERE code = 'PRD-20261212-9902';
+      UPDATE po SET id = gen_random_uuid(), code = 'PRD-20261212-9903';
+      INSERT INTO ordering.production_order SELECT * FROM po;
+      INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku, cartons, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons, plate_set_id)
+      SELECT gen_random_uuid(), (SELECT id FROM po), order_line_id, sku, 1, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons, plate_set_id FROM pol$$);
 SELECT pg_temp.expect_fail('the card a MAKE_UP makes up is written once',
     format($$UPDATE ordering.production_order SET shortfall_card_id = NULL, kind = 'STANDARD' WHERE code = %L$$,
            'PRD-20261212-9901'));

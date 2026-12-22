@@ -1,91 +1,141 @@
 -- =============================================================================
--- The warehouse prints; there is no producer any more (owner decision 2026-12-22, ADR-0023; design
--- docs/superpowers/specs/2026-12-22-warehouse-prints-and-handover-design.md §5, §8). Modules: order (identity: the
--- permissions).
+-- A warehouse prints in its workshops; there is no producer any more (owner decisions 2026-12-22, ADR-0023; designs
+-- docs/superpowers/specs/2026-12-22-workshops-in-a-warehouse-design.md and, for the rest,
+-- 2026-12-22-warehouse-prints-and-handover-design.md §5, §8). Modules: order (identity: the permissions).
 --
--- The Production Coordinator chooses ONE warehouse for an order: it prints what the order lacks and ships it. So who
--- prints is no longer a record of its own - it is the production order's receiving warehouse - and the warehouse says
--- which print methods it can print:
+-- The Production Coordinator chooses ONE warehouse for an order: it prints what the order lacks and ships it. The
+-- printing is done by a workshop of that warehouse - an internal unit, never a partner: no address, channel or e-mail:
 --
---   warehouse_print_profile   a warehouse's standard lead time. Written when the coordinator declares it; a warehouse
---                             with no row has the default lead time and prints nothing.
---   warehouse_print_method    the methods it prints, each with the minimum order quantity and lead time it states.
+--   workshop                a workshop of one warehouse for good, with its standard lead time. A warehouse may have
+--                           several; one with none ACTIVE prints nothing.
+--   workshop_print_method   the methods it prints, each with the minimum order quantity and lead time it states.
 --
--- The rule changed with the owner: a warehouse prints ONLY what it declares (a producer declaring nothing printed every
--- method). A line whose design was approved before methods existed is printed anywhere, as before.
+-- A workshop prints ONLY what it declares (a producer declaring nothing printed every method). A warehouse prints a
+-- method when one of its ACTIVE workshops does, so two workshops together may print an order no one of them prints alone.
+-- A line whose design was approved before methods existed is printed by any active workshop.
 --
--- Rows: every warehouse there is declares every active method and every one an approved design was frozen on, so no order
--- under way is stopped by the new rule. A plate set is kept by the warehouse of the production order that made or moved
--- it last, else of the last one printed with it, else by the first active warehouse. Two live sets of a SKU that come to
--- stand in one warehouse (one per producer until now) become one: the set of more SKUs is kept - a shared set is not
--- given up for one of its SKUs - then the later made; the other is retired, and a set built on it is built on the one
--- kept. Production orders lose their producer; the slips already drawn keep its name on paper.
+-- Every production order names the workshop printing it, of its receiving warehouse (composite foreign key), and the name
+-- the workshop had when it was sent. The workshop keeps the plate sets it prints with.
+--
+-- Rows: every warehouse there is gets one workshop declaring every active method and every one an approved design was
+-- frozen on, so no order under way is stopped by the new rule; every production order gets its warehouse's. A plate set is
+-- kept by the workshop of the production order that made or moved it last, else of the last one printed with it, else of
+-- the first active warehouse. Two live sets of a SKU that come to stand in one workshop (one per producer until now)
+-- become one: the set of more SKUs is kept - a shared set is not given up for one of its SKUs - then the later made; the
+-- other is retired, and a set built on it is built on the one kept. Production orders lose their producer; the slips
+-- already drawn keep its name on paper.
 --
 -- Stated in the database: tg_pricing_request_producible (one ACTIVE warehouse prints every line of a request confirmed
--- feasible) and tg_production_order_printable (a production order is sent only to an ACTIVE warehouse that prints its lines);
--- WarehousePrintCapability states both, and refuses the choice of a warehouse that cannot print an order's lines.
+-- feasible), tg_production_order_printable (a production order is sent only to an ACTIVE workshop, of an ACTIVE warehouse,
+-- that prints its lines) and tg_workshop_kept; WarehousePrintCapability states the first two, and refuses the choice of a
+-- warehouse that cannot print an order's lines.
+--
+-- Several workshops may share one shortfall card's make-up: ux_production_order_make_up_live goes, and
+-- check_production_order_make_up_cartons counts every production order of the card.
 -- =============================================================================
 
--- 1. What a warehouse prints -----------------------------------------------------------------------------------------------
+-- 1. The workshops, and what they print ---------------------------------------------------------------------------------------
 
-CREATE TABLE ordering.warehouse_print_profile (
+CREATE TABLE ordering.workshop (
+    id                 UUID         NOT NULL,
     warehouse_id       UUID         NOT NULL,
+    code               VARCHAR(32)  NOT NULL,
+    name               VARCHAR(200) NOT NULL,
+    manager_name       VARCHAR(200),
+    manager_phone      VARCHAR(32),
     standard_lead_days INTEGER      NOT NULL DEFAULT 14,
+    status             VARCHAR(16)  NOT NULL DEFAULT 'ACTIVE',
     version            BIGINT       NOT NULL DEFAULT 0,
     created_at         TIMESTAMPTZ  NOT NULL,
     created_by         VARCHAR(100),
     last_modified_at   TIMESTAMPTZ,
     last_modified_by   VARCHAR(100),
-    CONSTRAINT pk_warehouse_print_profile PRIMARY KEY (warehouse_id),
-    CONSTRAINT fk_warehouse_print_profile_warehouse FOREIGN KEY (warehouse_id) REFERENCES warehouse.warehouse (id),
-    CONSTRAINT ck_warehouse_print_profile_lead_days CHECK (standard_lead_days BETWEEN 1 AND 365)
+    CONSTRAINT pk_workshop PRIMARY KEY (id),
+    CONSTRAINT uk_workshop_warehouse UNIQUE (id, warehouse_id),
+    CONSTRAINT uk_workshop_code UNIQUE (code),
+    CONSTRAINT fk_workshop_warehouse FOREIGN KEY (warehouse_id) REFERENCES warehouse.warehouse (id),
+    CONSTRAINT ck_workshop_code CHECK (code ~ '^[A-Z0-9][A-Z0-9_-]{1,31}$'),
+    CONSTRAINT ck_workshop_name CHECK (btrim(name) <> '' AND name = btrim(name)),
+    CONSTRAINT ck_workshop_lead_days CHECK (standard_lead_days BETWEEN 1 AND 365),
+    CONSTRAINT ck_workshop_status CHECK (status IN ('ACTIVE', 'INACTIVE'))
 );
 
-COMMENT ON TABLE ordering.warehouse_print_profile IS 'How a warehouse prints (owner 2026-12-22): kept by the Production Coordinator. A warehouse with no row has the default lead time and prints no method.';
-COMMENT ON COLUMN ordering.warehouse_print_profile.standard_lead_days IS 'Days from sending a production order to the goods in stock; the late warnings measure against it (17 §4.12, B44).';
+CREATE UNIQUE INDEX uk_workshop_name ON ordering.workshop (warehouse_id, lower(name));
 
-CREATE TABLE ordering.warehouse_print_method (
-    warehouse_id       UUID    NOT NULL,
+COMMENT ON TABLE ordering.workshop IS 'A workshop of a warehouse (owner 2026-12-22): prints the production orders given to it and keeps their plates. Kept by the Production Coordinator; never deleted, an INACTIVE one takes no new production order.';
+COMMENT ON COLUMN ordering.workshop.code IS 'Unique over the system, upper case; never changes.';
+COMMENT ON COLUMN ordering.workshop.manager_name IS 'Who runs it, printed on the production slip; free text, no account.';
+COMMENT ON COLUMN ordering.workshop.standard_lead_days IS 'Days from sending a production order to the goods in stock; the late warnings measure against it (17 §4.12, B44).';
+
+CREATE FUNCTION ordering.check_workshop_kept() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        RAISE EXCEPTION 'workshop %: workshops are kept - take it out of use instead', OLD.code
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'tg_workshop_kept';
+    END IF;
+    IF NEW.warehouse_id IS DISTINCT FROM OLD.warehouse_id OR NEW.code IS DISTINCT FROM OLD.code THEN
+        RAISE EXCEPTION 'workshop %: its warehouse and code never change', OLD.code
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'tg_workshop_kept';
+    END IF;
+    RETURN NEW;
+END
+$$;
+
+CREATE TRIGGER tg_workshop_kept BEFORE UPDATE OR DELETE ON ordering.workshop
+    FOR EACH ROW EXECUTE FUNCTION ordering.check_workshop_kept();
+
+CREATE TABLE ordering.workshop_print_method (
+    workshop_id        UUID    NOT NULL,
     print_method_id    UUID    NOT NULL,
     min_order_quantity INTEGER,
     lead_time_days     INTEGER,
-    CONSTRAINT pk_warehouse_print_method PRIMARY KEY (warehouse_id, print_method_id),
-    CONSTRAINT fk_warehouse_print_method_profile FOREIGN KEY (warehouse_id)
-        REFERENCES ordering.warehouse_print_profile (warehouse_id) ON DELETE CASCADE,
-    CONSTRAINT fk_warehouse_print_method_method FOREIGN KEY (print_method_id)
+    CONSTRAINT pk_workshop_print_method PRIMARY KEY (workshop_id, print_method_id),
+    CONSTRAINT fk_workshop_print_method_workshop FOREIGN KEY (workshop_id) REFERENCES ordering.workshop (id),
+    CONSTRAINT fk_workshop_print_method_method FOREIGN KEY (print_method_id)
         REFERENCES product.print_methods (id) ON DELETE RESTRICT,
-    CONSTRAINT ck_warehouse_print_method_min_order_quantity
+    CONSTRAINT ck_workshop_print_method_min_order_quantity
         CHECK (min_order_quantity IS NULL OR min_order_quantity > 0),
-    CONSTRAINT ck_warehouse_print_method_lead_time_days
+    CONSTRAINT ck_workshop_print_method_lead_time_days
         CHECK (lead_time_days IS NULL OR lead_time_days BETWEEN 1 AND 365)
 );
 
-CREATE INDEX ix_warehouse_print_method_method ON ordering.warehouse_print_method (print_method_id);
+CREATE INDEX ix_workshop_print_method_method ON ordering.workshop_print_method (print_method_id);
 
-COMMENT ON TABLE ordering.warehouse_print_method IS 'The print methods a warehouse prints; one not listed is not printed there (owner 2026-12-22).';
-COMMENT ON COLUMN ordering.warehouse_print_method.min_order_quantity IS 'The warehouse''s own minimum for the method, units; NULL = the method''s default. Shown, never a refusal.';
-COMMENT ON COLUMN ordering.warehouse_print_method.lead_time_days IS 'The warehouse''s own working days for the method, 1-365; NULL = the method''s default. Shown, never a refusal.';
+COMMENT ON TABLE ordering.workshop_print_method IS 'The print methods a workshop prints; one not listed is not printed there (owner 2026-12-22).';
+COMMENT ON COLUMN ordering.workshop_print_method.min_order_quantity IS 'The workshop''s own minimum for the method, units; NULL = the method''s default. Shown, never a refusal.';
+COMMENT ON COLUMN ordering.workshop_print_method.lead_time_days IS 'The workshop''s own working days for the method, 1-365; NULL = the method''s default. Shown, never a refusal.';
 
-INSERT INTO ordering.warehouse_print_profile (warehouse_id, created_at, created_by)
-SELECT w.id, now(), 'flyway' FROM warehouse.warehouse w;
+INSERT INTO ordering.workshop (id, warehouse_id, code, name, created_at, created_by)
+SELECT gen_random_uuid(), w.id, 'XI-' || w.prefix, left('Xưởng in ' || btrim(w.name), 200), now(), 'flyway'
+  FROM warehouse.warehouse w;
 
-INSERT INTO ordering.warehouse_print_method (warehouse_id, print_method_id)
-SELECT w.id, m.id FROM warehouse.warehouse w CROSS JOIN product.print_methods m
+INSERT INTO ordering.workshop_print_method (workshop_id, print_method_id)
+SELECT k.id, m.id FROM ordering.workshop k CROSS JOIN product.print_methods m
  WHERE m.status = 'ACTIVE' OR EXISTS (SELECT 1 FROM design.design_snapshot s WHERE s.print_method_code = m.code);
 
--- The one place SQL states the rule: a method frozen on no design (NULL) is printed anywhere.
-CREATE FUNCTION ordering.warehouse_prints(warehouse UUID, method_code VARCHAR) RETURNS boolean
+-- The two places SQL states the rule: a method frozen on no design (NULL) is printed by any workshop.
+CREATE FUNCTION ordering.workshop_prints(workshop UUID, method_code VARCHAR) RETURNS boolean
     LANGUAGE sql STABLE
     AS $$
     SELECT method_code IS NULL OR EXISTS (
-        SELECT 1 FROM ordering.warehouse_print_method m
+        SELECT 1 FROM ordering.workshop_print_method m
           JOIN product.print_methods pm ON pm.id = m.print_method_id
-         WHERE m.warehouse_id = warehouse AND pm.code = method_code)
+         WHERE m.workshop_id = workshop AND pm.code = method_code)
 $$;
 
-COMMENT ON FUNCTION ordering.warehouse_prints(UUID, VARCHAR) IS 'Whether a warehouse prints a method: only one it declares; a design with no method is printed anywhere. WarehousePrintProfile.prints states it in Java.';
+CREATE FUNCTION ordering.warehouse_prints(warehouse UUID, method_code VARCHAR) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+    SELECT EXISTS (SELECT 1 FROM ordering.workshop k
+                    WHERE k.warehouse_id = warehouse AND k.status = 'ACTIVE' AND ordering.workshop_prints(k.id, method_code))
+$$;
 
--- 2. The plates are kept by a warehouse ------------------------------------------------------------------------------------
+COMMENT ON FUNCTION ordering.workshop_prints(UUID, VARCHAR) IS 'Whether a workshop prints a method: only one it declares; a design with no method is printed by any. Workshop.prints states it in Java.';
+COMMENT ON FUNCTION ordering.warehouse_prints(UUID, VARCHAR) IS 'Whether a warehouse prints a method: one of its ACTIVE workshops does (WarehousePrintCapability). One with no active workshop prints nothing, a design with no method included.';
+
+-- 2. The plates are kept by a workshop -------------------------------------------------------------------------------------
 
 SET CONSTRAINTS ALL IMMEDIATE;
 
@@ -96,10 +146,10 @@ ALTER TABLE ordering.plate_set DROP CONSTRAINT fk_plate_set_holder;
 ALTER TABLE ordering.plate_set_change
     DROP CONSTRAINT fk_plate_set_change_holder_after,
     DROP CONSTRAINT fk_plate_set_change_holder_before;
-ALTER TABLE ordering.plate_set RENAME COLUMN holder_producer_id TO holder_warehouse_id;
+ALTER TABLE ordering.plate_set RENAME COLUMN holder_producer_id TO holder_workshop_id;
 
 UPDATE ordering.plate_set s
-   SET holder_warehouse_id = coalesce(
+   SET holder_workshop_id = (SELECT k.id FROM ordering.workshop k WHERE k.warehouse_id = coalesce(
            (SELECT po.receiving_warehouse_id FROM ordering.plate_set_change c
               JOIN ordering.production_order po ON po.id = c.production_order_id
              WHERE c.plate_set_id = s.id AND c.action IN ('MADE', 'TRANSFERRED')
@@ -108,33 +158,34 @@ UPDATE ordering.plate_set s
               JOIN ordering.production_order po ON po.id = l.production_order_id
              WHERE l.plate_set_id = s.id AND po.production_started_at IS NOT NULL
              ORDER BY po.production_started_at DESC, po.id DESC LIMIT 1),
-           (SELECT w.id FROM warehouse.warehouse w ORDER BY (w.status = 'ACTIVE') DESC, w.prefix LIMIT 1))
- WHERE s.holder_warehouse_id IS NOT NULL;
+           (SELECT w.id FROM warehouse.warehouse w ORDER BY (w.status = 'ACTIVE') DESC, w.prefix LIMIT 1)))
+ WHERE s.holder_workshop_id IS NOT NULL;
 
--- The history names the same keeper: the warehouse of the production order it names, else the set's.
+-- The history names the same keeper: the workshop of the production order it names, else the set's.
 UPDATE ordering.plate_set_change c
-   SET holder_after = CASE WHEN c.holder_after IS NOT NULL THEN coalesce((SELECT po.receiving_warehouse_id
-                             FROM ordering.production_order po WHERE po.id = c.production_order_id), s.holder_warehouse_id) END,
-       holder_before = CASE WHEN c.holder_before IS NOT NULL THEN s.holder_warehouse_id END
+   SET holder_after = CASE WHEN c.holder_after IS NOT NULL THEN coalesce((SELECT k.id FROM ordering.production_order po
+                             JOIN ordering.workshop k ON k.warehouse_id = po.receiving_warehouse_id
+                            WHERE po.id = c.production_order_id), s.holder_workshop_id) END,
+       holder_before = CASE WHEN c.holder_before IS NOT NULL THEN s.holder_workshop_id END
   FROM ordering.plate_set s
  WHERE s.id = c.plate_set_id AND num_nonnulls(c.holder_before, c.holder_after) > 0;
 
--- One live set per SKU and warehouse: the one of more SKUs stays, then the one made later (the greater id between two of
+-- One live set per SKU and workshop: the one of more SKUs stays, then the one made later (the greater id between two of
 -- one day).
 CREATE TEMP TABLE merged_plate_set ON COMMIT DROP AS
 WITH live AS (
-    SELECT s.id, s.holder_warehouse_id, s.made_on, array_agg(k.sku) AS skus
+    SELECT s.id, s.holder_workshop_id, s.made_on, array_agg(k.sku) AS skus
       FROM ordering.plate_set s JOIN ordering.plate_set_sku k ON k.plate_set_id = s.id
-     WHERE s.status = 'IN_USE' AND s.holder_warehouse_id IS NOT NULL
+     WHERE s.status = 'IN_USE' AND s.holder_workshop_id IS NOT NULL
      GROUP BY s.id
 )
 SELECT DISTINCT ON (s.id) s.id, o.id AS kept_id
-  FROM live s JOIN live o ON o.id <> s.id AND o.holder_warehouse_id = s.holder_warehouse_id AND o.skus && s.skus
+  FROM live s JOIN live o ON o.id <> s.id AND o.holder_workshop_id = s.holder_workshop_id AND o.skus && s.skus
                          AND (cardinality(o.skus), o.made_on, o.id) > (cardinality(s.skus), s.made_on, s.id)
  ORDER BY s.id, cardinality(o.skus) DESC, o.made_on DESC, o.id DESC;
 
 INSERT INTO ordering.plate_set_change (id, plate_set_id, action, note, changed_at)
-SELECT gen_random_uuid(), m.id, 'RETIRED', 'Hai bộ khuôn của cùng SKU nay ở cùng một kho: giữ một bộ', now()
+SELECT gen_random_uuid(), m.id, 'RETIRED', 'Hai bộ khuôn của cùng SKU nay ở cùng một xưởng: giữ một bộ', now()
   FROM merged_plate_set m;
 
 UPDATE ordering.plate_set s
@@ -160,29 +211,48 @@ UPDATE ordering.production_order_line l
 SET CONSTRAINTS ALL IMMEDIATE;
 
 ALTER TABLE ordering.plate_set
-    ADD CONSTRAINT fk_plate_set_holder FOREIGN KEY (holder_warehouse_id) REFERENCES warehouse.warehouse (id) ON DELETE RESTRICT;
+    ADD CONSTRAINT fk_plate_set_holder FOREIGN KEY (holder_workshop_id) REFERENCES ordering.workshop (id) ON DELETE RESTRICT;
 ALTER TABLE ordering.plate_set_change
-    ADD CONSTRAINT fk_plate_set_change_holder_after FOREIGN KEY (holder_after) REFERENCES warehouse.warehouse (id),
-    ADD CONSTRAINT fk_plate_set_change_holder_before FOREIGN KEY (holder_before) REFERENCES warehouse.warehouse (id);
+    ADD CONSTRAINT fk_plate_set_change_holder_after FOREIGN KEY (holder_after) REFERENCES ordering.workshop (id),
+    ADD CONSTRAINT fk_plate_set_change_holder_before FOREIGN KEY (holder_before) REFERENCES ordering.workshop (id);
 
 ALTER TABLE ordering.plate_set_change ENABLE TRIGGER USER;
 ALTER TABLE ordering.plate_set ENABLE TRIGGER USER;
 
-COMMENT ON COLUMN ordering.plate_set.holder_warehouse_id IS 'The warehouse of the first production order printing with the set that went into production; changed only by a transfer. Null while NOT_MADE and for a PER_RUN set.';
-COMMENT ON COLUMN ordering.plate_set.base_set_id IS 'The set whose other plates this one prints with: a PARTIAL set''s base (its parent SKU''s set), kept by every set made from it - a remake, new plates at another warehouse. NULL for a whole set, the full set included. Changes only to that base''s remake (owner decision D3, tg_plate_set_base_adopted).';
-COMMENT ON COLUMN ordering.plate_set.cause IS 'Why the set was made. REMAKE_PRODUCER keeps its old name: made again at another warehouse than the one keeping the set, borne by the company.';
-COMMENT ON CONSTRAINT ck_plate_set_company_borne ON ordering.plate_set IS 'The company bears the workshop''s and another warehouse''s remakes (REMAKE_WORKSHOP, REMAKE_PRODUCER), may bear an expired set''s remake, and bears any other set only after the order carrying its making was cancelled keeping nothing (borne_reason, SOAT-CODE-14 M3).';
+COMMENT ON COLUMN ordering.plate_set.holder_workshop_id IS 'The workshop of the first production order printing with the set that went into production; changed only by a transfer. Null while NOT_MADE and for a PER_RUN set.';
+COMMENT ON COLUMN ordering.plate_set.base_set_id IS 'The set whose other plates this one prints with: a PARTIAL set''s base (its parent SKU''s set), kept by every set made from it - a remake, new plates at another workshop. NULL for a whole set, the full set included. Changes only to that base''s remake (owner decision D3, tg_plate_set_base_adopted).';
+COMMENT ON COLUMN ordering.plate_set.cause IS 'Why the set was made. REMAKE_PRODUCER keeps its old name: made again at another workshop than the one keeping the set, borne by the company.';
+COMMENT ON CONSTRAINT ck_plate_set_company_borne ON ordering.plate_set IS 'The company bears a workshop''s mistakes and another workshop''s remakes (REMAKE_WORKSHOP, REMAKE_PRODUCER), may bear an expired set''s remake, and bears any other set only after the order carrying its making was cancelled keeping nothing (borne_reason, SOAT-CODE-14 M3).';
 
--- 3. A production order is printed where it is received ---------------------------------------------------------------------
+-- 3. A production order is printed by a workshop of the warehouse it is received in -----------------------------------------------
 
 ALTER TABLE ordering.production_order DROP COLUMN producer_id;
+ALTER TABLE ordering.production_order
+    ADD COLUMN workshop_id   UUID,
+    ADD COLUMN workshop_name VARCHAR(200);
 
-COMMENT ON TABLE ordering.production_order IS 'What a warehouse prints for one delivery batch of a confirmed order of a contract (kltn-docs 17 §4.3, §5.3): drawn up and sent by the Production Coordinator, printed at and received into the order''s shipping warehouse. approved_*, submitted_at and PENDING_APPROVAL are history from before 2026-11-20.';
-COMMENT ON COLUMN ordering.production_order.receiving_warehouse_id IS 'The order''s shipping warehouse: it prints the goods and receives them (owner 2026-12-22).';
+ALTER TABLE ordering.production_order DISABLE TRIGGER USER;
+UPDATE ordering.production_order p
+   SET workshop_id = k.id, workshop_name = CASE WHEN p.sent_at IS NOT NULL THEN k.name END
+  FROM ordering.workshop k WHERE k.warehouse_id = p.receiving_warehouse_id;
+SET CONSTRAINTS ALL IMMEDIATE;
+ALTER TABLE ordering.production_order ENABLE TRIGGER USER;
+
+ALTER TABLE ordering.production_order
+    ALTER COLUMN workshop_id SET NOT NULL,
+    ADD CONSTRAINT fk_production_order_workshop FOREIGN KEY (workshop_id, receiving_warehouse_id)
+        REFERENCES ordering.workshop (id, warehouse_id),
+    ADD CONSTRAINT ck_production_order_workshop_name CHECK ((sent_at IS NULL) = (workshop_name IS NULL));
+CREATE INDEX ix_production_order_workshop ON ordering.production_order (workshop_id);
+
+COMMENT ON TABLE ordering.production_order IS 'What a warehouse prints for one delivery batch of a confirmed order of a contract (kltn-docs 17 §4.3, §5.3): drawn up and sent by the Production Coordinator, printed by a workshop of the order''s shipping warehouse and received into that warehouse. approved_*, submitted_at and PENDING_APPROVAL are history from before 2026-11-20.';
+COMMENT ON COLUMN ordering.production_order.receiving_warehouse_id IS 'The order''s shipping warehouse: one of its workshops prints the goods, and it receives them (owner 2026-12-22).';
+COMMENT ON COLUMN ordering.production_order.workshop_id IS 'The workshop printing it, always of the receiving warehouse; chosen by the Production Coordinator, fixed once sent.';
+COMMENT ON COLUMN ordering.production_order.workshop_name IS 'The workshop''s name when it was sent, kept as written: what the documents of the order say.';
 COMMENT ON COLUMN ordering.production_order.expected_completion_date IS 'The day the goods are expected printed (17 §4.3 step 8), from ACCEPTED on; AT_RISK when after need_by_date.';
 COMMENT ON COLUMN ordering.production_order.sent_by IS 'Who sent it to be printed (17 §4.3 step 7); set exactly when sent_at is. For the orders sent before 2026-11-20, the Sales Manager who approved it.';
 COMMENT ON COLUMN ordering.production_order.acceptance_note IS 'What the coordinator noted with the acceptance (optional, 17 §4.3 step 8), from ACCEPTED on; written once.';
-COMMENT ON COLUMN ordering.production_order_line.plate_set_id IS 'KE-HOACH 3.11: the plate set the line prints with, chosen when the line is drawn up (the set kept at the order''s warehouse first); changed only until the order goes into production.';
+COMMENT ON COLUMN ordering.production_order_line.plate_set_id IS 'KE-HOACH 3.11: the plate set the line prints with, chosen when the line is drawn up (the set kept by the order''s workshop first); changed only until the order goes into production.';
 
 -- 4. The functions that named a producer -------------------------------------------------------------------------------------
 
@@ -243,6 +313,15 @@ BEGIN
         IF OLD.status NOT IN ('DRAFT', 'PENDING_APPROVAL')
             AND NEW.receiving_warehouse_id IS DISTINCT FROM OLD.receiving_warehouse_id THEN
             RAISE EXCEPTION 'production order %: sent, it is received where it was sent to', OLD.code
+                USING ERRCODE = 'check_violation';
+        END IF;
+        -- The workshop printing it is chosen until it is sent; the name it had then is written with the sending, once.
+        IF OLD.status NOT IN ('DRAFT', 'PENDING_APPROVAL') AND NEW.workshop_id IS DISTINCT FROM OLD.workshop_id THEN
+            RAISE EXCEPTION 'production order %: sent, its workshop does not change', OLD.code
+                USING ERRCODE = 'check_violation';
+        END IF;
+        IF OLD.workshop_name IS NOT NULL AND NEW.workshop_name IS DISTINCT FROM OLD.workshop_name THEN
+            RAISE EXCEPTION 'production order %: the name its workshop had when it was sent is kept as written', OLD.code
                 USING ERRCODE = 'check_violation';
         END IF;
     END IF;
@@ -367,12 +446,12 @@ DECLARE
     keeper UUID;
 BEGIN
     PERFORM pg_advisory_xact_lock(hashtextextended('plate-set:' || sku_code, 0));
-    SELECT s.holder_warehouse_id INTO keeper
+    SELECT s.holder_workshop_id INTO keeper
       FROM ordering.plate_set_sku p JOIN ordering.plate_set s ON s.id = p.plate_set_id
-     WHERE p.sku = sku_code AND s.status <> 'RETIRED' AND s.holder_warehouse_id IS NOT NULL
-     GROUP BY s.holder_warehouse_id HAVING count(*) > 1 LIMIT 1;
+     WHERE p.sku = sku_code AND s.status <> 'RETIRED' AND s.holder_workshop_id IS NOT NULL
+     GROUP BY s.holder_workshop_id HAVING count(*) > 1 LIMIT 1;
     IF FOUND THEN
-        RAISE EXCEPTION 'SKU %: two live plate sets kept at warehouse %', sku_code, keeper
+        RAISE EXCEPTION 'SKU %: two live plate sets kept at workshop %', sku_code, keeper
             USING ERRCODE = 'check_violation', CONSTRAINT = 'tg_plate_set_sku_unique_live';
     END IF;
     IF (SELECT count(*) FROM ordering.plate_set_sku p JOIN ordering.plate_set s ON s.id = p.plate_set_id
@@ -457,7 +536,7 @@ BEGIN
         RAISE EXCEPTION 'plate set %: the cost is corrected only while NOT_MADE or made for every run, or entered for '
             'the first time', NEW.id USING ERRCODE = 'check_violation', CONSTRAINT = 'tg_plate_set_transition';
     END IF;
-    IF NEW.holder_warehouse_id IS DISTINCT FROM OLD.holder_warehouse_id
+    IF NEW.holder_workshop_id IS DISTINCT FROM OLD.holder_workshop_id
        AND NOT (OLD.status = 'IN_USE' AND NEW.status = 'IN_USE')
        AND NOT (OLD.status = 'NOT_MADE' AND NEW.status = 'IN_USE') THEN
         RAISE EXCEPTION 'plate set %: the keeper changes when the set is made or transferred while in use', NEW.id
@@ -520,7 +599,7 @@ BEGIN
     IF NEW.status = 'RETIRED' AND OLD.status <> 'RETIRED' THEN
         wanted := wanted || 'RETIRED'::TEXT;
     END IF;
-    IF OLD.status = 'IN_USE' AND NEW.holder_warehouse_id IS DISTINCT FROM OLD.holder_warehouse_id THEN
+    IF OLD.status = 'IN_USE' AND NEW.holder_workshop_id IS DISTINCT FROM OLD.holder_workshop_id THEN
         wanted := wanted || 'TRANSFERRED'::TEXT;
     END IF;
     IF NEW.cost IS DISTINCT FROM OLD.cost THEN
@@ -583,14 +662,18 @@ BEGIN
         RAISE EXCEPTION 'production order %: its warehouse is not active', NEW.code
             USING ERRCODE = 'check_violation', CONSTRAINT = 'tg_production_order_printable';
     END IF;
+    IF NOT EXISTS (SELECT 1 FROM ordering.workshop k WHERE k.id = NEW.workshop_id AND k.status = 'ACTIVE') THEN
+        RAISE EXCEPTION 'production order %: its workshop is not active', NEW.code
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'tg_production_order_printable';
+    END IF;
     SELECT l.sku, s.print_method_code INTO unprintable
       FROM ordering.production_order_line l
       JOIN design.design_snapshot s ON s.id = l.design_snapshot_id
      WHERE l.production_order_id = NEW.id
-       AND NOT ordering.warehouse_prints(NEW.receiving_warehouse_id, s.print_method_code)
+       AND NOT ordering.workshop_prints(NEW.workshop_id, s.print_method_code)
      ORDER BY l.sku LIMIT 1;
     IF FOUND THEN
-        RAISE EXCEPTION 'production order %: its warehouse does not print method % of SKU %', NEW.code,
+        RAISE EXCEPTION 'production order %: its workshop does not print method % of SKU %', NEW.code,
             unprintable.print_method_code, unprintable.sku
             USING ERRCODE = 'check_violation', CONSTRAINT = 'tg_production_order_printable';
     END IF;
@@ -598,22 +681,70 @@ BEGIN
 END
 $$;
 
-COMMENT ON FUNCTION ordering.check_production_order_printable() IS 'A production order is sent only to an ACTIVE warehouse that prints every line of it (owner 2026-12-22); ProductionOrderService.send refuses it first (WAREHOUSE_CANNOT_PRINT).';
+COMMENT ON FUNCTION ordering.check_production_order_printable() IS 'A production order is sent only to an ACTIVE workshop, of an ACTIVE warehouse, that prints every line of it (owner 2026-12-22); ProductionOrderService.send refuses it first (WORKSHOP_INACTIVE, WORKSHOP_CANNOT_PRINT).';
 
 CREATE TRIGGER tg_production_order_printable BEFORE UPDATE OF status ON ordering.production_order
     FOR EACH ROW WHEN (OLD.status = 'DRAFT' AND NEW.status = 'SENT')
     EXECUTE FUNCTION ordering.check_production_order_printable();
 
--- 5. The producers go ---------------------------------------------------------------------------------------------------------
+-- 5. Several production orders may share one make-up ---------------------------------------------------------------------------
+--
+-- "One live production order per card" (V20270401001200) kept a make-up from being made twice. With several workshops - and
+-- after one closed short - the card needs more than one, so what is counted is the cartons: every production order of the card,
+-- an open one for what it orders, a CLOSED one for what it brought, a CANCELLED one for nothing, never more in all than
+-- the card misses.
+
+DROP INDEX ordering.ux_production_order_make_up_live;
+CREATE INDEX ix_production_order_shortfall_card ON ordering.production_order (shortfall_card_id)
+    WHERE shortfall_card_id IS NOT NULL;
+
+CREATE OR REPLACE FUNCTION ordering.check_production_order_make_up_cartons() RETURNS trigger
+    LANGUAGE plpgsql AS
+$$
+DECLARE
+    the_order UUID;
+    po        RECORD;
+    over      TEXT;
+BEGIN
+    IF TG_TABLE_NAME = 'production_order' THEN
+        the_order := NEW.id;
+    ELSE
+        the_order := NEW.production_order_id;
+    END IF;
+    SELECT p.code, p.shortfall_card_id INTO po FROM ordering.production_order p WHERE p.id = the_order;
+    IF po.shortfall_card_id IS NULL THEN
+        RETURN NULL;
+    END IF;
+    SELECT string_agg(format('%s: %s carton(s), %s missing', made.sku, made.cartons, made.missing), '; ')
+      INTO over
+      FROM (SELECT l.sku, sum(CASE p.status WHEN 'CANCELLED' THEN 0 WHEN 'CLOSED' THEN l.received_cartons
+                                            ELSE l.cartons END) AS cartons,
+                   coalesce(max(cl.missing_cartons), 0) AS missing
+              FROM ordering.production_order p
+              JOIN ordering.production_order_line l ON l.production_order_id = p.id
+              LEFT JOIN ordering.delivery_shortfall_card_line cl
+                     ON cl.card_id = p.shortfall_card_id AND cl.order_line_id = l.order_line_id
+             WHERE p.shortfall_card_id = po.shortfall_card_id
+             GROUP BY l.order_line_id, l.sku) made
+     WHERE made.cartons > made.missing;
+    IF over IS NOT NULL THEN
+        RAISE EXCEPTION 'production order %: the production orders of a make-up make no more cartons than its card misses: %',
+            po.code, over USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+-- 6. The producers go ---------------------------------------------------------------------------------------------------------
 
 DROP TABLE ordering.producer_print_method;
 DROP TABLE ordering.producer;
 
--- 6. Permissions: sales-producers becomes warehouse-print-profiles --------------------------------------------------------------
+-- 7. Permissions: sales-producers becomes workshops -------------------------------------------------------------------------------
 --
--- READ and UPDATE keep their holders under the new name. There is nothing to create (the list is the warehouses) and no
--- screen of its own to open, so CREATE and VIEW_PAGE go. address-suggestions:READ was given to the Production Coordinator
--- only to enter a producer's address (V20270421009500): taken back from every role that enters no address.
+-- READ, CREATE and UPDATE keep their holders under the new name; VIEW_PAGE, which only opened the producers' screen, goes.
+-- address-suggestions:READ was given to the Production Coordinator only to enter a producer's address (V20270421009500): taken
+-- back from every role that enters no address.
 
 UPDATE identity.app_role r
    SET version = r.version + 1, last_modified_at = now(), last_modified_by = 'flyway'
@@ -631,11 +762,12 @@ DELETE FROM identity.role_permission rp
                                       'sales-order-addresses:UPDATE')
                            OR q.resource = 'warehouses' AND q.action IN ('CREATE', 'UPDATE')));
 
-DELETE FROM identity.permission WHERE code IN ('sales-producers:CREATE', 'sales-producers:VIEW_PAGE');
+DELETE FROM identity.permission WHERE code = 'sales-producers:VIEW_PAGE';
 
 UPDATE identity.permission
-   SET code = 'warehouse-print-profiles:' || action, resource = 'warehouse-print-profiles',
-       description = CASE action WHEN 'READ' THEN 'See which print methods each warehouse prints and its lead time'
-                                 ELSE 'Declare which print methods a warehouse prints and its lead time' END,
+   SET code = 'workshops:' || action, resource = 'workshops',
+       description = CASE action WHEN 'READ' THEN 'See the workshops of each warehouse, what they print and their lead time'
+                                 WHEN 'CREATE' THEN 'Add a workshop to a warehouse'
+                                 ELSE 'Change a workshop, take it out of use or back into use' END,
        last_modified_at = now(), last_modified_by = 'flyway'
  WHERE resource = 'sales-producers';

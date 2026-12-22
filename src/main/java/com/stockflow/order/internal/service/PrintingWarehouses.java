@@ -57,9 +57,10 @@ class PrintingWarehouses {
         }
         Map<UUID, String> methods = lineMethods.methodsOf(request.lines().stream()
                 .map(PricingRequestLine::designSnapshotId).distinct().toList());
+        // A line with no method is one of them only while no warehouse has a workshop in use at all.
+        List<PricingRequestLine> nowhere = request.lines().stream().filter(l -> byLine.get(l.id()).isEmpty()).toList();
         List<PricingRequestLine> withMethod = request.lines().stream()
                 .filter(l -> methods.containsKey(l.designSnapshotId())).toList();
-        List<PricingRequestLine> nowhere = withMethod.stream().filter(l -> byLine.get(l.id()).isEmpty()).toList();
         return new Capable(byLine, (nowhere.isEmpty() ? withMethod : nowhere).stream()
                 .map(l -> new PricingRequest.Unprintable(l.id(), methods.get(l.designSnapshotId()))).toList());
     }

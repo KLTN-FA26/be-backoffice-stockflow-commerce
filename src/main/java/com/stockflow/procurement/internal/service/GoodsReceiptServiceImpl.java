@@ -836,7 +836,10 @@ class GoodsReceiptServiceImpl implements GoodsReceipts {
                     names.get(r.confirmedBy()), r.closedAt(), r.receiptType(), r.productionOrderId(),
                     production == null ? null : production.code(),
                     linesOf.getOrDefault(r.id(), List.of()).stream().mapToInt(id -> cartonsOf.getOrDefault(id, 0))
-                            .sum(), handedOver.getOrDefault(r.id(), 0));
+                            .sum(), handedOver.getOrDefault(r.id(), 0),
+                    production == null ? null : production.workshop().id(),
+                    production == null ? null : production.workshop().code(),
+                    production == null ? null : production.workshop().name());
         }));
     }
 
@@ -959,7 +962,10 @@ class GoodsReceiptServiceImpl implements GoodsReceipts {
                 names.get(receipt.receivedBy()), receipt.confirmedAt(), receipt.confirmedBy(),
                 names.get(receipt.confirmedBy()), receipt.closedAt(), lines, GoodsReceiptType.PRODUCTION,
                 receipt.productionOrderId(), production == null ? null : production.code(),
-                production == null ? null : production.status(), handover(receipt, production));
+                production == null ? null : production.status(), handover(receipt, production),
+                production == null ? null : production.workshop().id(),
+                production == null ? null : production.workshop().code(),
+                production == null ? null : production.workshop().name());
     }
 
     /** What was handed over with the receipt, against what it counts: a line not counted yet has no receipt line. */

@@ -66,9 +66,11 @@ SELECT pg_temp.expect_true('RS13 the capacity board is no longer Sales''',
         = ARRAY['PRODUCTION_COORDINATOR', 'SALES_MANAGER', 'SYSTEM_ADMIN', 'WAREHOUSE_MANAGER']
     AND pg_temp.holders('warehouse-capacity:VIEW_PAGE')
         = ARRAY['PRODUCTION_COORDINATOR', 'SALES_MANAGER', 'SYSTEM_ADMIN', 'WAREHOUSE_MANAGER']);
-SELECT pg_temp.expect_true('RS14 Sales do not read what the warehouses print',
-    pg_temp.holders('warehouse-print-profiles:READ')
-        = ARRAY['PRODUCTION_COORDINATOR', 'SALES_MANAGER', 'SYSTEM_ADMIN', 'WAREHOUSE_MANAGER']);
+SELECT pg_temp.expect_true('RS14 Sales do not read the workshops',
+    pg_temp.holders('workshops:READ')
+        = ARRAY['PRODUCTION_COORDINATOR', 'SALES_MANAGER', 'SYSTEM_ADMIN', 'WAREHOUSE_MANAGER']
+    AND pg_temp.holders('workshops:CREATE') = ARRAY['PRODUCTION_COORDINATOR', 'SYSTEM_ADMIN']
+    AND pg_temp.holders('workshops:UPDATE') = ARRAY['PRODUCTION_COORDINATOR', 'SYSTEM_ADMIN']);
 -- Sales' product writes went with V20270316000100 (kltn-docs 01 §5, chốt lại 2026-12-04): they read products only.
 SELECT pg_temp.expect_true('RS15 kept on purpose: Sales'' product reads, production progress and lot traces',
     'SALES_STAFF' = ANY (pg_temp.holders('product-products:READ'))

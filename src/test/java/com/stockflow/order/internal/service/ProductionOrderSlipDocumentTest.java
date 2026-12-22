@@ -38,7 +38,8 @@ class ProductionOrderSlipDocumentTest {
     private static ProductionOrderSlipDocument.Facts facts(List<ProductionOrderSlipDocument.SlipLine> lines) {
         return new ProductionOrderSlipDocument.Facts("PRD-20261110-0007", Instant.parse("2026-11-10T03:15:00Z"),
                 "CÔNG TY TNHH SẢN XUẤT BAO BÌ AN PHÁT",
-                "Kho Hồ Chí Minh", "12 Nguyễn Huệ, TP HCM", LocalDate.of(2026, 11, 30), true, "Giao trước 10 giờ",
+                "Kho Hồ Chí Minh", "12 Nguyễn Huệ, TP HCM", "Xưởng in Hồ Chí Minh", "Trần Quản Đốc", "0901 234 567",
+                LocalDate.of(2026, 11, 30), true, "Giao trước 10 giờ",
                 "Nguyễn Văn Điều Phối", "dieuphoi@stockflow.vn", lines);
     }
 
@@ -97,7 +98,7 @@ class ProductionOrderSlipDocumentTest {
     @DisplayName("what is not recorded is left out - no null, no empty label, no dangling separator")
     void missingPartsAreLeftOut() throws Exception {
         var plain = new ProductionOrderSlipDocument.Facts("PRD-20261110-0008", Instant.parse("2026-11-10T03:15:00Z"),
-                " ", "Kho HCM", null, LocalDate.of(2026, 12, 1), false, null, "A", null,
+                " ", "Kho HCM", null, "Xưởng in", null, null, LocalDate.of(2026, 12, 1), false, null, "A", null,
                 List.of(line("CUP-1", null, null)));
         String text = text(document.render(plain)).replaceAll("\\s+", " ");
         assertThat(text)

@@ -45,6 +45,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class ProductionOrderDispatchIntegrationTest extends ProductionOrderDispatchFixtures {
 
     @Autowired SellerProperties seller;
+    @Autowired com.stockflow.order.internal.domain.WorkshopRepository workshops;
 
     // ---- scenarios --------------------------------------------------------------------------------------------------
 
@@ -160,7 +161,7 @@ class ProductionOrderDispatchIntegrationTest extends ProductionOrderDispatchFixt
         ProductionOrder draft = drafted();
         String key;
         try (ProductionOrderDispatch.PreparedSlip slip = dispatch.prepareSlip(reread(draft.id()),
-                Instant.now())) {
+                workshops.find(draft.workshopId()).orElseThrow(), Instant.now())) {
             key = slip.storageKey();
             assertThat(storage.exists(key)).isTrue();
             try (PDDocument doc = Loader.loadPDF(bytes(key))) {

@@ -39,6 +39,7 @@ import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.PrintSamples;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.TestPdfs;
+import com.stockflow.support.WarehousePrints;
 import com.stockflow.support.WithCurrentUser;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
@@ -275,7 +276,7 @@ class AwaitingStockIntegrationTest {
     }
 
     private ProductionOrder drawUp(UUID orderId, int batchSeq) {
-        return productionOrders.drawUp(orderId, batchSeq, coordinator);
+        return productionOrders.drawUp(orderId, batchSeq, ProductionOrderService.WorkshopChoice.NONE, coordinator);
     }
 
     /** Drawn up and sent by the coordinator: SENT. */

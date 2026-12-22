@@ -133,7 +133,7 @@ class ReplacementProductionOrderIntegrationTest {
                 .as("the damaged carton's hold was given up with it: the order is short of one carton again")
                 .containsOnly(1);
 
-        ProductionOrder replacement = productionOrders.drawUpReplacement(goods.productionOrderId(), Set.of(damaged), coordinator);
+        ProductionOrder replacement = productionOrders.drawUpReplacement(goods.productionOrderId(), Set.of(damaged), null, coordinator);
 
         assertThat(replacement.kind()).isEqualTo(ProductionOrderKind.REPLACEMENT);
         assertThat(replacement.status()).isEqualTo(ProductionOrderStatus.DRAFT);
@@ -165,10 +165,10 @@ class ReplacementProductionOrderIntegrationTest {
     void detailLinksAndCounts() {
         UUID damaged = writeOff(lpns.getFirst(), StockAdjustmentReason.DAMAGED);
         ProductionOrder cancelled = productionOrders.drawUpReplacement(goods.productionOrderId(), Set.of(damaged),
-                coordinator);
+                null, coordinator);
         productionOrders.cancel(cancelled.id(), cancelled.version(), "Made up otherwise", coordinator);
         ProductionOrder live = productionOrders.drawUpReplacement(goods.productionOrderId(), Set.of(damaged),
-                coordinator);
+                null, coordinator);
         var original = productionOrders.detail(goods.productionOrderId());
 
         var names = labels.of(List.of(original.order(), live), null);
@@ -205,14 +205,14 @@ class ReplacementProductionOrderIntegrationTest {
     void aWriteOffIsMadeUpOnce() {
         UUID damaged = writeOff(lpns.getFirst(), StockAdjustmentReason.DAMAGED);
         ProductionOrder first = productionOrders.drawUpReplacement(goods.productionOrderId(), Set.of(damaged),
-                coordinator);
+                null, coordinator);
 
         assertThat(codeOf(() -> productionOrders.drawUpReplacement(goods.productionOrderId(), Set.of(damaged),
-                coordinator))).isEqualTo(ErrorCode.PRODUCTION_ORDER_WRITE_OFF_MADE_UP);
+                null, coordinator))).isEqualTo(ErrorCode.PRODUCTION_ORDER_WRITE_OFF_MADE_UP);
 
         productionOrders.cancel(first.id(), first.version(), "Made up otherwise", coordinator);
         ProductionOrder second = productionOrders.drawUpReplacement(goods.productionOrderId(), Set.of(damaged),
-                coordinator);
+                null, coordinator);
         assertThat(second.replacement().orElseThrow().writeOffs()).extracting(ProductionOrder.WriteOff::adjustmentId)
                 .containsExactly(damaged);
     }
@@ -225,12 +225,12 @@ class ReplacementProductionOrderIntegrationTest {
                 AdjustmentDirection.WRITE_OFF, StockAdjustmentReason.DAMAGED, null, clerk));
 
         assertThat(codeOf(() -> productionOrders.drawUpReplacement(goods.productionOrderId(), Set.of(other),
-                coordinator))).as("another reason").isEqualTo(ErrorCode.PRODUCTION_ORDER_WRITE_OFF_INVALID);
+                null, coordinator))).as("another reason").isEqualTo(ErrorCode.PRODUCTION_ORDER_WRITE_OFF_INVALID);
         assertThat(codeOf(() -> productionOrders.drawUpReplacement(goods.productionOrderId(),
-                Set.of(pending.adjustmentId()), coordinator))).as("not yet approved")
+                Set.of(pending.adjustmentId()), null, coordinator))).as("not yet approved")
                 .isEqualTo(ErrorCode.PRODUCTION_ORDER_WRITE_OFF_INVALID);
         assertThat(codeOf(() -> productionOrders.drawUpReplacement(goods.productionOrderId(),
-                Set.of(UUID.randomUUID()), coordinator))).as("no such write-off")
+                Set.of(UUID.randomUUID()), null, coordinator))).as("no such write-off")
                 .isEqualTo(ErrorCode.PRODUCTION_ORDER_WRITE_OFF_INVALID);
     }
 
@@ -239,11 +239,11 @@ class ReplacementProductionOrderIntegrationTest {
     void notWhenNothingIsShort() {
         UUID damaged = writeOff(lpns.getFirst(), StockAdjustmentReason.DAMAGED);
         // What the write-off left short is covered by an ordinary production order drawn up first.
-        ProductionOrder standard = productionOrders.drawUp(goods.salesOrderId(), 1, coordinator);
+        ProductionOrder standard = productionOrders.drawUp(goods.salesOrderId(), 1, ProductionOrderService.WorkshopChoice.NONE, coordinator);
         assertThat(standard.kind()).isEqualTo(ProductionOrderKind.STANDARD);
 
         assertThat(codeOf(() -> productionOrders.drawUpReplacement(goods.productionOrderId(), Set.of(damaged),
-                coordinator))).isEqualTo(ErrorCode.PRODUCTION_ORDER_NOTHING_SHORT);
+                null, coordinator))).isEqualTo(ErrorCode.PRODUCTION_ORDER_NOTHING_SHORT);
     }
 
     @Test
@@ -252,7 +252,7 @@ class ReplacementProductionOrderIntegrationTest {
         // Two cartons short: one written off, one more left short by giving its hold up as well.
         UUID damaged = writeOff(lpns.getFirst(), StockAdjustmentReason.DAMAGED);
         writeOff(lpns.get(1), StockAdjustmentReason.OTHER);
-        ProductionOrder replacement = productionOrders.drawUpReplacement(goods.productionOrderId(), Set.of(damaged), coordinator);
+        ProductionOrder replacement = productionOrders.drawUpReplacement(goods.productionOrderId(), Set.of(damaged), null, coordinator);
         ProductionOrder.Line line = replacement.lines().getFirst();
 
         assertThat(codeOf(() -> productionOrders.edit(replacement.id(), replacement.version(),
@@ -266,7 +266,7 @@ class ReplacementProductionOrderIntegrationTest {
             + "by a replacement of the replacement")
     void aReplacementOfAReplacement() {
         UUID damaged = writeOff(lpns.getFirst(), StockAdjustmentReason.DAMAGED);
-        ProductionOrder replacement = productionOrders.drawUpReplacement(goods.productionOrderId(), Set.of(damaged), coordinator);
+        ProductionOrder replacement = productionOrders.drawUpReplacement(goods.productionOrderId(), Set.of(damaged), null, coordinator);
         ProductionOrder sent = productionOrders.send(replacement.id(), replacement.version(), coordinator);
         assertThat(sent.status()).isEqualTo(ProductionOrderStatus.SENT);
         ProductionReceivables.Goods first = goods.first();
@@ -277,10 +277,10 @@ class ReplacementProductionOrderIntegrationTest {
         shippingWarehouses.topUpWaiting(goods.sku());
         UUID damagedAgain = writeOff(remade.getFirst(), StockAdjustmentReason.DAMAGED);
 
-        assertThat(codeOf(() -> productionOrders.drawUpReplacement(goods.productionOrderId(), Set.of(damagedAgain), coordinator))).as("the carton is of the replacement's lot, not the first production order's")
+        assertThat(codeOf(() -> productionOrders.drawUpReplacement(goods.productionOrderId(), Set.of(damagedAgain), null, coordinator))).as("the carton is of the replacement's lot, not the first production order's")
                 .isEqualTo(ErrorCode.PRODUCTION_ORDER_WRITE_OFF_INVALID);
         ProductionOrder nested = productionOrders.drawUpReplacement(sent.id(), Set.of(damagedAgain),
-                coordinator);
+                null, coordinator);
         assertThat(nested.replacement().orElseThrow().replacesId()).isEqualTo(sent.id());
         assertThat(nested.lines()).singleElement().extracting(ProductionOrder.Line::cartons).isEqualTo(1);
     }

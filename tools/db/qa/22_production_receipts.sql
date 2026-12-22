@@ -183,16 +183,17 @@ SET CONSTRAINTS ALL DEFERRED;
 CREATE FUNCTION pg_temp.sent(po_id UUID, po_code TEXT, sample BOOLEAN, cartons INTEGER) RETURNS void
     LANGUAGE sql AS $$
     INSERT INTO ordering.production_order (id, code, sales_order_id, delivery_batch_id, customer_id,
-                                           receiving_warehouse_id, need_by_date, status, sample_approval_required,
+                                           receiving_warehouse_id, workshop_id, need_by_date, status, sample_approval_required,
                                            sample_required_by_default, sample_waiver_reason, drawn_up_by)
     SELECT po_id, po_code, o.id, md5('qa22:b1')::uuid, o.customer_id,
-           o.shipping_warehouse_id, CURRENT_DATE + 30, 'DRAFT', sample, sample,  NULL, md5('demo:user:editor')::uuid
+           o.shipping_warehouse_id,
+           (SELECT k.id FROM ordering.workshop k WHERE k.warehouse_id = o.shipping_warehouse_id), CURRENT_DATE + 30, 'DRAFT', sample, sample,  NULL, md5('demo:user:editor')::uuid
       FROM ordering.customer_order o WHERE o.id = md5('qa22:order')::uuid;
     INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku, cartons, units_per_carton,
                                                 design_snapshot_id, print_file_checksum, plate_set_id)
     VALUES (md5(po_code || ':line')::uuid, po_id, md5('qa22:line')::uuid, 'QA-PRR-OWN', cartons, 50,
             md5('qa22:snap')::uuid, repeat('d', 64), pg_temp.qa_plate_set('QA-PRR-OWN'));
-    UPDATE ordering.production_order SET status = 'SENT', sent_by = md5('demo:user:editor')::uuid, sent_at = NOW()
+    UPDATE ordering.production_order SET status = 'SENT', sent_by = md5('demo:user:editor')::uuid, workshop_name = 'Xuong QA', sent_at = NOW()
      WHERE id = po_id;
 $$;
 -- A DRAFT receipt against a production order, into {warehouse_prefix}'s warehouse; registered with the production order unless
@@ -229,10 +230,11 @@ SET CONSTRAINTS ALL DEFERRED;
 \echo '--- one receipt, one production order that can receive goods, at its warehouse (03 BR-01, BR-15)'
 SELECT pg_temp.expect_fail('PR1 a receipt against a production order still a draft', $q$
     INSERT INTO ordering.production_order (id, code, sales_order_id, delivery_batch_id, customer_id,
-                                           receiving_warehouse_id, need_by_date, status, sample_approval_required,
+                                           receiving_warehouse_id, workshop_id, need_by_date, status, sample_approval_required,
                                            sample_required_by_default, drawn_up_by)
     SELECT md5('qa22:po0')::uuid, 'PRD-20261109-2200', sales_order_id, delivery_batch_id, customer_id,
-           receiving_warehouse_id, need_by_date, 'DRAFT', FALSE, FALSE, drawn_up_by
+           receiving_warehouse_id,
+           (SELECT k.id FROM ordering.workshop k WHERE k.warehouse_id = receiving_warehouse_id), need_by_date, 'DRAFT', FALSE, FALSE, drawn_up_by
       FROM ordering.production_order WHERE id = md5('qa22:po1')::uuid;
     INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku, cartons, units_per_carton,
                                                 design_snapshot_id, print_file_checksum, plate_set_id)

@@ -34,6 +34,7 @@ import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.TestPdfs;
+import com.stockflow.support.WarehousePrints;
 import com.stockflow.support.WithCurrentUser;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
@@ -289,7 +290,7 @@ class ProductionScheduleIntegrationTest {
     }
 
     private ProductionOrder drawUp(UUID orderId, int batchSeq) {
-        return productionOrders.drawUp(orderId, batchSeq, coordinator);
+        return productionOrders.drawUp(orderId, batchSeq, ProductionOrderService.WorkshopChoice.NONE, coordinator);
     }
 
     private ProductionOrder sent(ProductionOrder draft) {
@@ -674,24 +675,24 @@ class ProductionScheduleIntegrationTest {
         UUID sooner = confirmedOrder(oneBatchIn(20), own);
         UUID later = confirmedOrder(oneBatchIn(30), own);
 
-        ProductionScheduleService.Schedule all = asSales(() -> schedule.schedule(own.id(), null, null, false, 10));
+        ProductionScheduleService.Schedule all = asSales(() -> schedule.schedule(own.id(), null, null, null, false, 10));
         assertThat(all.truncated()).isFalse();
         assertThat(all.shortBatches()).extracting(ShortBatch::salesOrderId).as("changed last first")
                 .containsExactly(later, sooner);
         assertThat(productionIds(all)).containsExactly(madeLast.id(), madeFirst.id());
 
-        ProductionScheduleService.Schedule cut = asSales(() -> schedule.schedule(own.id(), null, null, false, 1));
+        ProductionScheduleService.Schedule cut = asSales(() -> schedule.schedule(own.id(), null, null, null, false, 1));
         assertThat(cut.truncated()).isTrue();
         assertThat(cut.shortBatches()).extracting(ShortBatch::salesOrderId).as("the one changed last kept")
                 .containsExactly(later);
         assertThat(productionIds(cut)).as("the one changed last kept").containsExactly(madeLast.id());
 
-        assertThat(asSales(() -> schedule.schedule(own.id(), today.plusDays(26), null, false, 1)).shortBatches())
+        assertThat(asSales(() -> schedule.schedule(own.id(), null, today.plusDays(26), null, false, 1)).shortBatches())
                 .as("candidates narrowed by the range before the limit").extracting(ShortBatch::salesOrderId)
                 .containsExactly(later);
-        assertThatThrownBy(() -> asSales(() -> schedule.schedule(own.id(), null, null, false, 0)))
+        assertThatThrownBy(() -> asSales(() -> schedule.schedule(own.id(), null, null, null, false, 0)))
                 .extracting(ProductionScheduleIntegrationTest::code).isEqualTo(ErrorCode.VALIDATION_FAILED);
-        assertThatThrownBy(() -> asSales(() -> schedule.schedule(own.id(), null, null, false,
+        assertThatThrownBy(() -> asSales(() -> schedule.schedule(own.id(), null, null, null, false,
                 ProductionScheduleService.MAX_LIMIT + 1))).extracting(ProductionScheduleIntegrationTest::code)
                 .isEqualTo(ErrorCode.VALIDATION_FAILED);
     }
@@ -980,9 +981,9 @@ class ProductionScheduleIntegrationTest {
         ProductionOrder onTime = drawUp(orderId, 3);
         alerts.recompute(orderId);
 
-        assertThat(productionOrders.list(null, null, orderId, false, 0, 10, null).totalElements()).isEqualTo(3);
-        var page0 = productionOrders.list(null, null, orderId, true, 0, 1, null);
-        var page1 = productionOrders.list(null, null, orderId, true, 1, 1, null);
+        assertThat(productionOrders.list(null, null, null, orderId, false, 0, 10, null).totalElements()).isEqualTo(3);
+        var page0 = productionOrders.list(null, null, null, orderId, true, 0, 1, null);
+        var page1 = productionOrders.list(null, null, null, orderId, true, 1, 1, null);
         assertThat(page0.totalElements()).as("counted by the database, not on the page").isEqualTo(2);
         assertThat(page0.items()).hasSize(1);
         assertThat(page1.items()).hasSize(1);
@@ -999,7 +1000,7 @@ class ProductionScheduleIntegrationTest {
         moveWindow(batchId(orderId, 3), today.minusDays(5), today.minusDays(2));
         alerts.recompute(orderId);
         assertThat(openAlert(DelayAlertType.DELIVERY_LATE, batchId(orderId, 3))).as("the batch is late").isNotNull();
-        assertThat(productionOrders.list(null, null, orderId, true, 0, 10, null).items())
+        assertThat(productionOrders.list(null, null, null, orderId, true, 0, 10, null).items())
                 .extracting(ProductionOrder::id).containsExactlyInAnyOrderElementsOf(late);
         assertThat(labels.of(List.of(cancelled), null).flags(cancelled.id())).isEmpty();
     }

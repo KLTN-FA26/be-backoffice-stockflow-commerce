@@ -16,7 +16,7 @@
 --     that exist.
 -- Each rule is attacked by the statement that breaks only it (expect_fail names the constraint or trigger, matched in
 -- the message or the error's constraint name). Uses the demo customer's two SKUs (DO, XANH), another customer's SKU
--- and the two demo warehouses. Rolled back.
+-- and the two demo workshops. Rolled back.
 -- =============================================================================
 \set ON_ERROR_STOP on
 BEGIN;
@@ -66,8 +66,8 @@ SELECT (SELECT id FROM identity.app_user ORDER BY created_at, id LIMIT 1) AS use
        (SELECT id FROM product.customer_skus
          WHERE customer_id <> (SELECT customer_id FROM product.customer_skus WHERE sku = 'LY-GIAY-DEMO-12OZ-DO')
          ORDER BY sku LIMIT 1) AS other_id,
-       (SELECT id FROM warehouse.warehouse ORDER BY prefix LIMIT 1) AS warehouse_a,
-       (SELECT id FROM warehouse.warehouse ORDER BY prefix DESC LIMIT 1) AS warehouse_b;
+       (SELECT id FROM ordering.workshop ORDER BY code LIMIT 1) AS workshop_a,
+       (SELECT id FROM ordering.workshop ORDER BY code DESC LIMIT 1) AS workshop_b;
 
 -- A kept set of DO, not made: what each case below starts from (the set ids are md5 of a label).
 CREATE FUNCTION pg_temp.kept(label TEXT, sku_label TEXT DEFAULT 'LY-GIAY-DEMO-12OZ-DO', extra_cols TEXT DEFAULT '',
@@ -100,7 +100,7 @@ SELECT pg_temp.expect_true('P0c every set has its CREATED history row',
                  WHERE NOT EXISTS (SELECT 1 FROM ordering.plate_set_change c
                                     WHERE c.plate_set_id = s.id AND c.action = 'CREATED')));
 SELECT pg_temp.expect_true('P0d the references this script needs', (SELECT do_id IS NOT NULL AND xanh_id IS NOT NULL
-    AND other_id IS NOT NULL AND warehouse_a IS NOT NULL AND warehouse_a <> warehouse_b FROM qa_ref));
+    AND other_id IS NOT NULL AND workshop_a IS NOT NULL AND workshop_a <> workshop_b FROM qa_ref));
 
 -- ---- a set is born ----------------------------------------------------------------------------------------------------
 
@@ -124,7 +124,7 @@ SELECT pg_temp.expect_true('P6b no backfilled set keeps a placeholder cost: none
 SELECT pg_temp.expect_fail('P6c a PARTIAL set naming a set it replaces (SOAT-CODE-9 #2)', 'ck_plate_set_based_on',
     replace(pg_temp.kept('qa-ps:f2', 'LY-GIAY-DEMO-12OZ-XANH', ', based_on_set_id, base_set_id',
                          ', md5(''qa-ps:a'')::uuid, md5(''qa-ps:a'')::uuid'), '''NEW_DESIGN''', '''PARTIAL'''));
-SELECT pg_temp.expect_fail('P7 new plates at another warehouse the company does not bear', 'ck_plate_set_company_borne',
+SELECT pg_temp.expect_fail('P7 new plates at another workshop the company does not bear', 'ck_plate_set_company_borne',
     pg_temp.kept('qa-ps:g', 'LY-GIAY-DEMO-12OZ-XANH') || $q$;
     INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
                                     based_on_set_id, status, entered_by, entered_at)
@@ -134,10 +134,10 @@ SELECT pg_temp.expect_fail('P8 a design''s set with no snapshot', 'ck_plate_set_
     replace(pg_temp.kept('qa-ps:h', 'LY-GIAY-DEMO-12OZ-XANH'), 'c.design_snapshot_id', 'NULL'));
 SELECT pg_temp.expect_fail('P9 part of the plates made again on no set', 'ck_plate_set_base',
     replace(pg_temp.kept('qa-ps:i', 'LY-GIAY-DEMO-12OZ-XANH'), '''NEW_DESIGN''', '''PARTIAL'''));
-SELECT pg_temp.expect_fail('P10 a set made for every run, kept by a warehouse', 'ck_plate_set_holder', $q$
+SELECT pg_temp.expect_fail('P10 a set made for every run, kept by a workshop', 'ck_plate_set_holder', $q$
     INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
-                                    origin_snapshot_id, status, holder_warehouse_id, made_on, entered_by, entered_at)
-    SELECT md5('qa-ps:j')::uuid, 'SCREEN', 'PER_RUN', 2, 400000, 'PER_RUN', FALSE, do_snap, 'IN_USE', warehouse_a,
+                                    origin_snapshot_id, status, holder_workshop_id, made_on, entered_by, entered_at)
+    SELECT md5('qa-ps:j')::uuid, 'SCREEN', 'PER_RUN', 2, 400000, 'PER_RUN', FALSE, do_snap, 'IN_USE', workshop_a,
            CURRENT_DATE, user_id, NOW() FROM qa_ref $q$);
 SELECT pg_temp.expect_fail('P11 a set nobody entered', 'ck_plate_set_entered_by',
     replace(pg_temp.kept('qa-ps:k', 'LY-GIAY-DEMO-12OZ-XANH'), '(SELECT user_id FROM qa_ref)', 'NULL'));
@@ -176,15 +176,15 @@ SELECT pg_temp.expect_fail('P19 a SKU taken off a set', 'append-only', $q$
 -- ---- moves and history ------------------------------------------------------------------------------------------------
 
 SELECT pg_temp.expect_fail('P20 made without its MADE row', 'tg_plate_set_change_recorded', $q$
-    UPDATE ordering.plate_set SET status = 'IN_USE', holder_warehouse_id = (SELECT warehouse_a FROM qa_ref),
+    UPDATE ordering.plate_set SET status = 'IN_USE', holder_workshop_id = (SELECT workshop_a FROM qa_ref),
            made_on = CURRENT_DATE WHERE id = md5('qa-ps:a')::uuid $q$);
-SELECT pg_temp.expect_ok('P21 made, kept by warehouse A, with its MADE row', $q$
+SELECT pg_temp.expect_ok('P21 made, kept by workshop A, with its MADE row', $q$
     INSERT INTO ordering.plate_set_change (id, plate_set_id, action, holder_after, changed_by, changed_at)
-    SELECT md5('qa-ps:a:made')::uuid, md5('qa-ps:a')::uuid, 'MADE', warehouse_a, user_id, NOW() FROM qa_ref;
-    UPDATE ordering.plate_set SET status = 'IN_USE', holder_warehouse_id = (SELECT warehouse_a FROM qa_ref),
+    SELECT md5('qa-ps:a:made')::uuid, md5('qa-ps:a')::uuid, 'MADE', workshop_a, user_id, NOW() FROM qa_ref;
+    UPDATE ordering.plate_set SET status = 'IN_USE', holder_workshop_id = (SELECT workshop_a FROM qa_ref),
            made_on = CURRENT_DATE WHERE id = md5('qa-ps:a')::uuid $q$);
 SELECT pg_temp.expect_fail('P22 back to not made', 'tg_plate_set_transition', $q$
-    UPDATE ordering.plate_set SET status = 'NOT_MADE', holder_warehouse_id = NULL, made_on = NULL
+    UPDATE ordering.plate_set SET status = 'NOT_MADE', holder_workshop_id = NULL, made_on = NULL
      WHERE id = md5('qa-ps:a')::uuid $q$);
 SELECT pg_temp.expect_fail('P23 the method of a set changed', 'tg_plate_set_transition', $q$
     UPDATE ordering.plate_set SET method_code = 'DRY_OFFSET' WHERE id = md5('qa-ps:a')::uuid $q$);
@@ -194,8 +194,8 @@ SELECT pg_temp.expect_fail('P24 the cost of a kept set in use corrected', 'tg_pl
     SELECT gen_random_uuid(), md5('qa-ps:a')::uuid, 'COST_CORRECTED', 1500000, 1600000, 'typo', user_id, NOW()
       FROM qa_ref;
     UPDATE ordering.plate_set SET cost = 1600000 WHERE id = md5('qa-ps:a')::uuid $q$);
-SELECT pg_temp.expect_fail('P25 moved to warehouse B without its TRANSFERRED row', 'tg_plate_set_change_recorded', $q$
-    UPDATE ordering.plate_set SET holder_warehouse_id = (SELECT warehouse_b FROM qa_ref)
+SELECT pg_temp.expect_fail('P25 moved to workshop B without its TRANSFERRED row', 'tg_plate_set_change_recorded', $q$
+    UPDATE ordering.plate_set SET holder_workshop_id = (SELECT workshop_b FROM qa_ref)
      WHERE id = md5('qa-ps:a')::uuid $q$);
 SELECT pg_temp.expect_fail('P26 extended without its EXTENDED row', 'tg_plate_set_change_recorded', $q$
     UPDATE ordering.plate_set SET extended_units = 5000 WHERE id = md5('qa-ps:a')::uuid $q$);
@@ -216,11 +216,11 @@ SELECT pg_temp.expect_fail('P29 a set made for every run extended', 'tg_plate_se
     UPDATE ordering.plate_set s SET extended_until = CURRENT_DATE + 30
       FROM ordering.plate_set_sku p WHERE p.plate_set_id = s.id AND p.sku = 'LY-GIAY-DEMO-12OZ-XANH'
        AND s.plate_reuse = 'PER_RUN' $q$);
-SELECT pg_temp.expect_fail('P30 a second live set of DO kept by warehouse A', 'tg_plate_set_sku_unique_live',
+SELECT pg_temp.expect_fail('P30 a second live set of DO kept by workshop A', 'tg_plate_set_sku_unique_live',
     pg_temp.kept('qa-ps:p') || $q$;
     INSERT INTO ordering.plate_set_change (id, plate_set_id, action, holder_after, changed_by, changed_at)
-    SELECT gen_random_uuid(), md5('qa-ps:p')::uuid, 'MADE', warehouse_a, user_id, NOW() FROM qa_ref;
-    UPDATE ordering.plate_set SET status = 'IN_USE', holder_warehouse_id = (SELECT warehouse_a FROM qa_ref),
+    SELECT gen_random_uuid(), md5('qa-ps:p')::uuid, 'MADE', workshop_a, user_id, NOW() FROM qa_ref;
+    UPDATE ordering.plate_set SET status = 'IN_USE', holder_workshop_id = (SELECT workshop_a FROM qa_ref),
            made_on = CURRENT_DATE WHERE id = md5('qa-ps:p')::uuid $q$);
 SELECT pg_temp.expect_fail('P31 a history row edited', 'append-only', $q$
     UPDATE ordering.plate_set_change SET note = 'x' WHERE id = md5('qa-ps:a:made')::uuid $q$);
@@ -356,9 +356,9 @@ SELECT pg_temp.expect_fail('P42 into production while the set is not made', 'tg_
 SELECT pg_temp.expect_ok('P43 into production once the set is made there', $q$
     INSERT INTO ordering.plate_set_change (id, plate_set_id, action, holder_after, production_order_id, changed_by,
                                            changed_at)
-    SELECT gen_random_uuid(), md5('qa-ps:q')::uuid, 'MADE', warehouse_a, (SELECT id FROM qa_po), user_id, NOW()
+    SELECT gen_random_uuid(), md5('qa-ps:q')::uuid, 'MADE', workshop_a, (SELECT id FROM qa_po), user_id, NOW()
       FROM qa_ref;
-    UPDATE ordering.plate_set SET status = 'IN_USE', holder_warehouse_id = (SELECT warehouse_a FROM qa_ref),
+    UPDATE ordering.plate_set SET status = 'IN_USE', holder_workshop_id = (SELECT workshop_a FROM qa_ref),
            made_on = CURRENT_DATE WHERE id = md5('qa-ps:q')::uuid;
     UPDATE ordering.production_order SET production_started_at = NOW(), status = 'IN_PRODUCTION'
      WHERE id = (SELECT id FROM qa_po) $q$);
@@ -411,7 +411,7 @@ SELECT pg_temp.expect_fail('B5f a history row of no known action', 'ck_plate_set
     INSERT INTO ordering.plate_set_change (id, plate_set_id, action, note, changed_by, changed_at)
     SELECT gen_random_uuid(), md5('qa-ps:a')::uuid, 'LOST', 'qa', user_id, NOW() FROM qa_ref $q$);
 -- ck_plate_set_reuse cannot be attacked alone: any reuse but the two breaks ck_plate_set_holder, tried before it.
--- tg_plate_set_unique_live (the UPDATE path) is attacked by P30: a set MADE at the warehouse keeping another.
+-- tg_plate_set_unique_live (the UPDATE path) is attacked by P30: a set MADE at the workshop keeping another.
 
 -- ---- QUYET-DINH-16-12 C5: who pays for a making is the set's stored fee state (ck_plate_set_fee_state,
 -- ---- tg_plate_set_fee_state_born, tg_plate_set_fee_state in tg_plate_set_transition) ---------------------------------
@@ -462,8 +462,8 @@ END $$;
 SELECT pg_temp.expect_true('FS6 a kept set written by hand, not made, is born owed',
     pg_temp.fee_state_after(pg_temp.fresh_xanh('qa-ps:fs6'), 'qa-ps:fs6') = 'OWED');
 SELECT pg_temp.expect_true('FS6a a set from before the module, written in use, is born owing nothing',
-    pg_temp.fee_state_after(replace(replace(pg_temp.fresh_xanh('qa-ps:fs6a', ', holder_warehouse_id, made_on',
-        ', (SELECT id FROM warehouse.warehouse ORDER BY prefix LIMIT 1), CURRENT_DATE'), '''NEW_DESIGN''', '''BACKFILL'''),
+    pg_temp.fee_state_after(replace(replace(pg_temp.fresh_xanh('qa-ps:fs6a', ', holder_workshop_id, made_on',
+        ', (SELECT id FROM ordering.workshop ORDER BY code LIMIT 1), CURRENT_DATE'), '''NEW_DESIGN''', '''BACKFILL'''),
         '''NOT_MADE''', '''IN_USE'''), 'qa-ps:fs6a') = 'NONE');
 SELECT pg_temp.expect_true('FS6b PlateSet.born''s own state is kept, not refilled',
     pg_temp.fee_state_after(pg_temp.fresh_xanh('qa-ps:fs6b', ', fee_state', $v$, 'OWED'$v$), 'qa-ps:fs6b') = 'OWED');
@@ -477,7 +477,7 @@ SELECT pg_temp.expect_true('FS7 owed -> carried, with its fee order and history 
 SELECT pg_temp.expect_fail('FS8 owed -> nothing to charge: a making never stops being owed but by an order',
     'tg_plate_set_fee_state', pg_temp.fresh_xanh('qa-ps:fs8') || $f$;
         UPDATE ordering.plate_set SET status = 'IN_USE', made_on = CURRENT_DATE,
-               holder_warehouse_id = (SELECT id FROM warehouse.warehouse ORDER BY prefix LIMIT 1)
+               holder_workshop_id = (SELECT id FROM ordering.workshop ORDER BY code LIMIT 1)
          WHERE id = md5('qa-ps:fs8')::uuid;
         UPDATE ordering.plate_set SET fee_state = 'NONE' WHERE id = md5('qa-ps:fs8')::uuid $f$);
 SELECT pg_temp.expect_fail('FS9 owed -> the company''s after birth', 'tg_plate_set_fee_state',
@@ -543,24 +543,24 @@ SELECT l.sku, q.id AS quote_id, (q.sent_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::dat
          ORDER BY code LIMIT 1) AS method,
        (SELECT plate_idle_months FROM product.print_methods WHERE plate_reuse = 'REUSABLE'
            AND plate_idle_months IS NOT NULL ORDER BY code LIMIT 1) AS idle_months,
-       (SELECT id FROM warehouse.warehouse ORDER BY prefix LIMIT 1) AS warehouse
+       (SELECT id FROM ordering.workshop ORDER BY code LIMIT 1) AS workshop
   FROM ordering.quote q JOIN ordering.quote_line l ON l.quote_id = q.id
   JOIN product.customer_skus c ON c.sku = l.sku
  WHERE q.status IN ('SENT', 'ACCEPTED') AND q.sent_at IS NOT NULL
  ORDER BY l.sku, q.id LIMIT 1;
 
--- Set label of the quoted SKU, made on made_on (NULL: never made) at the QA warehouse, extended to extended (NULL: not
+-- Set label of the quoted SKU, made on made_on (NULL: never made) at the QA workshop, extended to extended (NULL: not
 -- extended), and retired REPLACED as a remake of it leaves it; triggers off.
 CREATE FUNCTION pg_temp.kept_in_use(label TEXT, made_on TEXT, extended TEXT) RETURNS TEXT LANGUAGE sql AS $$
     SELECT format($f$
         ALTER TABLE ordering.plate_set DISABLE TRIGGER USER;
         ALTER TABLE ordering.plate_set_sku DISABLE TRIGGER USER;
         INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
-                                        fee_state, origin_snapshot_id, status, holder_warehouse_id, made_on,
+                                        fee_state, origin_snapshot_id, status, holder_workshop_id, made_on,
                                         extended_until, retired_kind, retired_at, entered_by, entered_at)
         SELECT md5(%1$L)::uuid, q.method, 'REUSABLE', 2, 1500000, 'NEW_DESIGN', FALSE, 'NONE', c.design_snapshot_id,
                'RETIRED',
-               CASE WHEN %2$s IS NULL THEN NULL ELSE q.warehouse END, %2$s, %3$s, 'REPLACED', NOW(),
+               CASE WHEN %2$s IS NULL THEN NULL ELSE q.workshop END, %2$s, %3$s, 'REPLACED', NOW(),
                (SELECT user_id FROM qa_ref), NOW()
           FROM qa_quoted q JOIN product.customer_skus c ON c.sku = q.sku;
         INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku)
@@ -599,7 +599,7 @@ BEGIN
 END $$;
 
 SELECT pg_temp.expect_true('A2-4 the demo seed has a standing quote of a customer SKU and a kept method with an idle limit',
-    EXISTS (SELECT 1 FROM qa_quoted WHERE method IS NOT NULL AND warehouse IS NOT NULL));
+    EXISTS (SELECT 1 FROM qa_quoted WHERE method IS NOT NULL AND workshop IS NOT NULL));
 SELECT pg_temp.expect_true('A2-5 kept until the very day the quote was sent: the company may bear it (edge inclusive)',
     pg_temp.borne_allowed(pg_temp.kept_in_use('qa-ps:k5', '(q.sent_on - INTERVAL ''20 years'')::date', 'q.sent_on')
         || ';' || pg_temp.borne_remake('qa-ps:k5')));
@@ -694,7 +694,7 @@ SELECT pg_temp.expect_fail('N1-3 a running order''s making given back, the order
 SELECT pg_temp.expect_fail('N1-4 C6: the plates made for the order, its making given back - that order owes it for good',
     'tg_plate_set_fee_order', pg_temp.carried('qa-ps:n1e', 'draft') || format($f$;
         UPDATE ordering.plate_set SET status = 'IN_USE', made_on = CURRENT_DATE,
-               holder_warehouse_id = (SELECT warehouse_a FROM qa_ref)
+               holder_workshop_id = (SELECT workshop_a FROM qa_ref)
          WHERE id = md5('qa-ps:n1e')::uuid $f$) || pg_temp.given_back('qa-ps:n1e'));
 SELECT pg_temp.expect_fail('N4 the quote or order a borne set is borne for, rewritten', 'tg_plate_set_transition',
     pg_temp.carried('qa-ps:n4', 'draft') || $f$;
@@ -752,10 +752,10 @@ SELECT pg_temp.expect_fail('N2-4 given back to a remake carrying another order',
 CREATE FUNCTION pg_temp.carried_made(label TEXT, carrier TEXT) RETURNS TEXT LANGUAGE sql AS $$
     SELECT pg_temp.carried(label, carrier) || format($f$;
         INSERT INTO ordering.plate_set_change (id, plate_set_id, action, holder_after, changed_by, changed_at)
-        VALUES (gen_random_uuid(), md5(%1$L)::uuid, 'MADE', (SELECT warehouse_a FROM qa_ref),
+        VALUES (gen_random_uuid(), md5(%1$L)::uuid, 'MADE', (SELECT workshop_a FROM qa_ref),
                 (SELECT user_id FROM qa_ref), NOW());
         UPDATE ordering.plate_set SET status = 'IN_USE', made_on = CURRENT_DATE,
-               holder_warehouse_id = (SELECT warehouse_a FROM qa_ref)
+               holder_workshop_id = (SELECT workshop_a FROM qa_ref)
          WHERE id = md5(%1$L)::uuid $f$, label)
 $$;
 

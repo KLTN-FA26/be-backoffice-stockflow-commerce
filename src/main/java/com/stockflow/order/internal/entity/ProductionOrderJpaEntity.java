@@ -36,6 +36,14 @@ public class ProductionOrderJpaEntity extends BaseEntity {
     @Column(name = "receiving_warehouse_id", nullable = false)
     private UUID receivingWarehouseId;
 
+    /** The workshop of the receiving warehouse that prints it (fk_production_order_workshop); fixed once sent. */
+    @Column(name = "workshop_id", nullable = false)
+    private UUID workshopId;
+
+    /** Its workshop's name as sent; null exactly until then (ck_production_order_workshop_name). */
+    @Column(name = "workshop_name", length = 200)
+    private String workshopName;
+
     @Column(name = "need_by_date", nullable = false)
     private LocalDate needByDate;
 
@@ -140,12 +148,15 @@ public class ProductionOrderJpaEntity extends BaseEntity {
     }
 
     /** Everything that moves after it was drawn up. */
-    public void apply(UUID receivingWarehouseId, LocalDate needByDate, ProductionOrderStatus status,
+    public void apply(UUID receivingWarehouseId, UUID workshopId, String workshopName, LocalDate needByDate,
+                      ProductionOrderStatus status,
                       boolean sampleApprovalRequired, String sampleWaiverReason, String note,
                       Instant submittedAt, UUID approvedBy, Instant approvedAt, String returnedReason, Instant sentAt,
                       UUID sentBy, Instant productionStartedAt, UUID cancelledBy, Instant cancelledAt,
                       String cancellationReason, UUID closedBy, Instant closedAt, String closingReason) {
         this.receivingWarehouseId = receivingWarehouseId;
+        this.workshopId = workshopId;
+        this.workshopName = workshopName;
         this.needByDate = needByDate;
         this.status = status;
         this.sampleApprovalRequired = sampleApprovalRequired;
@@ -177,6 +188,8 @@ public class ProductionOrderJpaEntity extends BaseEntity {
     public UUID getDeliveryBatchId() { return deliveryBatchId; }
     public UUID getCustomerId() { return customerId; }
     public UUID getReceivingWarehouseId() { return receivingWarehouseId; }
+    public UUID getWorkshopId() { return workshopId; }
+    public String getWorkshopName() { return workshopName; }
     public LocalDate getNeedByDate() { return needByDate; }
     public ProductionOrderStatus getStatus() { return status; }
     public boolean isSampleApprovalRequired() { return sampleApprovalRequired; }

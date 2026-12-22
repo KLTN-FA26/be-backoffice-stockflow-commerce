@@ -11,6 +11,7 @@ import com.stockflow.support.RedisContainer;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.SecuredMvc;
 import com.stockflow.support.StaffFixtures;
+import com.stockflow.support.WarehousePrints;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -92,6 +93,10 @@ class PlateSetIntegrationTest {
         set = tx.execute(s -> PlateSetRows.notMade(jdbc, sku));
     }
 
+    private UUID workshop(String warehouse) {
+        return WarehousePrints.workshopOf(jdbc, warehouse(warehouse));
+    }
+
     private UUID warehouse(String code) {
         return jdbc.queryForObject("SELECT id FROM warehouse.warehouse WHERE prefix = ?", UUID.class, code);
     }
@@ -102,9 +107,9 @@ class PlateSetIntegrationTest {
             jdbc.update("""
                     INSERT INTO ordering.plate_set_change (id, plate_set_id, action, holder_after, changed_by,
                                                            changed_at)
-                    VALUES (gen_random_uuid(), ?, 'MADE', ?, ?, NOW())""", set, warehouse(warehouse), coordinator);
-            jdbc.update("UPDATE ordering.plate_set SET status = 'IN_USE', holder_warehouse_id = ?, made_on = ? "
-                    + "WHERE id = ?", warehouse(warehouse), madeOn, set);
+                    VALUES (gen_random_uuid(), ?, 'MADE', ?, ?, NOW())""", set, workshop(warehouse), coordinator);
+            jdbc.update("UPDATE ordering.plate_set SET status = 'IN_USE', holder_workshop_id = ?, made_on = ? "
+                    + "WHERE id = ?", workshop(warehouse), madeOn, set);
         });
     }
 
@@ -147,12 +152,12 @@ class PlateSetIntegrationTest {
                 Map.of("version", version, "cost", 1700000, "reason", "x")).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("PLATE_SET_STATE_INVALID"));
         as(Role.PRODUCTION_COORDINATOR, coordinator, post(one + "/transfer"),
-                Map.of("version", version, "warehouseId", UUID.randomUUID())).andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.errorCode").value("WAREHOUSE_NOT_FOUND"));
+                Map.of("version", version, "workshopId", UUID.randomUUID())).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.errorCode").value("WORKSHOP_NOT_FOUND"));
         as(Role.PRODUCTION_COORDINATOR, coordinator, post(one + "/transfer"),
-                Map.of("version", version, "warehouseId", warehouse("HCM"), "note", "kho mới"))
+                Map.of("version", version, "workshopId", workshop("HCM"), "note", "xưởng mới"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.holderId").value(warehouse("HCM").toString()));
+                .andExpect(jsonPath("$.data.holderWorkshopId").value(workshop("HCM").toString()));
         as(Role.PRODUCTION_COORDINATOR, coordinator, post(one + "/extension"),
                 Map.of("version", version, "units", 1000, "note", "còn tốt")).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("OPTIMISTIC_LOCK"));

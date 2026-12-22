@@ -54,23 +54,23 @@ SELECT pg_temp.expect_ok('T3 the bounds themselves: 1 piece, 365 days', $q$
 SELECT pg_temp.expect_ok('T3b not declared: both NULL', $q$
     UPDATE product.print_methods SET min_order_quantity = NULL, lead_time_days = NULL WHERE code = 'SCREEN' $q$);
 
-\echo '--- warehouse_print_method: a warehouse''s own figures'
-DELETE FROM ordering.warehouse_print_method WHERE warehouse_id = md5('demo:wh:HCM')::uuid;
-SELECT pg_temp.expect_fail('T4 a warehouse''s minimum of 0 (ck_warehouse_print_method_min_order_quantity)', $q$
-    INSERT INTO ordering.warehouse_print_method (warehouse_id, print_method_id, min_order_quantity)
-    VALUES (md5('demo:wh:HCM')::uuid, md5('print-method:FLEXO')::uuid, 0) $q$);
-SELECT pg_temp.expect_fail('T5 a warehouse''s lead time of 0 (ck_warehouse_print_method_lead_time_days)', $q$
-    INSERT INTO ordering.warehouse_print_method (warehouse_id, print_method_id, lead_time_days)
-    VALUES (md5('demo:wh:HCM')::uuid, md5('print-method:FLEXO')::uuid, 0) $q$);
-SELECT pg_temp.expect_fail('T5b a warehouse''s lead time over a year (ck_warehouse_print_method_lead_time_days)', $q$
-    INSERT INTO ordering.warehouse_print_method (warehouse_id, print_method_id, lead_time_days)
-    VALUES (md5('demo:wh:HCM')::uuid, md5('print-method:FLEXO')::uuid, 366) $q$);
-SELECT pg_temp.expect_ok('T6 a warehouse states nothing: the method''s figures', $q$
-    INSERT INTO ordering.warehouse_print_method (warehouse_id, print_method_id)
-    VALUES (md5('demo:wh:HCM')::uuid, md5('print-method:FLEXO')::uuid) $q$);
+\echo '--- workshop_print_method: a workshop''s own figures'
+DELETE FROM ordering.workshop_print_method WHERE workshop_id = (SELECT k.id FROM ordering.workshop k WHERE k.warehouse_id = md5('demo:wh:HCM')::uuid);
+SELECT pg_temp.expect_fail('T4 a workshop''s minimum of 0 (ck_workshop_print_method_min_order_quantity)', $q$
+    INSERT INTO ordering.workshop_print_method (workshop_id, print_method_id, min_order_quantity)
+    VALUES ((SELECT k.id FROM ordering.workshop k WHERE k.warehouse_id = md5('demo:wh:HCM')::uuid), md5('print-method:FLEXO')::uuid, 0) $q$);
+SELECT pg_temp.expect_fail('T5 a workshop''s lead time of 0 (ck_workshop_print_method_lead_time_days)', $q$
+    INSERT INTO ordering.workshop_print_method (workshop_id, print_method_id, lead_time_days)
+    VALUES ((SELECT k.id FROM ordering.workshop k WHERE k.warehouse_id = md5('demo:wh:HCM')::uuid), md5('print-method:FLEXO')::uuid, 0) $q$);
+SELECT pg_temp.expect_fail('T5b a workshop''s lead time over a year (ck_workshop_print_method_lead_time_days)', $q$
+    INSERT INTO ordering.workshop_print_method (workshop_id, print_method_id, lead_time_days)
+    VALUES ((SELECT k.id FROM ordering.workshop k WHERE k.warehouse_id = md5('demo:wh:HCM')::uuid), md5('print-method:FLEXO')::uuid, 366) $q$);
+SELECT pg_temp.expect_ok('T6 a workshop states nothing: the method''s figures', $q$
+    INSERT INTO ordering.workshop_print_method (workshop_id, print_method_id)
+    VALUES ((SELECT k.id FROM ordering.workshop k WHERE k.warehouse_id = md5('demo:wh:HCM')::uuid), md5('print-method:FLEXO')::uuid) $q$);
 SELECT pg_temp.expect_ok('T7 ... or its own', $q$
-    UPDATE ordering.warehouse_print_method SET min_order_quantity = 3000, lead_time_days = 6
-     WHERE warehouse_id = md5('demo:wh:HCM')::uuid AND print_method_id = md5('print-method:FLEXO')::uuid $q$);
+    UPDATE ordering.workshop_print_method SET min_order_quantity = 3000, lead_time_days = 6
+     WHERE workshop_id = (SELECT k.id FROM ordering.workshop k WHERE k.warehouse_id = md5('demo:wh:HCM')::uuid) AND print_method_id = md5('print-method:FLEXO')::uuid $q$);
 
 ROLLBACK;
 \echo 'PASS 99_print_method_terms'

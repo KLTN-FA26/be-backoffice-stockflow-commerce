@@ -170,9 +170,9 @@ class RoleScreensPermissionsIntegrationTest {
     }
 
     @Test
-    @DisplayName("B6: Sales do not read what the warehouses print (403)")
-    void salesDoNotReadThePrintProfiles() throws Exception {
-        as("SALES_STAFF", get("/api/v1/warehouse-print-profiles")).andExpect(status().isForbidden());
+    @DisplayName("B6: Sales do not read the workshops (403)")
+    void salesDoNotReadTheWorkshops() throws Exception {
+        as("SALES_STAFF", get("/api/v1/workshops")).andExpect(status().isForbidden());
     }
 
     // ---- tokens from before the migration ----------------------------------------------------------------------------
@@ -190,13 +190,13 @@ class RoleScreensPermissionsIntegrationTest {
                 .andExpect(status().isForbidden());
 
         String sales = TestTokens.bearer(decoder, UUID.randomUUID(), Map.of("permissions", List.of(
-                "fulfillment-load-estimates:CREATE", "warehouse-capacity:READ", "warehouse-print-profiles:READ",
+                "fulfillment-load-estimates:CREATE", "warehouse-capacity:READ", "workshops:READ",
                 "product-taxonomy:CREATE", "catalog-listings:UPDATE")), "SALES_STAFF");
         mvc.perform(json(post("/api/v1/fulfillment/load-estimates/trial"), TRIAL).header("Authorization", sales))
                 .andExpect(status().isForbidden());
         mvc.perform(get("/api/v1/warehouse-capacity").header("Authorization", sales))
                 .andExpect(status().isForbidden());
-        mvc.perform(get("/api/v1/warehouse-print-profiles").header("Authorization", sales)).andExpect(status().isForbidden());
+        mvc.perform(get("/api/v1/workshops").header("Authorization", sales)).andExpect(status().isForbidden());
         mvc.perform(json(post("/api/v1/brands"), brand()).header("Authorization", sales))
                 .andExpect(status().isForbidden());
 

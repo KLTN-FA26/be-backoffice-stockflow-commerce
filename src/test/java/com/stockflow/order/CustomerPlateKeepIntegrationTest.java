@@ -12,6 +12,7 @@ import com.stockflow.support.RedisContainer;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.SecuredMvc;
 import com.stockflow.support.StaffFixtures;
+import com.stockflow.support.WarehousePrints;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -179,9 +180,9 @@ class CustomerPlateKeepIntegrationTest {
             jdbc.update("""
                     INSERT INTO ordering.plate_set_change (id, plate_set_id, action, holder_after, changed_by,
                                                            changed_at)
-                    VALUES (gen_random_uuid(), ?, 'MADE', ?, ?, NOW())""", set, warehouse, coordinator);
-            jdbc.update("UPDATE ordering.plate_set SET status = 'IN_USE', holder_warehouse_id = ?, made_on = ? "
-                    + "WHERE id = ?", warehouse, madeOn, set);
+                    VALUES (gen_random_uuid(), ?, 'MADE', ?, ?, NOW())""", set, WarehousePrints.workshopOf(jdbc, warehouse), coordinator);
+            jdbc.update("UPDATE ordering.plate_set SET status = 'IN_USE', holder_workshop_id = ?, made_on = ? "
+                    + "WHERE id = ?", WarehousePrints.workshopOf(jdbc, warehouse), madeOn, set);
         });
     }
 

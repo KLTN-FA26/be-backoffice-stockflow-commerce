@@ -9,6 +9,7 @@ import com.stockflow.order.api.OrderSummary;
 import com.stockflow.order.internal.service.OrderReleases;
 import com.stockflow.order.internal.service.ShortfallCardService;
 import com.stockflow.support.Await;
+import com.stockflow.support.ConfirmedDesigns;
 import com.stockflow.support.ConfirmedOrders;
 import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.DemoData;
@@ -20,6 +21,7 @@ import com.stockflow.support.RecordedEvents;
 import com.stockflow.support.RedisContainer;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.TripCrews;
+import com.stockflow.support.WarehousePrints;
 import com.stockflow.support.WithCurrentUser;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
@@ -86,6 +88,7 @@ class ShortfallCardIntegrationTest {
     private static final String BASE = "/api/v1/fulfillment";
     private static final String PLANS = BASE + "/load-plans";
     private static final String LOADS = BASE + "/loads";
+    private static final String PRODUCTION = "/api/v1/production-orders";
     private static final String TRIPS = "/api/v1/driver/trips";
 
     @Autowired MockMvc mvc;
@@ -93,6 +96,7 @@ class ShortfallCardIntegrationTest {
     @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
     com.stockflow.common.storage.StagedUploads staged;
     @Autowired com.stockflow.common.storage.FileTransfers transfers;
+    @Autowired com.stockflow.common.storage.FileStorage storage;
     @Autowired JdbcTemplate jdbc;
     @Autowired TransactionTemplate tx;
     @Autowired EntityManager entityManager;
@@ -352,6 +356,79 @@ class ShortfallCardIntegrationTest {
                 + "JOIN fulfillment.pack k ON k.pick_id = p.id JOIN fulfillment.shipment s ON s.pack_id = k.id "
                 + "WHERE s.id = ?", makeUpShipment)).containsEntry("make_up_card_id", cardId)
                 .containsEntry("delivery_batch_id", batches.get(0));
+    }
+
+    @Test
+    @DisplayName("owner 22/12/2026: at a warehouse with two workshops the make-up of 2 missing cartons is not drawn up by "
+            + "the system - the coordinator is told and draws it up by hand, a carton at each; one cancelled is drawn up "
+            + "again, and never more than is missing")
+    void aMakeUpWaitsForTheCoordinatorToChooseTheWorkshop() throws Exception {
+        UUID coordinator = staff("PRODUCTION_COORDINATOR");
+        printable(cup.sku());
+        Out out = arrived(3);
+        UUID orderId = orderOf(out.shipment());
+        tolerance(orderId, 0);
+        deliverWithRefused(out, 2);
+        JsonNode card = awaitCard(orderId, "SENT");
+        UUID cardId = UUID.fromString(card.path("cardId").asText());
+        UUID first = WarehousePrints.workshopOf(jdbc, HCM);
+        UUID second = tx.execute(s -> WarehousePrints.another(jdbc, HCM, "Xưởng " + cardId, "SCREEN"));
+        try {
+            execute(orderId, card, "\"choice\":\"MAKE_UP_SEPARATE\"").andExpect(status().isOk());
+            Await.until("the coordinator told", ASYNC, () -> jdbc.queryForObject("SELECT count(*) FROM "
+                    + "notification.user_notification WHERE recipient_id = ? AND dedupe_key = ?", Long.class, coordinator,
+                    "make-up-production:" + cardId) == 1);
+            assertThat(makeUpOrders(cardId)).as("the system chooses no workshop").isEmpty();
+
+            UUID line = jdbc.queryForObject("SELECT id FROM ordering.order_line WHERE order_id = ?", UUID.class, orderId);
+            assertThat(data(as(coordinator, "PRODUCTION_COORDINATOR", get(PRODUCTION + "/workshop-options")
+                    .param("cardId", cardId.toString())).andExpect(status().isOk())))
+                    .anySatisfy(o -> assertThat(o.path("workshopId").asText()).isEqualTo(second.toString()))
+                    .allSatisfy(o -> assertThat(o.path("lines").get(0).path("lackingCartons").asInt()).isEqualTo(2));
+            makeUp(coordinator, cardId, null, line, 2).andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.errorCode").value("WORKSHOP_CHOICE_REQUIRED"));
+            makeUp(coordinator, cardId, second, line, 3).andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.errorCode").value("PRODUCTION_ORDER_EXCEEDS_SHORTAGE"));
+            JsonNode one = data(makeUp(coordinator, cardId, second, line, 1).andExpect(status().isCreated()));
+            assertThat(one.path("workshopId").asText()).isEqualTo(second.toString());
+            makeUp(coordinator, cardId, first, line, 2).andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.errorCode").value("PRODUCTION_ORDER_EXCEEDS_SHORTAGE"));
+            makeUp(coordinator, cardId, first, line, 1).andExpect(status().isCreated());
+            makeUp(coordinator, cardId, first, line, 1).andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.errorCode").value("PRODUCTION_ORDER_NOTHING_SHORT"));
+
+            as(coordinator, "PRODUCTION_COORDINATOR", body(post(PRODUCTION + "/" + one.path("id").asText()
+                    + "/cancellation"), "{\"version\":" + one.path("version").asLong() + ",\"reason\":\"Máy hỏng\"}"))
+                    .andExpect(status().isOk());
+            makeUp(coordinator, cardId, first, line, 1).andExpect(status().isCreated());
+            assertThat(makeUpOrders(cardId)).containsExactlyInAnyOrder("CANCELLED", "DRAFT", "DRAFT");
+        } finally {
+            // The demo warehouse is every test's: it has one workshop in use again.
+            tx.executeWithoutResult(s -> jdbc.update("UPDATE ordering.workshop SET status = 'INACTIVE' WHERE id = ?",
+                    second));
+        }
+    }
+
+    private List<String> makeUpOrders(UUID cardId) {
+        return jdbc.queryForList("SELECT status FROM ordering.production_order WHERE shortfall_card_id = ?",
+                String.class, cardId);
+    }
+
+    private ResultActions makeUp(UUID coordinator, UUID cardId, UUID workshop, UUID line, int cartons) throws Exception {
+        return as(coordinator, "PRODUCTION_COORDINATOR", body(post(PRODUCTION + "/make-ups"), "{\"cardId\":\"" + cardId
+                + "\"," + (workshop == null ? "" : "\"workshopId\":\"" + workshop + "\",") + "\"lines\":[{\"orderLineId\":\""
+                + line + "\",\"cartons\":" + cartons + "}]}"));
+    }
+
+    /** SKU {@code sku} on a design with real print files, so that a production order is drawn up for it. */
+    private void printable(String sku) throws Exception {
+        ConfirmedDesigns.Design design = ConfirmedDesigns.confirmedFor(storage, jdbc, tx, entityManager,
+                DemoData.CUSTOMER_ID, jdbc.queryForObject("SELECT product_id FROM product.customer_skus WHERE sku = ?",
+                        UUID.class, sku));
+        tx.executeWithoutResult(s -> {
+            jdbc.execute("SET LOCAL session_replication_role = replica");
+            jdbc.update("UPDATE product.customer_skus SET design_snapshot_id = ? WHERE sku = ?", design.snapshotId(), sku);
+        });
     }
 
     // ---- the card ----------------------------------------------------------------------------------------------------

@@ -19,6 +19,7 @@ import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.DemoData;
 import com.stockflow.support.ProductionReceiptTest;
 import com.stockflow.support.ProductionReceivables;
+import com.stockflow.support.WarehousePrints;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.BeforeEach;
@@ -599,9 +600,10 @@ class MarginReportIntegrationTest {
             jdbc.update("""
                     INSERT INTO ordering.plate_set_change (id, plate_set_id, action, holder_after, production_order_id,
                                                            changed_by, changed_at)
-                    VALUES (?, ?, 'MADE', ?, ?, NULL, NOW())""", madeRow, set, DemoData.WAREHOUSE_HCM, made.productionOrderId());
-            jdbc.update("UPDATE ordering.plate_set SET status = 'IN_USE', holder_warehouse_id = ?, made_on = ? "
-                    + "WHERE id = ?", DemoData.WAREHOUSE_HCM, today, set);
+                    VALUES (?, ?, 'MADE', ?, ?, NULL, NOW())""", madeRow, set,
+                    WarehousePrints.workshopOf(jdbc, DemoData.WAREHOUSE_HCM), made.productionOrderId());
+            jdbc.update("UPDATE ordering.plate_set SET status = 'IN_USE', holder_workshop_id = ?, made_on = ? "
+                    + "WHERE id = ?", WarehousePrints.workshopOf(jdbc, DemoData.WAREHOUSE_HCM), today, set);
             jdbc.update("""
                     INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku)
                     SELECT ?, c.id, c.sku FROM product.customer_skus c WHERE c.sku = ?""", set, made.sku());

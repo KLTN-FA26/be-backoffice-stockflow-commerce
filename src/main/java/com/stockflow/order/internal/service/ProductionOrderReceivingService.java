@@ -15,6 +15,8 @@ import com.stockflow.order.internal.domain.ProductionOrderReceiptRepository.Regi
 import com.stockflow.order.internal.domain.ProductionOrderReceiptRepository.Status;
 import com.stockflow.order.internal.domain.ProductionOrderRepository;
 import com.stockflow.order.internal.domain.ProductionOrderStatus;
+import com.stockflow.order.internal.domain.Workshop;
+import com.stockflow.order.internal.domain.WorkshopRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -53,17 +55,20 @@ public class ProductionOrderReceivingService implements ProductionOrderReceiving
     private final OrderRepository orders;
     private final ProductionOrderDispatch dispatch;
     private final PlateSetService plateSets;
+    private final WorkshopRepository workshops;
     private final Clock clock;
 
     ProductionOrderReceivingService(ProductionOrderRepository productionOrders,
                                     ProductionOrderReceiptRepository receipts, OrderRepository orders,
                                     ProductionOrderDispatch dispatch,
-                                    PlateSetService plateSets, Clock clock) {
+                                    PlateSetService plateSets, WorkshopRepository workshops,
+                                    Clock clock) {
         this.productionOrders = productionOrders;
         this.receipts = receipts;
         this.orders = orders;
         this.dispatch = dispatch;
         this.plateSets = plateSets;
+        this.workshops = workshops;
         this.clock = clock;
     }
 
@@ -81,8 +86,10 @@ public class ProductionOrderReceivingService implements ProductionOrderReceiving
         Map<UUID, ReceivableProductionOrder> found = new LinkedHashMap<>();
         Map<UUID, List<OpenHandover>> handovers = receipts.openHandovers(productionOrderIds).stream()
                 .collect(Collectors.groupingBy(OpenHandover::productionOrderId));
-        productionOrders.findAllById(productionOrderIds).forEach(production -> found.put(production.id(),
-                view(production, cartonsBySalesOrder, handovers.getOrDefault(production.id(), List.of()))));
+        List<ProductionOrder> read = productionOrders.findAllById(productionOrderIds);
+        Map<UUID, Workshop> printing = workshops.findAll(read.stream().map(ProductionOrder::workshopId).toList());
+        read.forEach(production -> found.put(production.id(), view(production, cartonsBySalesOrder,
+                handovers.getOrDefault(production.id(), List.of()), printing.get(production.workshopId()))));
         return found;
     }
 
@@ -159,7 +166,7 @@ public class ProductionOrderReceivingService implements ProductionOrderReceiving
         if (production.productionStartedAt() == null) {
             // Goods before the start take it into production (SOAT-CODE-2 #1, #8): each line's set settled while it
             // may still change, under the plate locks taken with the production order's.
-            plateSets.prepareForProduction(production.id(), production.receivingWarehouseId());
+            plateSets.prepareForProduction(production.id(), production.workshopId());
         }
         production.receive(cartonsByProductionOrderLine, registered.receiptNumber(), actorId, at);
         ProductionOrder saved = productionOrders.save(production);
@@ -239,7 +246,8 @@ public class ProductionOrderReceivingService implements ProductionOrderReceiving
     }
 
     private ReceivableProductionOrder view(ProductionOrder production) {
-        return view(production, new HashMap<>(), receipts.openHandovers(List.of(production.id())));
+        return view(production, new HashMap<>(), receipts.openHandovers(List.of(production.id())),
+                workshops.find(production.workshopId()).orElseThrow());
     }
 
     /**
@@ -251,7 +259,7 @@ public class ProductionOrderReceivingService implements ProductionOrderReceiving
      */
     private ReceivableProductionOrder view(ProductionOrder production,
                                            Map<UUID, Map<UUID, UUID>> cartonsBySalesOrder,
-                                           List<OpenHandover> handovers) {
+                                           List<OpenHandover> handovers, Workshop workshop) {
         Map<UUID, UUID> cartons = cartonsBySalesOrder.computeIfAbsent(production.salesOrderId(),
                 this::cartonsOfLines);
         List<ReceivableProductionOrder.Line> lines = production.lines().stream()
@@ -262,7 +270,9 @@ public class ProductionOrderReceivingService implements ProductionOrderReceiving
         return new ReceivableProductionOrder(production.id(), production.code(), production.status().name(),
                 production.receivable(), production.whyNotReceivable().orElse(null),
                 production.receivingWarehouseId(), lines, production.notReceivableKey(), handovers.stream()
-                .collect(Collectors.toMap(OpenHandover::receiptId, OpenHandover::cartonsByLine)));
+                .collect(Collectors.toMap(OpenHandover::receiptId, OpenHandover::cartonsByLine)),
+                new ReceivableProductionOrder.PrintedAt(workshop.id(), workshop.code(),
+                        production.workshopName() != null ? production.workshopName() : workshop.name()));
     }
 
     /** The carton of each line of the sales order that has one, by order line id. */

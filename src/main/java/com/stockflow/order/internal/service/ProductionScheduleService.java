@@ -132,20 +132,22 @@ public class ProductionScheduleService {
         this.customerSkus = customerSkus;
     }
 
-    /** {@link #schedule(UUID, LocalDate, LocalDate, boolean, int)} with the default limit. */
+    /** {@link #schedule(UUID, UUID, LocalDate, LocalDate, boolean, int)} of any workshop, with the default limit. */
     public Schedule schedule(UUID warehouseId, LocalDate from, LocalDate to, boolean alertsOnly) {
-        return schedule(warehouseId, from, to, alertsOnly, DEFAULT_LIMIT);
+        return schedule(warehouseId, null, from, to, alertsOnly, DEFAULT_LIMIT);
     }
 
     /**
      * Names are read once for the whole answer, whatever its size: one customer-label read, one design read and one
      * customer-SKU read.
      *
-     * @param limit the most rows each list holds, 1 to {@link #MAX_LIMIT}
+     * @param workshopId only the production orders of this workshop; the short batches, which no workshop has been given,
+     *                   are listed all the same. Null: any
+     * @param limit      the most rows each list holds, 1 to {@link #MAX_LIMIT}
      * @throws BusinessException {@code VALIDATION_FAILED} when {@code from} is after {@code to}, or the limit is out of
      *         range
      */
-    public Schedule schedule(UUID warehouseId, LocalDate from, LocalDate to, boolean alertsOnly,
+    public Schedule schedule(UUID warehouseId, UUID workshopId, LocalDate from, LocalDate to, boolean alertsOnly,
                              int limit) {
         if (from != null && to != null && from.isAfter(to)) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "from is after to");
@@ -154,8 +156,8 @@ public class ProductionScheduleService {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "limit must be between 1 and " + MAX_LIMIT);
         }
         Collection<UUID> scope = WarehouseScope.restriction().map(AssignedWarehouses::ids).orElse(null);
-        List<ScheduledProduction> open = new ArrayList<>(query.openProductionOrders(warehouseId, from, to,
-                scope, alertsOnly, limit + 1));
+        List<ScheduledProduction> open = new ArrayList<>(query.openProductionOrders(warehouseId, workshopId, from,
+                to, scope, alertsOnly, limit + 1));
         boolean truncated = open.size() > limit;
         if (truncated) {
             open = new ArrayList<>(open.subList(0, limit));
@@ -223,7 +225,7 @@ public class ProductionScheduleService {
         if (limit < 1 || limit > MAX_LIMIT) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "limit must be between 1 and " + MAX_LIMIT);
         }
-        Schedule all = schedule(null, null, null, false, MAX_LIMIT);
+        Schedule all = schedule(null, null, null, null, false, MAX_LIMIT);
         List<ShortBatch> found = all.shortBatches();
         int waiting = (int) found.stream().filter(batch -> batch.shippingWarehouseId() == null).count();
         int held = (int) found.stream()

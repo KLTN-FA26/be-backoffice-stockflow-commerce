@@ -20,6 +20,9 @@
  * to carry its lot yet. Each is one question per label sheet, and a module test without the answering module prints
  * the label without that field.</p>
  *
+ * <p>Which workshop printed a lot ({@link PrintingWorkshops}, answered by {@code order}) is asked by the lot trace report,
+ * once per page; a module test without {@code order} shows none.</p>
+ *
  * <p>Whether a carton may be turned is its catalogue variant's ({@link CartonRotation}, answered by {@code product};
  * owner decision Q9): putaway, the bin-fit checks and the packaging resolver ask it, and a module test without
  * {@code product} treats every carton as rotatable, the documented default.</p>

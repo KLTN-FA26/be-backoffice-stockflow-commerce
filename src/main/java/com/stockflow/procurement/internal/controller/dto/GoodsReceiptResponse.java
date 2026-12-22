@@ -23,7 +23,10 @@ public record GoodsReceiptResponse(UUID id, String number, UUID warehouseId, Str
                                    @io.swagger.v3.oas.annotations.media.Schema(description = "The lines the "
                                            + "production coordinator handed over with this receipt: the most the "
                                            + "warehouse counts of each. Empty on one started without a handover")
-                                   List<HandoverLine> handover) {
+                                   List<HandoverLine> handover,
+                                   @io.swagger.v3.oas.annotations.media.Schema(description = "The workshop of the "
+                                           + "receipt's warehouse that printed the goods")
+                                   UUID workshopId, String workshopCode, String workshopName) {
 
     /** A line handed over, and what this receipt counts of it so far. */
     public record HandoverLine(UUID productionOrderLineId, String sku, int handedOverCartons, int countedCartons) {

@@ -8,7 +8,8 @@ import java.util.UUID;
 
 /**
  * A production order as the warehouse receiving against it sees it (4A-5, kltn-docs 03 §3, §4.1): its code - which is
- * also the lot of everything received against it (BR-03) - where it is received, who makes it, and per line what it
+ * also the lot of everything received against it (BR-03) - where it is received, which workshop
+ * of that warehouse prints it, and per line what it
  * orders and what was counted in so far, in cartons of the line's standard count.
  *
  * <p>{@code receivable} says whether goods can be received against it now (03 BR-01, BR-15): IN_PRODUCTION or
@@ -21,7 +22,11 @@ import java.util.UUID;
 public record ReceivableProductionOrder(UUID id, String code, String status, boolean receivable,
                                         String notReceivableReason, UUID receivingWarehouseId,
                                         List<Line> lines, String notReceivableKey,
-                                        Map<UUID, Map<UUID, Integer>> openHandovers) {
+                                        Map<UUID, Map<UUID, Integer>> openHandovers, PrintedAt workshop) {
+
+    /** The workshop that prints it, by the name it was sent with. */
+    public record PrintedAt(UUID id, String code, String name) {
+    }
 
     /**
      * One line: {@code cartons} ordered of {@code unitsPerCarton} each, {@code receivedCartons} of them counted in by

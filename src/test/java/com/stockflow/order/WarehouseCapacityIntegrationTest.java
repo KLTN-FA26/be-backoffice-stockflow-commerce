@@ -9,6 +9,7 @@ import com.stockflow.common.security.Role;
 import com.stockflow.contracts.WarehouseCapacityTurnedNegative;
 import com.stockflow.order.internal.domain.ProductionOrder;
 import com.stockflow.order.internal.domain.ProductionOrderStatus;
+import com.stockflow.order.internal.service.ProductionOrderService;
 import com.stockflow.order.internal.service.WarehouseCapacityService;
 import com.stockflow.order.internal.service.WarehouseCapacityService.Board;
 import com.stockflow.order.internal.service.WarehouseCapacityService.Group;
@@ -152,7 +153,7 @@ class WarehouseCapacityIntegrationTest extends ProductionOrderDispatchFixtures {
     }
 
     private ProductionOrder drawn(UUID orderId, int batch) {
-        return productionOrders.drawUp(orderId, batch, coordinator);
+        return productionOrders.drawUp(orderId, batch, ProductionOrderService.WorkshopChoice.NONE, coordinator);
     }
 
     private ProductionOrder sent(ProductionOrder drawn) {

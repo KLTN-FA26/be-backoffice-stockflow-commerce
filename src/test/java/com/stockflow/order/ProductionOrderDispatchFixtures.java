@@ -29,6 +29,7 @@ import com.stockflow.order.internal.service.ShippingWarehouseService;
 import com.stockflow.support.ConfirmedDesigns;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.TestPdfs;
+import com.stockflow.support.WarehousePrints;
 import com.stockflow.support.WithCurrentUser;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
@@ -220,20 +221,26 @@ abstract class ProductionOrderDispatchFixtures {
 
     /** A confirmed order of 20 cartons in two batches (12, then 8), shipping from {@code at}. */
     protected UUID confirmedOrder(Warehouse at) {
+        return confirmedOrder(at, List.of(sku));
+    }
+
+    /** The same with 20 cartons of each of {@code goods}, 12 then 8 of every one. */
+    protected UUID confirmedOrder(Warehouse at, List<IssuedSku> goods) {
         UUID orderId = tx.execute(s -> {
-            OrderLine line = Order.line(Identifiers.newId(), new Sku(sku.sku()), CARTONS * PER_CARTON,
-                    Money.vnd(2_000), null).withCartons(sku.uomConversionId(), CARTONS, PER_CARTON)
-                    .withTax(BigDecimal.TEN);
+            List<OrderLine> lines = goods.stream().map(one -> Order.line(Identifiers.newId(), new Sku(one.sku()),
+                    CARTONS * PER_CARTON, Money.vnd(2_000), null)
+                    .withCartons(one.uomConversionId(), CARTONS, PER_CARTON).withTax(BigDecimal.TEN)).toList();
             Order order = Order.draft(OrderNumber.of(today, ORDER_NUMBERS.incrementAndGet()),
-                    customerId, Identifiers.newId(), List.of(line), Instant.now());
+                    customerId, Identifiers.newId(), lines, Instant.now());
             return orderRepository.save(order).id().value();
         });
-        UUID line = jdbc.queryForObject("SELECT id FROM ordering.order_line WHERE order_id = ?", UUID.class, orderId);
+        List<UUID> lines = jdbc.queryForList("SELECT id FROM ordering.order_line WHERE order_id = ?", UUID.class,
+                orderId);
         List<SalesContracts.Batch> schedule = List.of(
                 new SalesContracts.Batch(today.plusDays(21), today.plusDays(23),
-                        List.of(new SalesContracts.BatchLine(line, 12))),
+                        lines.stream().map(line -> new SalesContracts.BatchLine(line, 12)).toList()),
                 new SalesContracts.Batch(today.plusDays(35), today.plusDays(37),
-                        List.of(new SalesContracts.BatchLine(line, 8))));
+                        lines.stream().map(line -> new SalesContracts.BatchLine(line, 8)).toList()));
         List<SalesContracts.Installment> plan = List.of(new SalesContracts.Installment("Before delivery",
                 "BEFORE_DELIVERY", null, new BigDecimal("100"), null, null));
         SalesContracts.ContractView drafted = WithCurrentUser.call(sales, DataScope.ALL, () -> contracts.create(sales,
@@ -251,7 +258,7 @@ abstract class ProductionOrderDispatchFixtures {
 
     /** A production order for batch 1 (12 cartons), drawn up by the coordinator: a DRAFT, not sent. */
     protected ProductionOrder drafted() {
-        return productionOrders.drawUp(confirmedOrder(), 1, coordinator);
+        return productionOrders.drawUp(confirmedOrder(), 1, ProductionOrderService.WorkshopChoice.NONE, coordinator);
     }
 
     /** The same, sent by the coordinator who drew it up. */

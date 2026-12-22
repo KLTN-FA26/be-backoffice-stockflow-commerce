@@ -14,6 +14,7 @@ import com.stockflow.support.OutcomeEvidenceUploads;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.RedisContainer;
 import com.stockflow.support.TestPdfs;
+import com.stockflow.support.WarehousePrints;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
@@ -325,9 +326,10 @@ class QuoteToDeliveryHappyPathIntegrationTest {
         production = ok(send(coordinator, body(post("/api/v1/production-orders/" + productionId + "/production-start"),
                 version(production.path("version").asLong()))));
         assertThat(production.path("status").asText()).isEqualTo("IN_PRODUCTION");
-        assertThat(jdbc.queryForMap("SELECT status, holder_warehouse_id, fee_state FROM ordering.plate_set WHERE id = ?",
+        assertThat(jdbc.queryForMap("SELECT status, holder_workshop_id, fee_state FROM ordering.plate_set WHERE id = ?",
                 plates)).as("the plates made at the warehouse, still carried by the order")
-                .containsEntry("status", "IN_USE").containsEntry("holder_warehouse_id", warehouseDni)
+                .containsEntry("status", "IN_USE").containsEntry("holder_workshop_id",
+                        WarehousePrints.workshopOf(jdbc, warehouseDni))
                 .containsEntry("fee_state", "CARRIED");
 
         UUID receipt = UUID.fromString(ok(send(clerk, body(post("/api/v1/goods-receipts/production"),

@@ -253,7 +253,7 @@ SELECT pg_temp.expect_fail_by('K5 a making the company bears', 'charges a making
 SELECT pg_temp.expect_fail_by('K6 a kept set already made and paid for (fee state NONE)', 'charges a making it must not',
     $q$ ALTER TABLE ordering.plate_set DISABLE TRIGGER USER;
         UPDATE ordering.plate_set SET status = 'IN_USE', made_on = CURRENT_DATE, fee_state = 'NONE',
-               holder_warehouse_id = (SELECT id FROM warehouse.warehouse ORDER BY prefix LIMIT 1)
+               holder_workshop_id = (SELECT id FROM ordering.workshop ORDER BY code LIMIT 1)
          WHERE id = md5('qa-pf:set')::uuid;
     $q$ || pg_temp.send('qa-pf:k'));
 SELECT pg_temp.expect_fail_by('K6a C5: a making another order carries (fee state CARRIED), whatever that order became',
@@ -266,7 +266,7 @@ SELECT pg_temp.expect_fail_by('K6a C5: a making another order carries (fee state
 SELECT pg_temp.expect_ok_undone('K7 C5, SOAT-CODE-12 F1: a kept set made while its making was owed - charged, no history '
     || 'read', $q$ ALTER TABLE ordering.plate_set DISABLE TRIGGER USER;
         UPDATE ordering.plate_set SET status = 'IN_USE', made_on = CURRENT_DATE,
-               holder_warehouse_id = (SELECT id FROM warehouse.warehouse ORDER BY prefix LIMIT 1)
+               holder_workshop_id = (SELECT id FROM ordering.workshop ORDER BY code LIMIT 1)
          WHERE id = md5('qa-pf:set')::uuid;
     $q$ || pg_temp.send('qa-pf:k'));
 SELECT pg_temp.expect_fail_by('K8 a making of a set made for every run, retired', 'charges a making it must not',

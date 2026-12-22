@@ -99,7 +99,8 @@ public final class PricingRequest {
     }
 
     /**
-     * A line that keeps the request from being printed at one ACTIVE warehouse, and its method ({@code PrintingWarehouses},
+     * A line that keeps the request from being printed at one ACTIVE warehouse, and its method, null for a design approved
+     * with none ({@code PrintingWarehouses},
      * read by the caller).
      */
     public record Unprintable(UUID lineId, String methodCode) {
