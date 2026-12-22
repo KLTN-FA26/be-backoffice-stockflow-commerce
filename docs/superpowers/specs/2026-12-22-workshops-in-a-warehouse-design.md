@@ -1,7 +1,7 @@
 # Xưởng trong kho — bản thiết kế
 
 Ngày 2026-12-22, viết trên nhánh `claude/great-dirac-cnf9wm` tại `1fb55ee4` (đã bỏ đơn vị sản xuất, đã có bàn giao; chưa vào
-`develop`). Trạng thái: **chờ duyệt**. Thay §5.1, §5.2, §5.6, một phần §5.3–§5.7 và §12 của
+`develop`). Trạng thái: **đã duyệt** (22/12). Thay §5.1, §5.2, §5.6, một phần §5.3–§5.7 và §12 của
 `2026-12-22-warehouse-prints-and-handover-design.md`; phần còn lại của bản đó, gồm bàn giao (§7), giữ nguyên.
 
 Ký hiệu: **[Bạn chốt]** là điều đã chốt trong trao đổi. **[Đề xuất]** là lựa chọn của người viết; duyệt tài liệu là duyệt luôn.
