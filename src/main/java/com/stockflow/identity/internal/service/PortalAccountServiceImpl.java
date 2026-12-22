@@ -11,7 +11,7 @@ import com.stockflow.identity.api.PortalInvitationStatus;
 import com.stockflow.identity.internal.domain.PasswordPolicy;
 import com.stockflow.identity.internal.domain.PortalInvitation;
 import com.stockflow.identity.internal.domain.PortalInvitationRepository;
-import com.stockflow.identity.internal.domain.PortalInvitationToken;
+import com.stockflow.identity.internal.domain.AccountLinkToken;
 import com.stockflow.identity.internal.domain.SessionEndReason;
 import com.stockflow.identity.internal.domain.User;
 import com.stockflow.identity.internal.domain.UserId;
@@ -118,12 +118,12 @@ class PortalAccountServiceImpl implements PortalAccountService {
     @Override
     @Transactional(readOnly = true)
     public Optional<UUID> accountNamedBy(String token) {
-        return PortalInvitationToken.parse(token).map(PortalInvitationToken::userId);
+        return AccountLinkToken.parse(token).map(AccountLinkToken::userId);
     }
 
     @Override
     public UUID activate(String token, String password) {
-        PortalInvitationToken parsed = PortalInvitationToken.parse(token).orElseThrow(() ->
+        AccountLinkToken parsed = AccountLinkToken.parse(token).orElseThrow(() ->
                 new BusinessException(ErrorCode.PORTAL_INVITATION_INVALID));
         User user = users.findByIdForUpdate(new UserId(parsed.userId())).orElseThrow(() ->
                 new BusinessException(ErrorCode.PORTAL_INVITATION_INVALID));
@@ -206,7 +206,7 @@ class PortalAccountServiceImpl implements PortalAccountService {
     }
 
     private PortalInvitationLink issue(User user, UUID issuedBy) {
-        PortalInvitationToken token = PortalInvitationToken.generate(user.id().value());
+        AccountLinkToken token = AccountLinkToken.generate(user.id().value());
         PortalInvitation invitation = invitations.save(
                 PortalInvitation.issue(Identifiers.newId(), token, issuedBy, clock.instant(), lifetime));
         return new PortalInvitationLink(invitation.id(), user.id().value(), user.email(), user.fullName(),

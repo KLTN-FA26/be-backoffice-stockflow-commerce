@@ -93,6 +93,8 @@ class PermissionMatrixTest {
                     + "the caller picked - no customer data, no id of ours taken from the request"),
             Map.entry("GET /api/v1/customers/me", "the caller's own profile (resolved from the token, no id taken from the request)"),
             Map.entry("PUT /api/v1/customers/me", "edits the caller's own profile (resolved from the token)"),
+            Map.entry("GET /api/v1/customers/me/contacts", "the caller's own company's contact people (customer "
+                    + "resolved from the token, no id taken from the request)"),
             Map.entry("GET /api/v1/customers/me/addresses", "the caller's own addresses (customer resolved from the "
                     + "token, no id taken from the request)"),
             Map.entry("GET /api/v1/customers/me/legal-profile", "R5-10: the caller's own legal profile, read-only (the "
@@ -157,12 +159,18 @@ class PermissionMatrixTest {
             Map.entry("POST /api/v1/identity/auth/login", "public: this is what mints a token"),
             Map.entry("POST /api/v1/customers/portal-activation",
                     "public: a Sales-invited contact sets a password; the one-time token is the authorisation (permitAll for POST, SCRUM-450)"),
+            Map.entry("POST /api/v1/customers/password-reset-requests",
+                    "public: a customer who forgot the password asks for a reset link; answers alike for every address (permitAll for POST)"),
+            Map.entry("POST /api/v1/customers/password-reset",
+                    "public: the one-time reset link is the authorisation (permitAll for POST)"),
             Map.entry("GET /oauth2/jwks", "public: the signing keys the resource server validates tokens with (permitAll)"),
             Map.entry("POST /api/v1/notifications/webhooks/resend",
                     "public: Resend's delivery reports; the Svix signature is the authorisation (permitAll for POST, SCRUM-352)"),
             Map.entry("POST /api/v1/bank-transactions/webhooks/{provider}",
                     "public: the bank feed's webhook (SePay); its HMAC signature or API key is the authorisation (permitAll for POST, credit plan part C)"),
             Map.entry("GET /api/v1/public/products/{productId}/gallery", "public: published product images (permitAll)"),
+            Map.entry("GET /api/v1/public/seller", "public: the seller's legal identity, no bank account (permitAll)"),
+            Map.entry("GET /api/v1/public/print-facts", "public: active print methods' facts, no cost (permitAll)"),
             Map.entry("POST /api/v1/public/leads", "public: the open-a-business-account form (sales-owner plan 10.7); "
                     + "rate-limited per address, a honeypot, one answer for every outcome; it reads nobody's data "
                     + "(permitAll for POST)"),
@@ -833,6 +841,11 @@ class PermissionMatrixTest {
                 Map.entry("POST /api/v1/quotes/price-check", "{\"pricingRequestId\":\"" + UUID.randomUUID()
                         + "\",\"lines\":[{\"lineId\":\"" + UUID.randomUUID() + "\",\"cartonPrice\":1000}]}"),
                 Map.entry("PUT /api/v1/customers/me", "{\"fullName\":\"Attacker renamed\",\"version\":0}"),
+                // Customer contacts: well-formed writes, so the back-office-only guard refuses them, not the body.
+                Map.entry("POST /api/v1/customers/{customerId}/contacts",
+                        "{\"fullName\":\"Mallory\",\"phone\":\"0901234567\",\"primary\":true}"),
+                Map.entry("PUT /api/v1/customers/{customerId}/contacts/{contactId}",
+                        "{\"fullName\":\"Mallory\",\"phone\":\"0901234567\",\"primary\":true,\"version\":0}"),
                 // Customer designs (2F-3): well-formed writes, so only the owner check can refuse the victim's design;
                 // a design is started in the victim's project (BR-23.2), which only the project's owner check refuses.
                 Map.entry("POST /api/v1/designs/mine", "{\"productId\":\"" + DemoData.PRODUCT_CUP

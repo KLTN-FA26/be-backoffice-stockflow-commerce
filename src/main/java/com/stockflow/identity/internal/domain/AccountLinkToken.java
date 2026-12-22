@@ -12,14 +12,16 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * The secret a portal invitation e-mail carries: the invited account's id plus 256 random bits.
+ * The secret an account link e-mail carries - a portal invitation or a password reset: the account's id plus
+ * 256 random bits.
  *
  * <p>The account id travels in the clear so redemption can lock that one row before it compares
  * anything; it is not a secret and proves nothing. Only the SHA-256 digest of the whole value is
- * ever stored ({@link PortalInvitation}), so a database read does not yield a usable link. The raw
- * value exists in memory between issue and the after-commit e-mail, and nowhere else.</p>
+ * ever stored ({@link PortalInvitation}, {@link PasswordResetLink}), so a database read does not yield a usable
+ * link. The raw value exists in memory between issue and the after-commit e-mail, and nowhere else. One shape for
+ * both links, so the parsing and the digest that guard them are written once.</p>
  */
-public final class PortalInvitationToken {
+public final class AccountLinkToken {
 
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final int SECRET_BYTES = 32;
@@ -29,12 +31,12 @@ public final class PortalInvitationToken {
     private final UUID userId;
     private final String value;
 
-    private PortalInvitationToken(UUID userId, String value) {
+    private AccountLinkToken(UUID userId, String value) {
         this.userId = userId;
         this.value = value;
     }
 
-    public static PortalInvitationToken generate(UUID userId) {
+    public static AccountLinkToken generate(UUID userId) {
         Objects.requireNonNull(userId, "userId");
         byte[] secret = new byte[SECRET_BYTES];
         RANDOM.nextBytes(secret);
@@ -42,12 +44,12 @@ public final class PortalInvitationToken {
                 .putLong(userId.getMostSignificantBits())
                 .putLong(userId.getLeastSignificantBits())
                 .put(secret);
-        return new PortalInvitationToken(userId,
+        return new AccountLinkToken(userId,
                 Base64.getUrlEncoder().withoutPadding().encodeToString(bytes.array()));
     }
 
     /** Empty for anything that is not a canonical token, including alternate base64 spellings. */
-    public static Optional<PortalInvitationToken> parse(String value) {
+    public static Optional<AccountLinkToken> parse(String value) {
         if (value == null || value.length() != ENCODED_LENGTH || !value.matches("[A-Za-z0-9_-]+")) {
             return Optional.empty();
         }
@@ -56,7 +58,7 @@ public final class PortalInvitationToken {
             return Optional.empty();
         }
         ByteBuffer buffer = ByteBuffer.wrap(bytes);
-        return Optional.of(new PortalInvitationToken(new UUID(buffer.getLong(), buffer.getLong()), value));
+        return Optional.of(new AccountLinkToken(new UUID(buffer.getLong(), buffer.getLong()), value));
     }
 
     public UUID userId() { return userId; }
@@ -74,5 +76,5 @@ public final class PortalInvitationToken {
     }
 
     @Override
-    public String toString() { return "PortalInvitationToken[REDACTED]"; }
+    public String toString() { return "AccountLinkToken[REDACTED]"; }
 }

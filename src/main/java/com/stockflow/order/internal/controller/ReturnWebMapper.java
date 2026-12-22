@@ -265,7 +265,8 @@ final class ReturnWebMapper {
                 decided ? i.offsetAmount() : null, i.currency(), false, i.closedAt(), i.version(), i.shipmentId(),
                 i.outcome() == null ? null : i.outcome().name(), false, i.receiptDraftOpen(),
                 // Audit r2 money L-6: the list says why, as the detail does - the code only, once decided.
-                decided && i.refusalReason() != null ? i.refusalReason().name() : null, null, null, null);
+                decided && i.refusalReason() != null ? i.refusalReason().name() : null, null, null, null,
+                i.decidedAt());
     }
 
     static ReturnRequestRowResponse toRow(ReturnRequestQueries.Item i) {
@@ -284,7 +285,8 @@ final class ReturnWebMapper {
                 i.vatAdjustmentRequired(), i.closedAt(), i.version(), i.shipmentId(),
                 i.outcome() == null ? null : i.outcome().name(), i.receiptOpenable(), i.receiptDraftOpen(),
                 i.refusalReason() == null ? null : i.refusalReason().name(),
-                label == null ? null : label.name(), label == null ? null : label.code(), warehouseId);
+                label == null ? null : label.name(), label == null ? null : label.code(), warehouseId,
+                i.decidedAt());
     }
 
     private static ReturnRequestResponse.Line toLine(ReturnLine l) {

@@ -147,10 +147,26 @@ public class DesignWorkflowService {
      */
     @Transactional(readOnly = true)
     public Page<DraftView> list(UUID actor, String status, Boolean inProject, Pageable page) {
+        return list(actor, status, inProject, false, page);
+    }
+
+    /**
+     * As {@link #list(UUID, String, Boolean, Pageable)}; {@code returned} keeps only the drafts a reviewer sent back
+     * (a DRAFT with a review decision on it, the rule {@code DraftViews} reads a return by), the oldest return first -
+     * what the customer's to-do list asks for. A status other than DRAFT with it is a 400: no such design exists.
+     */
+    @Transactional(readOnly = true)
+    public Page<DraftView> list(UUID actor, String status, Boolean inProject, boolean returned, Pageable page) {
         authenticated(actor);
-        Page<DesignDraftJpaEntity> found = drafts.findAll(DesignDraftJpaRepository.ownedBy(actor, statuses(status),
-                inProject), Pages.of(page.getPageNumber(), page.getPageSize(),
-                com.stockflow.common.persistence.SortWhitelist.updatedFirst()));
+        List<DesignStatus> wanted = statuses(status);
+        if (returned && !wanted.contains(DesignStatus.DRAFT)) {
+            throw new BusinessException(ErrorCode.UNSUPPORTED_PARAMETER, "returned designs are drafts");
+        }
+        var spec = DesignDraftJpaRepository.ownedBy(actor, returned ? List.of(DesignStatus.DRAFT) : wanted, inProject);
+        if (returned) spec = spec.and(DesignDraftJpaRepository.returnedForChanges());
+        Page<DesignDraftJpaEntity> found = drafts.findAll(spec, Pages.of(page.getPageNumber(), page.getPageSize(),
+                returned ? org.springframework.data.domain.Sort.by("reviewedAt", "id")
+                        : com.stockflow.common.persistence.SortWhitelist.updatedFirst()));
         return new PageImpl<>(views.of(found.getContent()), found.getPageable(), found.getTotalElements());
     }
 

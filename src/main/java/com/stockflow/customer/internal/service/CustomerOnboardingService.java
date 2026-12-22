@@ -72,6 +72,7 @@ public class CustomerOnboardingService {
     private final TaxCodeExemptions exemptions;
     private final SalesStaff salesStaff;
     private final PortalAccountService accounts;
+    private final CustomerContactService contacts;
     private final NotificationService notifications;
     private final TransactionTemplate transactions;
     private final Clock clock;
@@ -80,7 +81,7 @@ public class CustomerOnboardingService {
     CustomerOnboardingService(CustomerRepository customers, CustomerStatusHistory history,
                               SalesOwnershipService ownership, LeadService leads, TaxCodeExemptions exemptions,
                               SalesStaff salesStaff, PortalAccountService accounts,
-                              NotificationService notifications, PlatformTransactionManager transactionManager,
+                              CustomerContactService contacts, NotificationService notifications, PlatformTransactionManager transactionManager,
                               Clock clock,
                               @Value("${stockflow.customer.portal-activation-url:}") String activationUrl) {
         this.customers = customers;
@@ -90,6 +91,7 @@ public class CustomerOnboardingService {
         this.exemptions = exemptions;
         this.salesStaff = salesStaff;
         this.accounts = accounts;
+        this.contacts = contacts;
         this.notifications = notifications;
         this.transactions = new TransactionTemplate(transactionManager);
         this.clock = clock;
@@ -193,6 +195,7 @@ public class CustomerOnboardingService {
                 throw new BusinessException(ErrorCode.VALIDATION_FAILED, invalid.getMessage());
             }
             Customer stored = customers.save(customer);
+            contacts.addAtOnboarding(stored.id(), command.contactName(), command.phone(), email);
             history.record(new CustomerStatusChange(Identifiers.newId(), customer.id(), null,
                     CustomerStatus.PENDING_ACTIVATION, null, command.actorUserId(), clock.instant()));
             if (exemptionReason != null) {

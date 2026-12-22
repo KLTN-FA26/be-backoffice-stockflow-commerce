@@ -63,6 +63,7 @@ stockflow:
   customer:
     # The Next.js customer portal on its default dev port (SCRUM-451); mail goes to Mailpit.
     portal-activation-url: ${PORTAL_ACTIVATION_URL:http://localhost:3000/portal/activate}
+    password-reset-url: ${PASSWORD_RESET_URL:http://localhost:3000/portal/reset-password}
   notification:
     email:
       # Every message into Mailpit (http://localhost:8025), whatever its recipient. EMAIL_PROVIDER=resend with a

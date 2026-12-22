@@ -40,6 +40,7 @@ import com.stockflow.identity.api.RegisteredAccount;
 import com.stockflow.identity.api.UpdateRolePermissionsCommand;
 import com.stockflow.identity.api.UserProfile;
 import com.stockflow.identity.internal.domain.PasswordPolicy;
+import com.stockflow.identity.internal.domain.PasswordResetLinkRepository;
 import com.stockflow.identity.internal.domain.SessionEndReason;
 import com.stockflow.identity.internal.domain.User;
 import com.stockflow.identity.internal.domain.UserId;
@@ -141,6 +142,7 @@ class IdentityServiceImpl implements IdentityService {
     private final WarehouseService warehouses;
     private final UserStatusChangeJpaRepository statusChanges;
     private final ApplicationEventPublisher events;
+    private final PasswordResetLinkRepository resetLinks;
 
     private static final SortWhitelist USER_SORT =
             SortWhitelist.of("username", "fullName", "status", "lastLoginAt", "createdAt")
@@ -168,7 +170,7 @@ class IdentityServiceImpl implements IdentityService {
                         AuditorAware<String> auditor, UserJpaRepository users, PrivilegeGuard guard,
                         LoginAttempts loginAttempts, UserWarehouseJpaRepository userWarehouses,
                         WarehouseService warehouses, UserStatusChangeJpaRepository statusChanges,
-                        ApplicationEventPublisher events,
+                        ApplicationEventPublisher events, PasswordResetLinkRepository resetLinks,
                         @Value("${stockflow.security.token-ttl:PT8H}") Duration tokenTtl) {
         if (tokenTtl == null || tokenTtl.isZero() || tokenTtl.isNegative()
                 || tokenTtl.compareTo(MAX_TOKEN_TTL) > 0) {
@@ -194,6 +196,7 @@ class IdentityServiceImpl implements IdentityService {
         this.warehouses = warehouses;
         this.statusChanges = statusChanges;
         this.events = events;
+        this.resetLinks = resetLinks;
         this.tokenTtl = tokenTtl;
         this.dummyPasswordHash = passwordEncoder.encode(Identifiers.newId().toString());
     }
@@ -1206,6 +1209,11 @@ class IdentityServiceImpl implements IdentityService {
         boolean forced = user.mustChangePassword();
         user.changePasswordHash(passwordEncoder.encode(command.newPassword()));
         userRepository.save(user);
+        // A reset link mailed before this change would otherwise still set a password over the one just chosen.
+        resetLinks.findOpenByUserId(command.userId()).ifPresent(link -> {
+            link.revoke(clock.instant());
+            resetLinks.save(link);
+        });
         if (!forced && !command.logoutOtherDevices()) {
             return 0;
         }

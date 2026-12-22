@@ -53,7 +53,7 @@ public interface ReturnRequestSearch {
                             BigDecimal refundedAmount, BigDecimal offsetAmount, String currency,
                             boolean vatAdjustmentRequired, Instant closedAt, long version, UUID shipmentId,
                             com.stockflow.order.internal.domain.ReturnRefusalReason refusalReason,
-                            boolean receiptOpenable, boolean receiptDraftOpen) {
+                            boolean receiptOpenable, boolean receiptDraftOpen, Instant decidedAt) {
     }
 
     Page<ReturnRequestRow> search(Criteria criteria, Pageable pageable);

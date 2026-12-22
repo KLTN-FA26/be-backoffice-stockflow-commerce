@@ -41,6 +41,8 @@ class CatalogModuleTest {
     // customer (bootstrapped) validates and names a Sales owner and their cover (sales-owner plan, 2026-11-28).
     @MockitoBean com.stockflow.identity.api.SalesStaff salesStaffMock;
     @MockitoBean com.stockflow.identity.api.StaffCovers staffCoversMock;
+    // customer (bootstrapped) lets a portal user ask for a password reset link (self-service).
+    @MockitoBean com.stockflow.identity.api.CustomerPasswordResets customerPasswordResetsMock;
 
     @Test
     @DisplayName("catalog starts and answers through its api with the other modules absent")

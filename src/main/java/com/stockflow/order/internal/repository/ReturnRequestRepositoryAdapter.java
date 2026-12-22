@@ -350,7 +350,7 @@ class ReturnRequestRepositoryAdapter implements ReturnRequestRepository, ReturnR
                 e.getCurrency(), e.isVatAdjustmentRequired(), e.getClosedAt(), e.getVersion(), e.getShipmentId(),
                 e.getRefusalReason(), e.getStatus() != null && com.stockflow.order.internal.domain.ReturnRequest
                         .receiptOpenable(e.getStatus(), e.getReturnRequired(), e.getDecidedAt()),
-                e.getOpenDraftReceiptId() != null);
+                e.getOpenDraftReceiptId() != null, e.getDecidedAt());
     }
 
     private static ReturnStatus statusOrNull(String name) {

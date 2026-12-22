@@ -55,7 +55,7 @@ class ReturnWarehouseResponseTest {
                 r.status(), r.reason(), r.requestedResolution(), r.channel().name(), r.requestedAt(),
                 r.returnDeadline(), r.settlementAmount(), BigDecimal.ZERO, BigDecimal.ZERO, r.currency(),
                 r.vatAdjustmentRequired(), r.closedAt(), r.version(), r.shipmentId(), r.refusalReason(),
-                false, false);
+                false, false, r.decidedAt());
     }
 
     @Test

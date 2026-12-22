@@ -1898,6 +1898,14 @@ public enum ErrorCode {
     /** B2B accounts must be onboarded by Sales, not through public registration. */
     CUSTOMER_REGISTRATION_DISABLED("Public customer registration is not available", 403),
     PORTAL_INVITATION_INVALID("This portal invitation is invalid or no longer available", 400),
+    /** A password reset link that cannot be used, alike for every reason (unknown, used, replaced, expired). */
+    PASSWORD_RESET_INVALID("This password reset link is invalid or no longer available", 400),
+    /** No contact with this id at this customer. */
+    CUSTOMER_CONTACT_NOT_FOUND("Contact not found", 404),
+    /** The primary contact is removed or unmarked only by making another contact primary first. */
+    CUSTOMER_CONTACT_PRIMARY_REQUIRED("A customer with contacts keeps one primary contact", 409),
+    /** A company has at most 20 contacts ({@code CustomerContacts.LIMIT}). */
+    CUSTOMER_CONTACT_LIMIT_REACHED("This customer already has the most contacts allowed", 409),
     /** Resending would reset a password the customer already chose. */
     PORTAL_ACCOUNT_ALREADY_ACTIVE("This customer has already activated their portal account", 409),
     /** The prefix starts every location code of the warehouse, so it is unique system-wide. */
@@ -2149,6 +2157,8 @@ public enum ErrorCode {
     CONTRACT_INSPECTION_BUSY("Other signed files are being checked right now; try again in a moment", 503),
     /** No portal activation address is configured, so no invitation link can be built. */
     PORTAL_INVITATION_UNAVAILABLE("Portal invitations cannot be sent right now", 503),
+    /** No password reset address is configured, so no reset link can be built - for every caller alike. */
+    PASSWORD_RESET_UNAVAILABLE("Password reset is not available right now", 503),
     /** The company bank account customers transfer to is not configured for this deployment (SCRUM-193). */
     TRANSFER_INSTRUCTIONS_UNAVAILABLE("Transfer details cannot be shown right now", 503),
     /** No webhook signing secret is configured, so no webhook can be verified; the provider retries later. */

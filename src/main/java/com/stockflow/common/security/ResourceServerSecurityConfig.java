@@ -202,6 +202,9 @@ public class ResourceServerSecurityConfig {
                         // A Sales-invited contact has no password yet; the invitation token in the
                         // body is the credential (SCRUM-450). POST only: nothing else lives there.
                         .requestMatchers(HttpMethod.POST, "/api/v1/customers/portal-activation").permitAll()
+                        // Forgot password: the customer cannot sign in, the reset link is the authorisation.
+                        .requestMatchers(HttpMethod.POST, "/api/v1/customers/password-reset-requests",
+                                "/api/v1/customers/password-reset").permitAll()
                         // The public "open a business account" form (sales-owner plan 10.7): a business that is not a
                         // customer yet has no account. Rate-limited per address, a honeypot field, and one answer for
                         // every outcome, checked by the endpoint. POST only.
@@ -211,6 +214,10 @@ public class ResourceServerSecurityConfig {
                         // per address, and the same 404 for every code that is not one.
                         .requestMatchers(HttpMethod.GET, "/api/v1/public/contract-verifications/*").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/public/contract-verifications/*/check").permitAll()
+                        // The storefront's guest pages: the seller's legal identity as contracts print it (no bank
+                        // account) and the active print methods' public facts (nothing about cost). Read only,
+                        // rate-limited per address, cacheable.
+                        .requestMatchers(HttpMethod.GET, "/api/v1/public/seller", "/api/v1/public/print-facts").permitAll()
                         // The mail provider's delivery reports (SCRUM-352): it cannot hold a token, so its Svix
                         // signature is the credential, checked by the endpoint. POST only.
                         .requestMatchers(HttpMethod.POST, "/api/v1/notifications/webhooks/resend").permitAll()

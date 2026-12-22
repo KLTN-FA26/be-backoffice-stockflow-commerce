@@ -58,6 +58,15 @@ public interface DesignDraftJpaRepository extends BaseJpaRepository<DesignDraftJ
     }
 
     /**
+     * A draft a reviewer sent back for changes: a DRAFT that carries a review decision ({@code reviewed_at}) - the rule
+     * {@code DraftViews.lastReturns} reads a return by. Combined with {@link #ownedBy} for the customer's to-do list.
+     */
+    static Specification<DesignDraftJpaEntity> returnedForChanges() {
+        return (root, query, cb) -> cb.and(cb.equal(root.get("status"), DesignStatus.DRAFT),
+                cb.isNotNull(root.get("reviewedAt")));
+    }
+
+    /**
      * The coordinator's queue (kltn-docs 12 §4.4): customers' designs submitted on their own and waiting for review,
      * the one touched last first (SORT-COL-0303: the longest waiting is no longer first). A design waiting in a project's review round is that round's, one item of the queue
      * of rounds (§4.10).
