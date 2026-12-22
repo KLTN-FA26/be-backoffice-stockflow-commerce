@@ -585,9 +585,7 @@ public class ShippingWarehouseService {
      * top-up of an ordinary order is only logged: the next arrival serves it, and nothing else can take its place.</p>
      *
      * <p>What happens to the event then. The listener's publication stays incomplete in {@code event_publication}. It
-     * is <em>not</em> retried while the application runs: nothing resubmits this listener's publications (the one
-     * scheduled resubmission, notification's {@code ProductionOrderMailRetry}, serves production-order mail only), and
-     * it is replayed at the next start when {@code republish-outstanding-events-on-restart} is on (it is in
+     * is <em>not</em> retried while the application runs: nothing resubmits this listener's publications, and it is replayed at the next start when {@code republish-outstanding-events-on-restart} is on (it is in
      * {@code application.yml}, not in tests). The replay is safe - each hold has its request id. Meanwhile every later arrival tries the case again first; while
      * it keeps failing, each of those events stays incomplete too and the ordinary orders short of stock wait. That is
      * the price of never giving a case's goods to another order: a case that fails for good is a defect to fix, seen

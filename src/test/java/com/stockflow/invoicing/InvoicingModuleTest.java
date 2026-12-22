@@ -89,7 +89,6 @@ class InvoicingModuleTest {
     @MockitoBean com.stockflow.identity.api.IdentityService identityServiceMock;
     @MockitoBean com.stockflow.identity.api.PortalAccountService portalAccountServiceMock;
     @MockitoBean com.stockflow.notification.api.NotificationService notificationServiceMock;
-    @MockitoBean com.stockflow.notification.api.ProductionOrderResends productionOrderResendsMock;
     // Order's own port for the customer's chat consent, implemented by chat, which is not booted here.
     @MockitoBean com.stockflow.order.api.ConsentMessages consentMessagesMock;
 

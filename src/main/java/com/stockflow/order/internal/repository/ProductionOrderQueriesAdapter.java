@@ -201,25 +201,6 @@ class ProductionOrderQueriesAdapter implements ProductionOrderQueries {
         return PageResponse.of(rows, 0, limit, total == null ? 0 : total);
     }
 
-    @Override
-    @Transactional(readOnly = true)
-    public Optional<FollowUp> followUp(UUID productionOrderId, LocalDate today) {
-        if (productionOrderId == null) {
-            return Optional.empty();
-        }
-        Optional<Set<UUID>> allowed = WarehouseScope.restriction().map(AssignedWarehouses::ids);
-        if (allowed.isPresent() && allowed.get().isEmpty()) {
-            return Optional.empty();
-        }
-        MapSqlParameterSource parameters = new MapSqlParameterSource("id", productionOrderId);
-        String where = " WHERE p.id = :id";
-        if (allowed.isPresent()) {
-            where += " AND p.receiving_warehouse_id IN (:warehouses)";
-            parameters.addValue("warehouses", allowed.get());
-        }
-        return followUpRows(SELECT + where, parameters, today, null).stream().findFirst();
-    }
-
     /** At risk, in SQL: the producer's day is after the need-by day, for an order the producer accepted. */
     private static final String AT_RISK = "p.status IN (:atRisk) AND p.expected_completion_date > p.need_by_date";
 

@@ -163,13 +163,6 @@ services:
       CONTRACT_SIGNING_KEYSTORE_PASSWORD: ${CONTRACT_SIGNING_KEYSTORE_PASSWORD:-}
       CONTRACT_SIGNING_SECRET: ${CONTRACT_SIGNING_SECRET:?set CONTRACT_SIGNING_SECRET in .env - openssl rand -base64 48}
       CONTRACT_VERIFICATION_BASE_URL: ${CONTRACT_VERIFICATION_BASE_URL:-}
-      # Links a producer opens without signing in (4A-3: its production order slip and print files). Every link
-      # starts with the public base URL; blank makes none and the mail says the coordinator sends the files. With a
-      # base URL the APPLICATION refuses to start without the HMAC key (openssl rand -base64 32) - not compose: a
-      # ':?' here would break every compose command, a rollback included, until the server's .env is edited.
-      # Changing the key breaks every link already mailed (staff re-send them from the production order).
-      STOCKFLOW_PUBLIC_BASE_URL: ${STOCKFLOW_PUBLIC_BASE_URL-https://api.${DOMAIN}}
-      STOCKFLOW_LINKS_KEY: ${STOCKFLOW_LINKS_KEY:-}
       # The PDF/X output intent stamped into an approved print file (FE request 2026-11-18 BE-3). Unset or blank: the
       # ICC profile bundled in the image, ISO Coated v2 (ECI) under FOGRA39 - the one the storefront embeds. A printer's
       # own profile is a path inside the container (mount it) with its condition identifier, which is then required.

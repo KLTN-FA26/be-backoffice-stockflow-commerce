@@ -38,8 +38,4 @@ public record ProductionFollowUpsResponse(
             @Schema(description = "Null for a caller who may not read orders") String customerName,
             LocalDate windowStart, LocalDate windowEnd) {
     }
-
-    /** {@code POST .../message-draft}: the draft to the producer, the contract's one {@code Draft}. */
-    public record MessageDraft(DraftResponse draft) {
-    }
 }

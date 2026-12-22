@@ -93,12 +93,6 @@ public interface ProductionOrderQueries {
     PageResponse<FollowUp> followUps(LocalDate today, Integer dueWithinDays, UUID warehouseId, int limit);
 
     /**
-     * One production order as the follow-up list shows it, whatever its status, under the same warehouse rule; empty
-     * when there is none the caller may see (a production order of another warehouse is not revealed to exist).
-     */
-    java.util.Optional<FollowUp> followUp(UUID productionOrderId, LocalDate today);
-
-    /**
      * Why a production order is on the follow-up list, the most urgent reason first.
      * {@code LATE}: its need-by day (the first day of its batch's window) has passed and it is not received in full
      * (the PRODUCTION_LATE alert). {@code PRODUCER_OVERDUE}: the day the producer gave has passed, its need-by day not

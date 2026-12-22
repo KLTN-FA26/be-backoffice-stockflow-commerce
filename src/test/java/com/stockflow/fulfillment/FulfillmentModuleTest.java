@@ -43,8 +43,6 @@ class FulfillmentModuleTest {
     /** Implemented by order (quote rework B4.3): an order's number for the Sales notices. */
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     com.stockflow.notification.api.SalesOrderDirectory salesOrderDirectoryMock;
-    @org.springframework.test.context.bean.override.mockito.MockitoBean
-    com.stockflow.notification.api.ProductionOrderResends productionOrderResendsMock;
     // notification boots with the order module it serves; its e-invoice mails ask invoicing, which is not booted.
     @MockitoBean com.stockflow.notification.api.EInvoiceDirectory einvoiceDirectoryMock;
     // A dependency of a bootstrapped dependency, not of this module: explicit ports only, the slice must not boot more.

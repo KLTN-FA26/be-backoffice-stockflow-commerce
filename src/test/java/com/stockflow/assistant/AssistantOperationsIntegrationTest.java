@@ -3,7 +3,6 @@ package com.stockflow.assistant;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stockflow.assistant.internal.domain.LanguageModel;
-import com.stockflow.assistant.internal.domain.Turn;
 import com.stockflow.common.security.DataScope;
 import com.stockflow.common.security.Role;
 import com.stockflow.order.api.SalesQueues;
@@ -42,12 +41,9 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -327,52 +323,6 @@ class AssistantOperationsIntegrationTest {
         UUID accountant = fixtures.staff("ACCOUNTANT");
         http.asRole(Role.ACCOUNTANT, accountant, get(BASE + "/production-follow-ups"))
                 .andExpect(status().isForbidden());
-    }
-
-    @Test
-    @DisplayName("the producer's draft: from the production order only - no customer, no order number - with its "
-            + "source; the coordinator's alone (production-orders:UPDATE), 503 with no model")
-    void producerDraft() throws Exception {
-        ProductionReceivables.Receivable hcm = atRiskAtHcm();
-        UUID coordinator = fixtures.staff("PRODUCTION_COORDINATOR");
-        List<LanguageModel.Request> asked = new ArrayList<>();
-        when(model.available()).thenReturn(true);
-        when(model.closingTurn(anyString())).thenAnswer(call -> new Turn.ModelTurn("{}", call.getArgument(0),
-                List.of()));
-        when(model.next(any())).thenAnswer(call -> {
-            asked.add(call.getArgument(0));
-            return new LanguageModel.Reply(new Turn.ModelTurn("{}", "Kính gửi xưởng, xin xác nhận ngày hoàn thành lệnh "
-                    + hcm.productionCode() + ".", List.of()), LanguageModel.StopReason.END_TURN,
-                    LanguageModel.Usage.NONE, "scripted");
-        });
-
-        JsonNode draft = data(http.asRole(Role.PRODUCTION_COORDINATOR, coordinator,
-                        post(BASE + "/production-follow-ups/{id}/message-draft", hcm.productionOrderId()))
-                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8))
-                .path("draft");
-
-        assertThat(draft.path("text").asText()).contains(hcm.productionCode());
-        assertThat(draft.path("unverifiedCodes")).isEmpty();
-        assertThat(draft.path("sources").get(0).path("kind").asText()).isEqualTo("PRODUCTION_ORDER");
-        String facts = ((Turn.Question) asked.getFirst().history().getFirst()).text();
-        String orderNumber = jdbc.queryForObject("select order_number from ordering.customer_order where id = ?",
-                String.class, hcm.salesOrderId());
-        assertThat(facts).contains(hcm.productionCode()).doesNotContain(orderNumber);
-
-        UUID hcmManager = fixtures.staff("WAREHOUSE_MANAGER", DemoData.WAREHOUSE_HCM);
-        UUID sales = fixtures.staff("SALES_STAFF");
-        assertThat(granted("WAREHOUSE_MANAGER", "production-orders:UPDATE")).isFalse();
-        http.asRole(Role.WAREHOUSE_MANAGER, hcmManager,
-                        post(BASE + "/production-follow-ups/{id}/message-draft", hcm.productionOrderId()))
-                .andExpect(status().isForbidden());
-        http.asRole(Role.SALES_STAFF, sales,
-                        post(BASE + "/production-follow-ups/{id}/message-draft", hcm.productionOrderId()))
-                .andExpect(status().isForbidden());
-        when(model.available()).thenReturn(false);
-        http.asRole(Role.PRODUCTION_COORDINATOR, coordinator,
-                        post(BASE + "/production-follow-ups/{id}/message-draft", hcm.productionOrderId()))
-                .andExpect(status().isServiceUnavailable())
-                .andExpect(jsonPath("$.errorCode").value("ASSISTANT_UNAVAILABLE"));
     }
 
     // -------------------------------------------------------------------------------------------------- helpers

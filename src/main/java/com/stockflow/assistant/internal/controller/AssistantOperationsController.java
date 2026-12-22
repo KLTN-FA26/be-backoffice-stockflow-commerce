@@ -1,12 +1,10 @@
 package com.stockflow.assistant.internal.controller;
 
 import com.stockflow.assistant.internal.controller.dto.CartonInvestigationResponse;
-import com.stockflow.assistant.internal.controller.dto.DraftResponse;
 import com.stockflow.assistant.internal.controller.dto.ProductionFollowUpsResponse;
 import com.stockflow.assistant.internal.controller.dto.WorkQueueResponse;
 import com.stockflow.assistant.internal.service.AssistantTelemetry;
 import com.stockflow.assistant.internal.service.CartonInvestigation;
-import com.stockflow.assistant.internal.service.Draft;
 import com.stockflow.assistant.internal.service.FeatureUse;
 import com.stockflow.assistant.internal.service.ProductionFollowUps;
 import com.stockflow.assistant.internal.service.WorkQueue;
@@ -22,28 +20,21 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.util.UUID;
-
 /**
  * The assistant's work features for the warehouse and production (contract 3.1-3.3): the work queue, a missing
- * carton investigated, and the Production Coordinator's follow-ups with a draft to the producer.
+ * carton investigated, and the Production Coordinator's follow-ups.
  *
  * <p><b>The screen's permission, the screen's scope</b> (contract §0 rule 2). The work queue is the caller's own
  * (scope OWN, like the panel's card), each of its sections read under the guard of the screen it counts. The carton
  * investigation carries the carton lookup's guard ({@code inventory-stock-packages:READ}) and the follow-ups the
  * production orders screen's ({@code production-orders:READ}), so their modules apply the warehouse rule exactly as for
- * those screens. The draft to a producer carries the guard of the production order's own actions with its producer
- * (send, acceptance, progress: {@code production-orders:UPDATE}): only the Production Coordinator writes to producers,
- * and a Sales or warehouse reader of the list has no message to send. Permission resources of other modules are named
- * by value, as the tools name them.</p>
+ * those screens. Permission resources of other modules are named by value, as the tools name them.</p>
  *
- * <p><b>Rate limits</b> (rule 6): the deterministic reads share a generous bucket of their own; the draft spends the
- * questions' bucket, under the questions' capacity, so a draft costs what a question costs.</p>
+ * <p><b>Rate limits</b> (rule 6): these deterministic reads share a generous bucket of their own.</p>
  */
 @RestController
 @RequestMapping("/api/v1/assistant")
@@ -146,26 +137,5 @@ class AssistantOperationsController {
                                 a.customerName(), a.windowStart(), a.windowEnd())).toList(), item.priority(),
                         item.href()))
                 .toList(), list.total(), list.truncated()));
-    }
-
-    @PostMapping("/production-follow-ups/{productionOrderId}/message-draft")
-    @Operation(summary = "A draft message to the producer of one production order, to edit and send (3.3)",
-            description = "Needs production-orders:UPDATE, as sending and following a production order with its "
-                    + "producer does: the Production Coordinator's. Model-backed, from the production order's code, "
-                    + "SKUs, cartons and dates only - never a customer, an order number or a price. unverifiedCodes "
-                    + "lists "
-                    + "codes and numbers the text states that no fact holds. Nothing is sent. 404 "
-                    + "PRODUCTION_ORDER_NOT_FOUND (also for another warehouse's); 409 PRODUCTION_ORDER_STATUS_INVALID "
-                    + "for one not with its producer; 503 ASSISTANT_UNAVAILABLE when no model answers; 429 "
-                    + "RATE_LIMITED, sharing the questions' limit.")
-    @RequiresPermission(resource = PRODUCTION_ORDERS, action = Action.UPDATE)
-    @RateLimit(limit = AssistantResources.QUESTIONS_PER_MINUTE, perSeconds = 60, key = RateLimit.Key.USER,
-            bucket = AssistantResources.QUESTIONS_BUCKET)
-    public ApiResponse<ProductionFollowUpsResponse.MessageDraft> producerMessageDraft(
-            @AuthenticatedUser CurrentUser user, @PathVariable UUID productionOrderId) {
-        ScopeGuards.requireBackOffice(user);
-        Draft draft = followUps.draft(productionOrderId);
-        telemetry.featureUsed(FeatureUse.PRODUCER_MESSAGE_DRAFT, user);
-        return ApiResponse.ok(new ProductionFollowUpsResponse.MessageDraft(DraftResponse.of(draft)));
     }
 }

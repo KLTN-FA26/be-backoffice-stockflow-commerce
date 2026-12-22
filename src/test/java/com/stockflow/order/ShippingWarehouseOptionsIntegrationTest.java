@@ -10,6 +10,7 @@ import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.DemoData;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
+import com.stockflow.support.PresigningStorage;
 import com.stockflow.support.RedisContainer;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.SalesOwners;
@@ -40,13 +41,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * every case, and why the warehouse cannot be changed now; a change from one warehouse to another publishes
  * {@link OrderShippingWarehouseChanged} once, the first choice and the same warehouse again nothing.
  *
- * <p>Annotated as {@code ProductionOrderFileLinksSecurityIntegrationTest} is, so the two share one application context;
+ * <p>Annotated as {@code ProductionOrderDispatchSecurityIntegrationTest} is, so the two share one application context;
  * the orders, producer and production orders are {@link ProductionOrderDispatchFixtures}'.</p>
  */
 @IntegrationTest
 @AutoConfigureMockMvc
-@Import({PostgresContainer.class, RedisContainer.class,
-        ProductionOrderFileLinksSecurityIntegrationTest.PresigningStorageConfig.class})
+@Import({PostgresContainer.class, RedisContainer.class, PresigningStorage.Config.class})
 @TestPropertySource(properties = {"stockflow.security.enabled=true", "stockflow.upload-inspection.enabled=false",
         "stockflow.notification.email.customer.enabled=false"})
 @RecordApplicationEvents

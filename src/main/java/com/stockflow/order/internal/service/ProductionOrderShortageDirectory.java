@@ -1,7 +1,6 @@
 package com.stockflow.order.internal.service;
 
 import com.stockflow.notification.api.ProductionOrderDirectory;
-import com.stockflow.notification.api.ProductionOrderMail;
 import com.stockflow.notification.api.ShortSalesOrder;
 import com.stockflow.order.internal.domain.OrderId;
 import com.stockflow.order.internal.domain.OrderRepository;
@@ -9,40 +8,23 @@ import com.stockflow.order.internal.domain.ProductionOrderRepository;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.stereotype.Component;
 
-import java.time.Instant;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.UUID;
 
-/**
- * What notification reads when it writes a message to a producer (4A-3): the order module's side of
- * {@link ProductionOrderDirectory}, whose javadoc says why the dependency runs this way.
- */
+/** The order module's side of {@link ProductionOrderDirectory}, whose javadoc says why the dependency runs this way. */
 @Component
-class ProductionOrderMailDirectory implements ProductionOrderDirectory {
+class ProductionOrderShortageDirectory implements ProductionOrderDirectory {
 
-    private final ProductionOrderDispatch dispatch;
     private final ProductionOrderRepository productionOrders;
     private final OrderRepository orders;
     private final ShippingWarehouseService shippingWarehouses;
 
-    ProductionOrderMailDirectory(ProductionOrderDispatch dispatch, ProductionOrderRepository productionOrders,
-                                 OrderRepository orders, ShippingWarehouseService shippingWarehouses) {
-        this.dispatch = dispatch;
+    ProductionOrderShortageDirectory(ProductionOrderRepository productionOrders, OrderRepository orders, ShippingWarehouseService shippingWarehouses) {
         this.productionOrders = productionOrders;
         this.orders = orders;
         this.shippingWarehouses = shippingWarehouses;
-    }
-
-    @Override
-    public Optional<ProductionOrderMail> mail(UUID productionOrderId, Instant issuedAt) {
-        return dispatch.mail(productionOrderId, issuedAt);
-    }
-
-    @Override
-    public Optional<ProductionOrderMail> stop(UUID productionOrderId) {
-        return dispatch.stopMail(productionOrderId);
     }
 
     /**
@@ -65,10 +47,5 @@ class ProductionOrderMailDirectory implements ProductionOrderDirectory {
                     return missing > 0 ? Optional.of(new ShortSalesOrder(order.orderNumber().value(), missing))
                             : Optional.empty();
                 }));
-    }
-
-    @Override
-    public Optional<byte[]> slipPdf(UUID productionOrderId) {
-        return dispatch.slipPdf(productionOrderId);
     }
 }

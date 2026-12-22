@@ -5,19 +5,14 @@ import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.storage.Checksums;
 import com.stockflow.common.storage.FileCategory;
 import com.stockflow.contracts.ProductionOrderSent;
-import com.stockflow.notification.api.ProductionOrderDirectory;
-import com.stockflow.notification.internal.domain.Email;
-import com.stockflow.order.internal.domain.Producer;
 import com.stockflow.order.internal.domain.ProductionOrder;
 import com.stockflow.order.internal.domain.ProductionOrderStatus;
 import com.stockflow.order.internal.service.ProductionOrderDispatch;
 import com.stockflow.common.id.Identifiers;
-import com.stockflow.order.internal.service.ProductionSampleService;
 import com.stockflow.support.Await;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
-import com.stockflow.support.PrintSamples;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.text.PDFTextStripper;
@@ -28,7 +23,6 @@ import org.springframework.context.annotation.Import;
 import org.springframework.test.context.TestPropertySource;
 
 import java.math.BigDecimal;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
@@ -37,18 +31,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * 4A-3 against the real database (kltn-docs 17 §4.3 steps 7, 10, 12-13, BR-23; 00 §6; QD-7): the coordinator sends a
- * production order - the slip drawn and kept, the producer e-mailed once with time-limited links that check the files on
- * every use, the receiving warehouse's managers told in-app - and a sent production order that is cancelled or closed
- * tells its producer to stop, on the same channel.
+ * 4A-3 against the real database (kltn-docs 17 §4.3 steps 7, 12-13, BR-23; 00 §6): the coordinator sends a production
+ * order - the slip drawn and kept, the receiving warehouse's managers told in-app - and nothing leaves the system.
  *
  * <p>The fixtures are {@link ProductionOrderIntegrationTest}'s - a confirmed order of a signed contract, its shipping
  * warehouse chosen, a customer SKU on a design the customer really confirmed - with the same property source and mocks,
- * so both share one context. E-mail goes to the test profile's recording transport; each test's producer has an address
- * of its own, so what it was sent is exact whatever the other tests sent.</p>
- *
- * <p>A production order goes into mass production the way production takes it ({@link PrintSamples#massPrinting}):
- * the database refuses a status written around the producer's acceptance and the print sample rounds (4A-4).</p>
+ * so both share one context.</p>
  */
 @IntegrationTest
 @Import(PostgresContainer.class)
@@ -56,9 +44,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
         "stockflow.notification.email.customer.enabled=false"})
 class ProductionOrderDispatchIntegrationTest extends ProductionOrderDispatchFixtures {
 
-    @Autowired ProductionSampleService samples;
     @Autowired SellerProperties seller;
-    @Autowired ProductionOrderDirectory directory;
 
     // ---- scenarios --------------------------------------------------------------------------------------------------
 
@@ -72,7 +58,7 @@ class ProductionOrderDispatchIntegrationTest extends ProductionOrderDispatchFixt
     }
 
     @Test
-    @DisplayName("17 §4.3 step 7: sent by the coordinator - the slip kept, one e-mail to the producer, the warehouse told")
+    @DisplayName("17 §4.3 step 7: sent by the coordinator - the slip kept, the warehouse told, nothing mailed")
     void sendingSendsIt() throws Exception {
         ProductionOrder sent = sent(producer);
 
@@ -94,25 +80,6 @@ class ProductionOrderDispatchIntegrationTest extends ProductionOrderDispatchFixt
                     .doesNotContain("Dispatch Test Co", "Đơn giá", "VND");
         }
 
-        Email email = awaitMail(sent.code());
-        assertThat(email.to()).containsExactly(producerEmail);
-        assertThat(email.idempotencyKey()).isEqualTo("production-order:" + sent.id() + ":sent");
-        assertThat(email.text()).contains("/api/v1/production-order-files/" + sent.id() + "/slip?expires=",
-                "/print-files/" + sku.snapshotId() + "?expires=", "đính kèm")
-                .as("the e-mail names no price either (the fixture's order has one)").doesNotContain("Đơn giá");
-        assertThat(email.attachments()).as("the very slip that was stored, attached").singleElement()
-                .satisfies(attachment -> {
-                    assertThat(attachment.name()).isEqualTo(sent.code() + ".pdf");
-                    assertThat(attachment.contentType()).isEqualTo("application/pdf");
-                    assertThat(attachment.content()).isEqualTo(pdf);
-                });
-        Await.until("the delivery is recorded", ASYNC, () -> !deliveries(sent.id(), "sent").isEmpty());
-        assertThat(deliveries(sent.id(), "sent")).singleElement().satisfies(row -> {
-            assertThat(row).containsEntry("status", "SENT").containsEntry("recipient", producerEmail)
-                    .containsEntry("template_code", "production_order_sent")
-                    .containsEntry("external_reference", "production-order:" + sent.id() + ":sent");
-        });
-
         Await.until("the warehouse manager is told", ASYNC, () -> jdbc.queryForObject("""
                 SELECT count(*) FROM notification.user_notification WHERE recipient_id = ? AND dedupe_key = ?""",
                 Long.class, warehouseManager, "production-order-sent:" + sent.id()) == 1);
@@ -130,94 +97,17 @@ class ProductionOrderDispatchIntegrationTest extends ProductionOrderDispatchFixt
         tx.executeWithoutResult(s -> events.publishEvent(new ProductionOrderSent(UUID.randomUUID(), sent.id(),
                 sent.code(), a.id(), sent.needByDate(), 12, BigDecimal.ONE, sent.sentAt())));
         Await.until("the redelivery completes", ASYNC, () -> pendingPublications(sent.id()) == 0);
-        assertThat(mailTo(producerEmail)).as("each send sends one e-mail").hasSize(1);
-        assertThat(deliveries(sent.id(), "sent")).hasSize(1);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM notification.delivery_log WHERE operation_reference LIKE ?",
+                Long.class, "production-order:" + sent.id() + "%")).as("nothing leaves the system").isZero();
         assertThat(jdbc.queryForObject("""
                 SELECT count(*) FROM notification.user_notification WHERE recipient_id = ? AND dedupe_key = ?""",
                 Long.class, warehouseManager, "production-order-sent:" + sent.id())).isEqualTo(1);
 
-        ProductionOrderDispatch.DispatchView view = dispatch.dispatch(sent.id(), 0, 20);
-        assertThat(view.channel()).isEqualTo("EMAIL");
-        assertThat(view.slip().sha256()).isEqualTo(slip.get("sha256"));
-        assertThat(view.messages().items()).singleElement().satisfies(attempt -> {
-            assertThat(attempt.templateCode()).isEqualTo("production_order_sent");
-            assertThat(attempt.status()).isEqualTo("SENT");
-            assertThat(attempt.mailType()).isEqualTo("SENT");
-            assertThat(attempt.nextAttemptAt()).as("sent: nothing to retry").isNull();
-            assertThat(attempt.gaveUp()).isFalse();
-        });
-        assertThat(view.latest()).extracting(attempt -> attempt.mailType() + ":" + attempt.status())
-                .containsExactly("SENT:SENT");
         handedOut(() -> dispatch.slipLink(sent.id()));
-    }
-
-    @Test
-    @DisplayName("17 §4.3 step 7: the e-mailed links work until their time, and check the file on every use")
-    void linksCheckEverything() {
-        ProductionOrder sent = sent(producer);
-        Email email = awaitMail(sent.code());
-        Link slip = link(email.text(), "/slip");
-        Link print = link(email.text(), "/print-files/" + sku.snapshotId());
-        assertThat(Instant.ofEpochSecond(slip.expires())).as("valid for the configured 30 days")
-                .isAfter(Instant.now().plus(Duration.ofDays(29)))
-                .isBefore(Instant.now().plus(Duration.ofDays(31)));
-
-        handedOut(() -> dispatch.openSlip(sent.id(), slip.expires(), slip.signature()));
-        handedOut(() -> dispatch.openPrintFile(sent.id(), sku.snapshotId(), print.expires(), print.signature()));
-
-        assertThatThrownBy(() -> dispatch.openSlip(sent.id(), slip.expires(), slip.signature() + "x"))
-                .as("an altered signature").extracting(ProductionOrderDispatchIntegrationTest::code)
-                .isEqualTo(ErrorCode.PRODUCTION_ORDER_LINK_INVALID);
-        assertThatThrownBy(() -> dispatch.openSlip(sent.id(), slip.expires() + 86_400, slip.signature()))
-                .as("a later expiry written in").extracting(ProductionOrderDispatchIntegrationTest::code)
-                .isEqualTo(ErrorCode.PRODUCTION_ORDER_LINK_INVALID);
-        assertThatThrownBy(() -> dispatch.openPrintFile(sent.id(), sku.snapshotId(), slip.expires(),
-                slip.signature())).as("the slip's link used for a print file")
-                .extracting(ProductionOrderDispatchIntegrationTest::code)
-                .isEqualTo(ErrorCode.PRODUCTION_ORDER_LINK_INVALID);
-        UUID otherDesign = UUID.randomUUID();
-        String foreign = links.url(ProductionOrderDispatch.printFilePath(sent.id(), otherDesign),
-                Instant.now().plusSeconds(600));
-        Link foreignLink = link(foreign, "/print-files/" + otherDesign);
-        assertThatThrownBy(() -> dispatch.openPrintFile(sent.id(), otherDesign, foreignLink.expires(),
-                foreignLink.signature())).as("a signed link to a design that is not the production order's")
-                .extracting(ProductionOrderDispatchIntegrationTest::code)
-                .isEqualTo(ErrorCode.PRODUCTION_ORDER_LINK_INVALID);
-        Link expired = link(links.url(ProductionOrderDispatch.slipPath(sent.id()), Instant.now().minusSeconds(1)),
-                "/slip");
-        assertThatThrownBy(() -> dispatch.openSlip(sent.id(), expired.expires(), expired.signature()))
-                .extracting(ProductionOrderDispatchIntegrationTest::code)
-                .isEqualTo(ErrorCode.PRODUCTION_ORDER_LINK_EXPIRED);
-        assertThat(ErrorCode.PRODUCTION_ORDER_LINK_EXPIRED.httpStatus()).isEqualTo(410);
-        assertThat(ErrorCode.PRODUCTION_ORDER_LINK_INVALID.httpStatus()).isEqualTo(403);
-
-        // BE-6: this design was confirmed with no image of the customer's, so the e-mail links none; a validly signed
-        // link to an image it does not place is 404, and the print file's link opens no image.
-        assertThat(email.text()).doesNotContain("/originals/");
-        UUID noSuchImage = UUID.randomUUID();
-        Link original = link(links.url(ProductionOrderDispatch.originalPath(sent.id(), sku.snapshotId(), noSuchImage),
-                Instant.now().plusSeconds(600)), "/originals/" + noSuchImage);
-        assertThatThrownBy(() -> dispatch.openOriginal(sent.id(), sku.snapshotId(), noSuchImage, original.expires(),
-                original.signature())).extracting(ProductionOrderDispatchIntegrationTest::code)
-                .isEqualTo(ErrorCode.NOT_FOUND);
-        assertThatThrownBy(() -> dispatch.openOriginal(sent.id(), sku.snapshotId(), noSuchImage, print.expires(),
-                print.signature())).as("the print file's link used for an image")
-                .extracting(ProductionOrderDispatchIntegrationTest::code)
-                .isEqualTo(ErrorCode.PRODUCTION_ORDER_LINK_INVALID);
-
-        // The files checked on every use: a print file or a slip that changed in the store is not handed out.
-        tamper(sku.printFileKey(), FileCategory.DESIGN_RENDER);
-        assertThatThrownBy(() -> dispatch.openPrintFile(sent.id(), sku.snapshotId(), print.expires(),
-                print.signature())).extracting(ProductionOrderDispatchIntegrationTest::code)
-                .isEqualTo(ErrorCode.PRINT_FILE_MISMATCH);
         tamper(slipKey(sent.id()), FileCategory.DOCUMENT);
-        assertThatThrownBy(() -> dispatch.openSlip(sent.id(), slip.expires(), slip.signature()))
+        assertThatThrownBy(() -> dispatch.slipLink(sent.id())).as("a slip that changed in the store is not handed out")
                 .extracting(ProductionOrderDispatchIntegrationTest::code)
                 .isEqualTo(ErrorCode.PRODUCTION_ORDER_SLIP_MISMATCH);
-        assertThatThrownBy(() -> dispatch.slipLink(sent.id())).as("staff are refused the changed slip too")
-                .extracting(ProductionOrderDispatchIntegrationTest::code)
-                .isEqualTo(ErrorCode.PRODUCTION_ORDER_SLIP_MISMATCH);
-        assertThat(directory.slipPdf(sent.id())).as("nor is a changed slip attached to a message").isEmpty();
     }
 
     /** An ACTIVE user assigned to warehouse A whose only role holds just the given permissions (none: a bare role). */
@@ -261,35 +151,7 @@ class ProductionOrderDispatchIntegrationTest extends ProductionOrderDispatchFixt
     }
 
     @Test
-    @DisplayName("17 §4.3 step 13: cancelled after it was sent - the producer is told to stop, and its links die")
-    void cancelledAfterSent() {
-        ProductionOrder sent = sent(producer);
-        Email first = awaitMail(sent.code());
-        Link slip = link(first.text(), "/slip");
-        awaitRecorded(sent.id());
-
-        ProductionOrder cancelled = productionOrders.cancel(sent.id(), reread(sent.id()).version(),
-                "Khách sửa file thiết kế", coordinator);
-
-        Email stop = awaitMail("ĐÃ HUỶ");
-        assertThat(stop.subject()).contains(cancelled.code());
-        assertThat(stop.text()).contains("Lý do: Khách sửa file thiết kế").doesNotContain("signature=");
-        assertThat(stop.idempotencyKey()).isEqualTo("production-order:" + sent.id() + ":stopped");
-        assertThat(mailTo(producerEmail)).hasSize(2);
-        assertThatThrownBy(() -> dispatch.openSlip(sent.id(), slip.expires(), slip.signature()))
-                .as("a stopped production order's files are no longer handed out")
-                .extracting(ProductionOrderDispatchIntegrationTest::code)
-                .isEqualTo(ErrorCode.PRODUCTION_ORDER_LINK_EXPIRED);
-        Await.until("the deliveries complete", ASYNC, () -> pendingPublications(sent.id()) == 0);
-        assertThat(dispatch.dispatch(sent.id(), 0, 20).messages().items())
-                .extracting(attempt -> attempt.templateCode() + ":" + attempt.status())
-                .containsExactlyInAnyOrder("production_order_sent:SENT", "production_order_stopped:SENT");
-        assertThat(dispatch.dispatch(sent.id(), 0, 1).latest()).as("the latest of each kind, whatever the page")
-                .extracting(attempt -> attempt.mailType()).containsExactlyInAnyOrder("SENT", "STOPPED");
-    }
-
-    @Test
-    @DisplayName("17 §4.3 step 13: a production order cancelled before it was sent tells no producer anything")
+    @DisplayName("17 §4.3 step 13: a production order cancelled before it was sent publishes nothing")
     void cancelledBeforeSent() {
         ProductionOrder draft = drafted(producer);
 
@@ -299,105 +161,6 @@ class ProductionOrderDispatchIntegrationTest extends ProductionOrderDispatchFixt
         assertThat(publications(ProductionOrderSent.class, draft.id())).isZero();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.production_order_slip WHERE production_order_id = ?",
                 Long.class, draft.id())).isZero();
-    }
-
-    @Test
-    @DisplayName("17 §4.3 step 12: closed after mass printing started - the producer is told to deliver nothing more")
-    void closedAfterMassPrinting() {
-        ProductionOrder sent = sent(producer);
-        awaitMail(sent.code());
-        awaitRecorded(sent.id());
-        PrintSamples.massPrinting(productionOrders, samples, reread(sent.id()), coordinator,
-                PrintSamples.portalUser(jdbc, tx, entityManager, customerId));
-
-        productionOrders.close(sent.id(), reread(sent.id()).version(), "Xưởng dừng hẳn", coordinator);
-
-        Email stop = awaitMail("ĐÃ ĐÓNG");
-        assertThat(stop.text()).contains("đã được đóng", "Lý do: Xưởng dừng hẳn");
-    }
-
-    @Test
-    @DisplayName("B31: the customer approved the sample - the producer is told once to mass print, with fresh links")
-    void sampleApproved() {
-        ProductionOrder sent = sent(producer);
-        awaitMail(sent.code());
-        assertThat(sent.sampleApprovalRequired()).as("BR-24: the SKU was never produced").isTrue();
-        assertThatThrownBy(() -> tx.executeWithoutResult(s -> dispatch.sampleApproved(reread(sent.id()),
-                Instant.now()))).as("not in production yet")
-                .extracting(ProductionOrderDispatchIntegrationTest::code)
-                .isEqualTo(ErrorCode.PRODUCTION_ORDER_STATUS_INVALID);
-
-        // The customer's approval of round 1 is what tells the producer (4A-4 calling the dispatch, 4A-3).
-        ProductionOrder printing = PrintSamples.massPrinting(productionOrders, samples, reread(sent.id()), coordinator,
-                PrintSamples.portalUser(jdbc, tx, entityManager, customerId));
-        assertThat(printing.status()).isEqualTo(ProductionOrderStatus.IN_PRODUCTION);
-
-        Email go = awaitMail("mẫu in đã duyệt");
-        Await.until("the deliveries complete", ASYNC, () -> pendingPublications(sent.id()) == 0);
-        assertThat(mailTo(producerEmail)).filteredOn(email -> email.subject().contains("mẫu in đã duyệt"))
-                .as("one approval, one message to the producer").hasSize(1);
-        assertThat(go.text()).contains("bắt đầu in hàng loạt", "/print-files/" + sku.snapshotId() + "?expires=");
-        Link print = link(go.text(), "/print-files/" + sku.snapshotId());
-        handedOut(() -> dispatch.openPrintFile(sent.id(), sku.snapshotId(), print.expires(), print.signature()));
-    }
-
-    @Test
-    @DisplayName("staff re-send the order: a new generation, a key of its own, fresh links")
-    void resend() {
-        ProductionOrder sent = sent(producer);
-        Email first = awaitMail(sent.code());
-        awaitRecorded(sent.id());
-        Await.until("the first deliveries complete", ASYNC, () -> pendingPublications(sent.id()) == 0);
-
-        var resend = dispatch.resend(sent.id());
-
-        assertThat(resend.message()).isEqualTo("SENT");
-        assertThat(resend.generation()).isEqualTo(1);
-        Await.until("the re-sent e-mail", ASYNC, () -> mailTo(producerEmail).size() == 2);
-        Email again = mailTo(producerEmail).get(1);
-        assertThat(again.idempotencyKey()).isEqualTo("production-order:" + sent.id() + ":sent:1");
-        // Signed afresh from the request: they expire no earlier (the same second when both fall in it).
-        assertThat(link(again.text(), "/slip").expires()).isGreaterThanOrEqualTo(link(first.text(), "/slip").expires());
-        Await.until("the re-send is recorded", ASYNC, () -> deliveries(sent.id(), "sent").stream()
-                .filter(row -> "SENT".equals(row.get("status"))).count() == 2);
-        assertThat(deliveries(sent.id(), "sent")).extracting(row -> row.get("external_reference"))
-                .contains("production-order:" + sent.id() + ":sent", "production-order:" + sent.id() + ":sent:1");
-        assertThat(dispatch.dispatch(sent.id(), 0, 20).messages().items())
-                .anySatisfy(attempt -> assertThat(attempt.generation()).isEqualTo(1));
-        assertThat(dispatch.dispatch(sent.id(), 0, 20).latest()).as("a re-send is the same kind of message")
-                .singleElement().satisfies(attempt -> {
-                    assertThat(attempt.mailType()).isEqualTo("SENT");
-                    assertThat(attempt.generation()).isEqualTo(1);
-                });
-
-        Producer handed = producers.register(producerCode(), new Producer.Details("Xưởng nhận phiếu tay", null, null,
-                null, Producer.Channel.PDF, 14, null));
-        ProductionOrder byHand = sent(handed);
-        assertThatThrownBy(() -> dispatch.resend(byHand.id())).as("nothing is e-mailed to a producer handed the slip")
-                .extracting(ProductionOrderDispatchIntegrationTest::code)
-                .isEqualTo(ErrorCode.PRODUCTION_ORDER_RESEND_NOT_ALLOWED);
-        ProductionOrder draft = drafted(producer);
-        assertThatThrownBy(() -> dispatch.resend(draft.id())).as("not sent yet")
-                .extracting(ProductionOrderDispatchIntegrationTest::code)
-                .isEqualTo(ErrorCode.PRODUCTION_ORDER_RESEND_NOT_ALLOWED);
-    }
-
-    @Test
-    @DisplayName("a producer the coordinator hands the slip: no e-mail, the message recorded as skipped")
-    void handedTheSlip() {
-        Producer handed = producers.register(producerCode(), new Producer.Details("Xưởng nhận phiếu tay", null, null,
-                null, Producer.Channel.PDF, 14, null));
-        ProductionOrder sent = sent(handed);
-
-        Await.until("the message is settled", ASYNC, () -> !deliveries(sent.id(), "sent").isEmpty());
-        assertThat(deliveries(sent.id(), "sent")).singleElement().satisfies(row -> assertThat(row)
-                .containsEntry("status", "SKIPPED").containsEntry("error", "PRODUCER_CHANNEL_PDF")
-                .containsEntry("terminal", true));
-        assertThat(slipKey(sent.id())).as("the slip is kept for the coordinator to hand over").isNotNull();
-        assertThat(dispatch.dispatch(sent.id(), 0, 20).channel()).isEqualTo("PDF");
-        Await.until("the warehouse manager is told all the same", ASYNC, () -> jdbc.queryForObject("""
-                SELECT count(*) FROM notification.user_notification WHERE recipient_id = ? AND dedupe_key = ?""",
-                Long.class, warehouseManager, "production-order-sent:" + sent.id()) == 1);
     }
 
     @Test

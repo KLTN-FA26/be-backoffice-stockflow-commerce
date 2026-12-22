@@ -8,7 +8,6 @@ import com.stockflow.common.id.Identifiers;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.DataScope;
 import com.stockflow.common.security.Role;
-import com.stockflow.common.security.SignedLinks;
 import com.stockflow.common.storage.DownloadLink;
 import com.stockflow.common.storage.FileCategory;
 import com.stockflow.common.storage.FileStorage;
@@ -16,9 +15,6 @@ import com.stockflow.common.storage.FileUpload;
 import com.stockflow.common.storage.IncomingFiles;
 import com.stockflow.common.storage.StorageException;
 import com.stockflow.common.storage.StoredFile;
-import com.stockflow.notification.internal.domain.Email;
-import com.stockflow.notification.internal.domain.EmailTransport;
-import com.stockflow.notification.internal.service.RecordingEmailTransport;
 import com.stockflow.order.api.OrderService;
 import com.stockflow.order.api.OrderStatus;
 import com.stockflow.order.internal.domain.Order;
@@ -32,7 +28,6 @@ import com.stockflow.order.internal.service.ProductionOrderDispatch;
 import com.stockflow.order.internal.service.ProductionOrderService;
 import com.stockflow.order.internal.service.SalesContracts;
 import com.stockflow.order.internal.service.ShippingWarehouseService;
-import com.stockflow.support.Await;
 import com.stockflow.support.ConfirmedDesigns;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.TestPdfs;
@@ -56,22 +51,19 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * The fixtures of the 4A-3 integration tests (kltn-docs 17 §4.3 step 7): a confirmed order of a signed contract, its
- * shipping warehouse chosen, a customer SKU on a design the customer really confirmed, a producer reached by e-mail -
- * and the helpers that read what the producer was sent. Shared by {@link ProductionOrderDispatchIntegrationTest} (the
+ * shipping warehouse chosen, a customer SKU on a design the customer really confirmed, a producer.
+ * Shared by {@link ProductionOrderDispatchIntegrationTest} (the
  * services, security off, its context shared with {@link ProductionOrderIntegrationTest}) and
- * {@link ProductionOrderFileLinksSecurityIntegrationTest} (the public routes through the real filter chain), which
+ * {@link ProductionOrderDispatchSecurityIntegrationTest} (the routes through the real filter chain), which
  * carry their own context annotations.
  */
 abstract class ProductionOrderDispatchFixtures {
@@ -81,17 +73,10 @@ abstract class ProductionOrderDispatchFixtures {
     protected static final Duration ASYNC = Duration.ofSeconds(20);
     protected static final int PER_CARTON = 50;
     protected static final int CARTONS = 20;
-    protected static final Pattern LINK = Pattern.compile("(http://localhost:8080(/api/v1/production-order-files/\\S+?))"
-            + "\\?expires=(\\d+)&signature=([A-Za-z0-9_-]+)");
-
     protected record Warehouse(UUID id, String code, String bin) {
     }
 
     protected record IssuedSku(String sku, UUID snapshotId, String checksum, UUID uomConversionId, String printFileKey) {
-    }
-
-    /** One link out of an e-mail: its route, expiry and signature. */
-    protected record Link(String path, long expires, String signature) {
     }
 
     protected static Warehouse a;
@@ -104,8 +89,6 @@ abstract class ProductionOrderDispatchFixtures {
     @Autowired OrderRepository orderRepository;
     @Autowired ShippingWarehouseService shippingWarehouses;
     @Autowired FileStorage storage;
-    @Autowired SignedLinks links;
-    @Autowired EmailTransport transport;
     @Autowired ApplicationEventPublisher events;
     @Autowired JdbcTemplate jdbc;
     @Autowired EntityManager entityManager;
@@ -292,37 +275,6 @@ abstract class ProductionOrderDispatchFixtures {
         return productionOrders.detail(id).order();
     }
 
-    protected RecordingEmailTransport recording() {
-        return (RecordingEmailTransport) transport;
-    }
-
-    protected List<Email> mailTo(String address) {
-        return recording().sentTo(address);
-    }
-
-    protected Email awaitMail(String subjectPart) {
-        Await.until("the producer's '" + subjectPart + "' e-mail", ASYNC, () -> mailTo(producerEmail).stream()
-                .anyMatch(email -> email.subject().contains(subjectPart)));
-        return mailTo(producerEmail).stream().filter(email -> email.subject().contains(subjectPart)).findFirst()
-                .orElseThrow();
-    }
-
-    /**
-     * The "sent" message is recorded - its transaction committed, the production order's lock released. A stop asked for
-     * before that waits for the retry job (it never overtakes the order), which a test does not wait a minute for.
-     */
-    protected void awaitRecorded(UUID id) {
-        Await.until("the sent message is recorded", ASYNC, () -> deliveries(id, "sent").stream()
-                .anyMatch(row -> "SENT".equals(row.get("status"))));
-    }
-
-    protected List<Map<String, Object>> deliveries(UUID id, String kind) {
-        return jdbc.queryForList("""
-                SELECT status, error, terminal, template_code, recipient, external_reference
-                  FROM notification.delivery_log WHERE operation_reference = ? ORDER BY created_at, id""",
-                "production-order:" + id + ":" + kind);
-    }
-
     protected long pendingPublications(UUID productionOrderId) {
         return jdbc.queryForObject("""
                 SELECT count(*) FROM event_publication WHERE completion_date IS NULL AND serialized_event LIKE ?""",
@@ -333,16 +285,6 @@ abstract class ProductionOrderDispatchFixtures {
         return jdbc.queryForObject("""
                 SELECT count(*) FROM event_publication WHERE event_type = ? AND serialized_event LIKE ?""",
                 Long.class, type.getName(), "%" + productionOrderId + "%");
-    }
-
-    protected static Link link(String text, String routeEnd) {
-        Matcher found = LINK.matcher(text);
-        while (found.find()) {
-            if (found.group(2).endsWith(routeEnd)) {
-                return new Link(found.group(2), Long.parseLong(found.group(3)), found.group(4));
-            }
-        }
-        throw new AssertionError("no link to …" + routeEnd + " in the e-mail");
     }
 
     /**

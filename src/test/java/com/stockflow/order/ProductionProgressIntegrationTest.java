@@ -12,6 +12,7 @@ import com.stockflow.order.internal.service.ProductionSampleService;
 import com.stockflow.support.Await;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
+import com.stockflow.support.PresigningStorage;
 import com.stockflow.support.PrintSamples;
 import com.stockflow.support.RedisContainer;
 import com.stockflow.support.ReferenceRows;
@@ -49,15 +50,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * {@code responsibleToMe} reach of an owner, a cover, another salesperson and a manager, the distinct-order count, and
  * a page whose statements do not grow with its size.
  *
- * <p>Annotated as {@code ProductionOrderFileLinksSecurityIntegrationTest} is, so the two share one application context;
+ * <p>Annotated as {@code ProductionOrderDispatchSecurityIntegrationTest} is, so the two share one application context;
  * each test's order - a confirmed order of a signed contract, 12 then 8 cartons, shipping from a warehouse of its own
  * with no stock - is {@link ProductionOrderDispatchFixtures}'. Every request names that order or its customer, so the
  * rest of the shared database never enters the counts.</p>
  */
 @IntegrationTest
 @AutoConfigureMockMvc
-@Import({PostgresContainer.class, RedisContainer.class,
-        ProductionOrderFileLinksSecurityIntegrationTest.PresigningStorageConfig.class})
+@Import({PostgresContainer.class, RedisContainer.class, PresigningStorage.Config.class})
 @TestPropertySource(properties = {"stockflow.security.enabled=true", "stockflow.upload-inspection.enabled=false",
         "stockflow.notification.email.customer.enabled=false"})
 class ProductionProgressIntegrationTest extends ProductionOrderDispatchFixtures {

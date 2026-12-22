@@ -6,8 +6,6 @@ import com.stockflow.common.storage.DownloadLink;
 import com.stockflow.common.storage.FileCategory;
 import com.stockflow.common.storage.FileTransfers;
 import com.stockflow.common.storage.StoredFile;
-import com.stockflow.design.api.DesignArtifactRole;
-import com.stockflow.notification.internal.domain.Email;
 import com.stockflow.order.internal.domain.LinePrintMethods;
 import com.stockflow.order.internal.domain.Producer;
 import com.stockflow.order.internal.domain.ProductionOrder;
@@ -47,9 +45,9 @@ import static org.mockito.Mockito.doAnswer;
 /**
  * Tasks 3.1, 3.3 and 3.4 of the design-3d-print plan against the real database: a production order's line reads what
  * its design snapshot was approved to be printed with - the producer's declared methods refuse a line they cannot print,
- * the slip and the producer's e-mail state the method, layout, confirmed colours and inks - and the producer is handed
- * the whole dossier of the design, each file only when the design holds it and each checked against what was approved
- * before its link is issued; the coordinator gets the same dossier as one manifest of links.
+ * the slip states the method, layout, confirmed colours and inks - and staff are handed the whole dossier of the
+ * design as one manifest of links, each file only when the design holds it and each checked against what was approved
+ * before its link is issued.
  *
  * <p>Two designs: the fixtures' own, a print file alone (the shape of every demo snapshot), and a full one built here -
  * all four files of a bundle, a layout declaring two inks, an original image and a source file.</p>
@@ -102,17 +100,12 @@ class ProductionOrderDossierIntegrationTest extends ProductionOrderDispatchFixtu
     // ---- 3.3: a design with its print file alone ------------------------------------------------------------------
 
     @Test
-    @DisplayName("3.3: a design holding only its print file still goes out - its print stated, no other links")
+    @DisplayName("3.3: a design holding only its print file still goes out - its print stated, no other files")
     void aPrintFileAloneStillSends() throws Exception {
         ProductionOrder sent = sent(producer);
 
         String slip = slipText(sent.id());
         assertThat(slip).contains("In: In lụa, một mặt, 2 màu (2 bản/khung)").doesNotContain("Mực:", "Duyệt vượt");
-
-        Email email = awaitMail(sent.code());
-        assertThat(email.text()).contains("/print-files/" + sku.snapshotId() + "?expires=",
-                "In: In lụa, một mặt, 2 màu (2 bản/khung)")
-                .doesNotContain("/documents/", "/source-files/", "Lệnh sản xuất của", "Tệp nguồn của");
 
         ProductionOrderDispatch.Dossier dossier = dispatch.dossier(sent.id(), sent.lines().get(0).id());
         assertThat(dossier.files()).extracting(ProductionOrderDispatch.DossierFile::kind)
@@ -127,8 +120,7 @@ class ProductionOrderDossierIntegrationTest extends ProductionOrderDispatchFixtu
     // ---- 3.3 and 3.4: a full design ---------------------------------------------------------------------------------
 
     @Test
-    @DisplayName("3.3, 3.4: a full design - its inks on the slip and in the e-mail, a link to each of its files, each "
-            + "opening after its check, and the dossier listing them all")
+    @DisplayName("3.3, 3.4: a full design - its inks on the slip, and the dossier listing each of its files")
     void aFullDesignHandsOutItsWholeDossier() throws Exception {
         sku = issueFullSku();
         ProductionOrder sent = sent(producer);
@@ -137,28 +129,6 @@ class ProductionOrderDossierIntegrationTest extends ProductionOrderDispatchFixtu
         String slip = slipText(sent.id());
         assertThat(slip).contains("In: In lụa, một mặt, 2 màu (2 bản/khung)",
                 "Mực: Đỏ #D82C35 PMS 186 C; Trắng #FFFFFF");
-
-        Email email = awaitMail(sent.code());
-        assertThat(email.text()).contains("Mực: Đỏ #D82C35 PMS 186 C; Trắng #FFFFFF",
-                "Lệnh sản xuất của " + sku.sku(), "File đặc tả của " + sku.sku(), "Ảnh xem trước của " + sku.sku(),
-                "Tệp nguồn của " + sku.sku() + ", đúng như khách tải lên (logo.ai)", "(logo.png)");
-        for (DesignArtifactRole role : List.of(DesignArtifactRole.PRODUCTION_INSTRUCTION,
-                DesignArtifactRole.TECHNICAL_SPEC, DesignArtifactRole.CUSTOMER_PREVIEW)) {
-            Link link = link(email.text(), "/documents/" + role.name());
-            assertThat(dispatch.openDocument(sent.id(), snapshot, role, link.expires(), link.signature()).url())
-                    .isEqualTo("https://storage.example/" + keys.get(role.name()));
-        }
-        Link source = link(email.text(), "/source-files/" + sourceFileId);
-        assertThat(dispatch.openSourceFile(sent.id(), snapshot, sourceFileId, source.expires(), source.signature())
-                .url()).isEqualTo("https://storage.example/" + keys.get("SOURCE"));
-        Link print = link(email.text(), "/print-files/" + snapshot);
-        assertThat(dispatch.openPrintFile(sent.id(), snapshot, print.expires(), print.signature()).url())
-                .isEqualTo("https://storage.example/" + keys.get("PRINT_READY"));
-        // A link is signed for its own route: the spec's link does not open the instruction.
-        Link spec = link(email.text(), "/documents/TECHNICAL_SPEC");
-        assertThatThrownBy(() -> dispatch.openDocument(sent.id(), snapshot, DesignArtifactRole.PRODUCTION_INSTRUCTION,
-                spec.expires(), spec.signature()))
-                .satisfies(e -> assertThat(code(e)).isEqualTo(ErrorCode.PRODUCTION_ORDER_LINK_INVALID));
 
         ProductionOrderDispatch.Dossier dossier = dispatch.dossier(sent.id(), sent.lines().get(0).id());
         assertThat(dossier.files()).extracting(ProductionOrderDispatch.DossierFile::kind).containsExactly(
@@ -169,6 +139,9 @@ class ProductionOrderDossierIntegrationTest extends ProductionOrderDispatchFixtu
             assertThat(file.url()).startsWith("https://storage.example/");
             assertThat(file.checksum()).hasSize(64);
         });
+        assertThat(dossier.files()).extracting(ProductionOrderDispatch.DossierFile::url)
+                .contains("https://storage.example/" + keys.get("PRINT_READY"),
+                        "https://storage.example/" + keys.get("SOURCE"));
         assertThat(dossier.print().inks()).extracting(ink -> ink.hex()).containsExactly("#D82C35", "#FFFFFF");
         assertThat(dossier.print().inks().get(1).white()).isTrue();
         // Owner item 4: the round that approved it names who vouched for its images, when, under which wording.
@@ -188,37 +161,22 @@ class ProductionOrderDossierIntegrationTest extends ProductionOrderDispatchFixtu
     }
 
     @Test
-    @DisplayName("3.3, 3.4: a file of the dossier that no longer matches what was approved is never handed out - "
-            + "neither by its producer's link nor in the coordinator's dossier")
+    @DisplayName("3.3, 3.4: a file of the dossier that no longer matches what was approved is never handed out")
     void aChangedFileIsRefusedEverywhere() throws Exception {
         sku = issueFullSku();
         ProductionOrder sent = sent(producer);
-        Email email = awaitMail(sent.code());
-        UUID snapshot = sku.snapshotId();
 
         tamper(keys.get("TECHNICAL_SPEC"), FileCategory.DESIGN_RENDER);
-        Link spec = link(email.text(), "/documents/TECHNICAL_SPEC");
-        assertThatThrownBy(() -> dispatch.openDocument(sent.id(), snapshot, DesignArtifactRole.TECHNICAL_SPEC,
-                spec.expires(), spec.signature()))
-                .satisfies(e -> assertThat(code(e)).isEqualTo(ErrorCode.PRINT_FILE_MISMATCH));
         assertThatThrownBy(() -> dispatch.dossier(sent.id(), sent.lines().get(0).id()))
-                .satisfies(e -> assertThat(code(e)).isEqualTo(ErrorCode.PRINT_FILE_MISMATCH));
-
-        tamper(keys.get("SOURCE"), FileCategory.DESIGN_RENDER);
-        Link source = link(email.text(), "/source-files/" + sourceFileId);
-        assertThatThrownBy(() -> dispatch.openSourceFile(sent.id(), snapshot, sourceFileId, source.expires(),
-                source.signature()))
                 .satisfies(e -> assertThat(code(e)).isEqualTo(ErrorCode.PRINT_FILE_MISMATCH));
     }
 
     @Test
     @DisplayName("Owner item 6: a file the store no longer holds is left out of the dossier and named in missing, "
-            + "never a 503; the producer's link to it answers 409 PRINT_FILE_MISSING")
+            + "never a 503")
     void aFileGoneFromTheStoreIsNamedNotAServerFault() throws Exception {
         sku = issueFullSku();
         ProductionOrder sent = sent(producer);
-        Email email = awaitMail(sent.code());
-        UUID snapshot = sku.snapshotId();
 
         storage.delete(slipKey(sent.id()));
         storage.delete(keys.get("TECHNICAL_SPEC"));
@@ -236,11 +194,6 @@ class ProductionOrderDossierIntegrationTest extends ProductionOrderDispatchFixtu
         assertThat(dossier.missing().get(1).name()).isNull();
         assertThat(dossier.missing().get(2).name()).isEqualTo("logo.png");
         assertThat(dossier.missing().get(3).name()).isEqualTo("logo.ai");
-
-        Link spec = link(email.text(), "/documents/TECHNICAL_SPEC");
-        assertThatThrownBy(() -> dispatch.openDocument(sent.id(), snapshot, DesignArtifactRole.TECHNICAL_SPEC,
-                spec.expires(), spec.signature()))
-                .satisfies(e -> assertThat(code(e)).isEqualTo(ErrorCode.PRINT_FILE_MISSING));
     }
 
     // ---- fixtures ---------------------------------------------------------------------------------------------------

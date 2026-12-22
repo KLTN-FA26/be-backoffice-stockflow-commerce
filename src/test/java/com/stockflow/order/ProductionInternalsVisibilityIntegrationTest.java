@@ -8,6 +8,7 @@ import com.stockflow.order.internal.domain.ProducerPrintTerms;
 import com.stockflow.order.internal.domain.ProductionOrder;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
+import com.stockflow.support.PresigningStorage;
 import com.stockflow.support.RedisContainer;
 import com.stockflow.support.SalesOwners;
 import com.stockflow.support.SecuredMvc;
@@ -36,18 +37,17 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * Who a producer is, and the receiving warehouse's capacity board, over HTTP with the real grants (role screens P-4,
- * G-2; QUYET-DINH B3, B6, F4): a production order's producer, acceptance note, slip and dispatch log go to holders of
+ * G-2; QUYET-DINH B3, B6, F4): a production order's producer, acceptance note and slip go to holders of
  * {@code production-dispatch:READ} - the coordinator, the Sales Manager, the warehouse manager - and the board to
  * holders of {@code warehouse-capacity:READ}; Sales read the same production orders and schedule without either, and
  * may not filter by producer. The fields are left out by the server, not hidden by the screen.
  *
- * <p>Annotated as {@code ProductionOrderFileLinksSecurityIntegrationTest} is, so the two share one application context;
+ * <p>Annotated as {@code ProductionOrderDispatchSecurityIntegrationTest} is, so the two share one application context;
  * the production orders are {@link ProductionOrderDispatchFixtures}'.</p>
  */
 @IntegrationTest
 @AutoConfigureMockMvc
-@Import({PostgresContainer.class, RedisContainer.class,
-        ProductionOrderFileLinksSecurityIntegrationTest.PresigningStorageConfig.class})
+@Import({PostgresContainer.class, RedisContainer.class, PresigningStorage.Config.class})
 @TestPropertySource(properties = {"stockflow.security.enabled=true", "stockflow.upload-inspection.enabled=false",
         "stockflow.notification.email.customer.enabled=false"})
 class ProductionInternalsVisibilityIntegrationTest extends ProductionOrderDispatchFixtures {
@@ -198,18 +198,14 @@ class ProductionInternalsVisibilityIntegrationTest extends ProductionOrderDispat
     }
 
     @Test
-    @DisplayName("P-4: Sales are refused the slip and the dispatch log (403); the warehouse manager reads the slip and "
-            + "the log (F4); the coordinator reads the log")
-    void theSlipAndTheDispatchAreProductionDispatch() throws Exception {
-        String base = "/api/v1/production-orders/" + accepted.id();
-        awaitMail(accepted.code()); // the slip is kept by the time the producer is mailed
-        http.asRole(Role.SALES_STAFF, sale, get(base + "/slip")).andExpect(status().isForbidden());
-        http.asRole(Role.SALES_STAFF, sale, get(base + "/dispatch")).andExpect(status().isForbidden());
-        http.asRole(Role.WAREHOUSE_MANAGER, warehouseManager, get(base + "/slip")).andExpect(status().isOk());
-        http.asRole(Role.WAREHOUSE_MANAGER, warehouseManager, get(base + "/dispatch")).andExpect(status().isOk());
-        http.asRole(Role.PRODUCTION_COORDINATOR, coordinator, get(base + "/dispatch")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.channel").value("EMAIL"));
-        http.asRole(Role.SALES_MANAGER, manager, get(base + "/dispatch")).andExpect(status().isOk());
+    @DisplayName("P-4: Sales are refused the slip (403); the coordinator, the Sales Manager and the warehouse manager "
+            + "read it (F4)")
+    void theSlipIsProductionDispatch() throws Exception {
+        String slip = "/api/v1/production-orders/" + accepted.id() + "/slip";
+        http.asRole(Role.SALES_STAFF, sale, get(slip)).andExpect(status().isForbidden());
+        http.asRole(Role.WAREHOUSE_MANAGER, warehouseManager, get(slip)).andExpect(status().isOk());
+        http.asRole(Role.PRODUCTION_COORDINATOR, coordinator, get(slip)).andExpect(status().isOk());
+        http.asRole(Role.SALES_MANAGER, manager, get(slip)).andExpect(status().isOk());
     }
 
     private void assertHidesTheProducerAndTheBoard(JsonNode productionOrder) {

@@ -39,8 +39,6 @@ class CustomerModuleTest {
     /** Implemented by order (quote rework B4.3): an order's number for the Sales notices. */
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     com.stockflow.notification.api.SalesOrderDirectory salesOrderDirectoryMock;
-    @org.springframework.test.context.bean.override.mockito.MockitoBean
-    com.stockflow.notification.api.ProductionOrderResends productionOrderResendsMock;
     // A dependency of a bootstrapped dependency, not of this module: explicit ports only, the slice must not boot more.
     @MockitoBean com.stockflow.warehouse.api.WarehouseService warehouseServiceMock;
     // Order completion asks invoicing whether every delivery is invoiced (WF-05 condition 5); invoicing is not loaded here.
