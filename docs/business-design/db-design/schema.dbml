@@ -771,6 +771,11 @@ Enum ordering.tax_rate_tax_class {
   EXEMPT
 }
 
+Enum ordering.workshop_status {
+  ACTIVE
+  INACTIVE
+}
+
 Enum customer.address_type {
   SHIPPING
   BILLING
@@ -3505,7 +3510,7 @@ Table ordering.plate_set [headercolor: #C0392B] {
   origin_snapshot_id   uuid
   based_on_set_id      uuid
   status               varchar(16) [not null]
-  holder_warehouse_id  uuid
+  holder_workshop_id   uuid
   made_on              date
   extended_until       date
   extended_units       bigint
@@ -3737,6 +3742,8 @@ Table ordering.production_order [headercolor: #C0392B] {
   kind                         ordering.production_order_kind [not null, default: 'STANDARD']
   replaces_production_order_id uuid
   shortfall_card_id            uuid
+  workshop_id                  uuid [not null]
+  workshop_name                varchar(200)
 }
 
 Table ordering.production_order_line [headercolor: #C0392B] {
@@ -4456,24 +4463,33 @@ Table ordering.tax_rate_period [headercolor: #C0392B] {
   created_by varchar(100)
 }
 
-Table ordering.warehouse_print_method [headercolor: #C0392B] {
+Table ordering.workshop [headercolor: #C0392B] {
+  id                 uuid [pk]
   warehouse_id       uuid [not null]
-  print_method_id    uuid [not null]
-  min_order_quantity int
-  lead_time_days     int
-  indexes {
-    (warehouse_id, print_method_id) [pk]
-  }
-}
-
-Table ordering.warehouse_print_profile [headercolor: #C0392B] {
-  warehouse_id       uuid [pk]
+  code               varchar(32) [not null, unique]
+  name               varchar(200) [not null]
+  manager_name       varchar(200)
+  manager_phone      varchar(32)
   standard_lead_days int [not null, default: 14]
+  status             ordering.workshop_status [not null, default: 'ACTIVE']
   version            bigint [not null, default: 0]
   created_at         timestamptz [not null]
   created_by         varchar(100)
   last_modified_at   timestamptz
   last_modified_by   varchar(100)
+  indexes {
+    (id, warehouse_id) [unique]
+  }
+}
+
+Table ordering.workshop_print_method [headercolor: #C0392B] {
+  workshop_id        uuid [not null]
+  print_method_id    uuid [not null]
+  min_order_quantity int
+  lead_time_days     int
+  indexes {
+    (workshop_id, print_method_id) [pk]
+  }
 }
 
 // =============================================================================
@@ -4860,8 +4876,8 @@ Table payment.bank_transaction [headercolor: #B8860B] {
   balance_after           decimal(19,4)
   refund_record_id        uuid
   indexes {
-    (provider, provider_transaction_id) [unique]
     (provider, dedupe_key) [unique]
+    (provider, provider_transaction_id) [unique]
   }
 }
 
@@ -7589,13 +7605,13 @@ Ref: ordering.plate_set.borne_for_order_id > ordering.customer_order.id [delete:
 Ref: ordering.plate_set.borne_for_quote_id > ordering.quote.id [delete: restrict]
 Ref: ordering.plate_set.entered_by > identity.app_user.id
 Ref: ordering.plate_set.fee_order_id > ordering.customer_order.id [delete: restrict]
-Ref: ordering.plate_set.holder_warehouse_id > warehouse.warehouse.id [delete: restrict]
+Ref: ordering.plate_set.holder_workshop_id > ordering.workshop.id [delete: restrict]
 Ref: ordering.plate_set.method_code > product.print_methods.code [delete: restrict]
 Ref: ordering.plate_set.origin_snapshot_id > design.design_snapshot.id [delete: restrict]
 Ref: ordering.plate_set.retired_by > identity.app_user.id
 Ref: ordering.plate_set_change.changed_by > identity.app_user.id
-Ref: ordering.plate_set_change.holder_after > warehouse.warehouse.id
-Ref: ordering.plate_set_change.holder_before > warehouse.warehouse.id
+Ref: ordering.plate_set_change.holder_after > ordering.workshop.id
+Ref: ordering.plate_set_change.holder_before > ordering.workshop.id
 Ref: ordering.plate_set_expiry_notice.plate_set_id > ordering.plate_set.id [delete: cascade]
 Ref: ordering.plate_set_sku.customer_sku_id > product.customer_skus.id [delete: restrict]
 Ref: ordering.plate_set_sku.plate_set_id > ordering.plate_set.id [delete: cascade]
@@ -7636,6 +7652,7 @@ Ref: ordering.production_order.replaces_production_order_id > ordering.productio
 Ref: ordering.production_order.sales_order_id > ordering.customer_order.id
 Ref: ordering.production_order.sent_by > identity.app_user.id
 Ref: ordering.production_order.shortfall_card_id > ordering.delivery_shortfall_card.id [delete: restrict]
+Ref: ordering.production_order.(workshop_id, receiving_warehouse_id) > ordering.workshop.(id, warehouse_id)
 Ref: ordering.production_order_line.design_snapshot_id > design.design_snapshot.id
 Ref: ordering.production_order_line.order_line_id > ordering.order_line.id
 Ref: ordering.production_order_line.plate_set_id > ordering.plate_set.id [delete: restrict]
@@ -7761,9 +7778,9 @@ Ref: ordering.sku_margin_override.set_by > identity.app_user.id
 Ref: ordering.sku_margin_override_break.(cost_sheet_id, min_cartons) > ordering.sku_cost_break.(cost_sheet_id, min_cartons) [delete: restrict]
 Ref: ordering.sku_margin_override_break.override_id > ordering.sku_margin_override.id [delete: cascade]
 Ref: ordering.tax_rate_period.tax_class > ordering.tax_rate.tax_class
-Ref: ordering.warehouse_print_method.print_method_id > product.print_methods.id [delete: restrict]
-Ref: ordering.warehouse_print_method.warehouse_id > ordering.warehouse_print_profile.warehouse_id [delete: cascade]
-Ref: ordering.warehouse_print_profile.warehouse_id > warehouse.warehouse.id
+Ref: ordering.workshop.warehouse_id > warehouse.warehouse.id
+Ref: ordering.workshop_print_method.print_method_id > product.print_methods.id [delete: restrict]
+Ref: ordering.workshop_print_method.workshop_id > ordering.workshop.id
 Ref: customer.address.customer_id > customer.customer.id [delete: cascade]
 Ref: customer.credit_profile.approved_by > identity.app_user.id
 Ref: customer.credit_profile.customer_id > customer.customer.id [delete: cascade]
@@ -8356,8 +8373,8 @@ TableGroup ordering_group [color: #C0392B] {
   ordering.sku_margin_override_break
   ordering.tax_rate
   ordering.tax_rate_period
-  ordering.warehouse_print_method
-  ordering.warehouse_print_profile
+  ordering.workshop
+  ordering.workshop_print_method
 }
 
 TableGroup customer_group [color: #D68910] {

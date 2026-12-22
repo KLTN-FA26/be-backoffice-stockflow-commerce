@@ -1,7 +1,7 @@
 # StockFlowCommerce — modular monolith
 
 A finished-goods warehouse and B2B sales for a business whose cups and packaging are printed to its
-wholesale customers' designs. The warehouse an order ships from also prints what it lacks
+wholesale customers' designs. The warehouse an order ships from also prints what it lacks, in its own workshops
 ([ADR-0023](docs/adr/0023-the-warehouse-prints-no-producer.md)); goods are received and kept in cartons.
 Capstone **FA26SE029** · group **GFA26SE03** · supervisor **Nguyễn Minh Sang**.
 

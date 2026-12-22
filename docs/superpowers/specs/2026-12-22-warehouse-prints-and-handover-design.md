@@ -4,6 +4,10 @@ Ngày 2026-12-22, viết trên `develop` tại `3dc271b2`. Trạng thái: **đã
 ngày 22/12**. **[Bạn chốt]** Không có khái niệm "xưởng" riêng: chỉ còn kho, và kho khai mình in được phương pháp nào. Việc bỏ đơn vị
 sản xuất làm trước, bàn giao làm sau (§10). Thiết kế này thay quyết định 20/12 (§2).
 
+**Được thay một phần cùng ngày.** Quyết định "không có xưởng" đã đổi: mỗi kho có một hay nhiều xưởng, xưởng khai cách in và giữ
+khuôn. Mọi chỗ dưới đây nói kho khai cách in, kho giữ khuôn hay `warehouse_print_profile` thì đọc theo
+[thiết kế xưởng trong kho](2026-12-22-workshops-in-a-warehouse-design.md). Phần bàn giao và tiến độ (§7) giữ nguyên.
+
 Ký hiệu: **[Bạn chốt]** là điều đã chốt trong trao đổi. **[Đề xuất]** là lựa chọn của người viết, chưa được chốt riêng;
 duyệt tài liệu này là duyệt luôn các mục đó.
 

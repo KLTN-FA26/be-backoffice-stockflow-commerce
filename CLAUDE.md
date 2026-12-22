@@ -4,7 +4,8 @@ FPT University capstone **FA26SE029**, group **GFA26SE03**, 5 members, superviso
 A finished-goods warehouse and B2B sales platform for a Vietnamese business whose cups and packaging
 are printed to its wholesale customers' designs (decided 2026-10-06: B2B only). Since 2026-12-22
 the warehouse prints (ADR-0023, `V20270422000400`): the Production Coordinator chooses one warehouse for an order, it
-prints what the order lacks and ships it; there is no producer and no workshop record. The printed cartons are received
+prints what the order lacks and ships it; there is no producer. A warehouse prints in its own workshops
+(`ordering.workshop`, one or more; the coordinator chooses which one makes what). The printed cartons are received
 into that warehouse and picked from stock like any other; the in-house production module of before is gone
 (`V20261108000100`). Stock never changes
 warehouse: transfer orders between warehouses are gone too (`V20261108000300`). Every order ships as a full
@@ -93,7 +94,7 @@ reshaped by the rescope (ADR-0010).
 |---|---|
 | `inventory` | stock only as whole LPN cartons, holds and allocations, FIFO, putaway, counts and adjustments, quarantine, ledger |
 | `warehouse` | warehouses, zones, bins (capacity in m³, `STAGING`, `QUARANTINE`, `OVERFLOW`), putaway tasks |
-| `order` | quotes, sales contracts, orders, delivery batches, shipping-warehouse choice and release, production orders and what each warehouse prints, cancellations, return requests |
+| `order` | quotes, sales contracts, orders, delivery batches, shipping-warehouse choice and release, production orders and the workshops of each warehouse, cancellations, return requests |
 | `payment` | installments of signed contracts, payment receipts, credit position, settlements, refund records (no money ledger), credit requests (the accountant approves; approving writes the customer's credit through `customer :: api`) |
 | `invoicing` | VAT e-invoices drawn up per delivery and issued through an e-invoice provider (kltn-docs 21) |
 | `fulfillment` | pick lists, staging, carton check and labelling, shipments, load plans, dispatch (vehicles booked by hand, no carrier), tracking milestones, proof of delivery |
@@ -198,8 +199,8 @@ or returns it (owner 20/12: no route - nothing chosen or stored; refused unless 
 warehouse prints every line, `PRICING_REQUEST_NO_WAREHOUSE`), and the Accountant types one base unit cost per line, freight
 included, from facts listing every ACTIVE warehouse able to print each line and every ACTIVE warehouse
 (`PricingRequestService`, `PricingFeasibilityService`, `PricingCostService`). After the order is CONFIRMED the
-coordinator chooses its warehouse, which both prints and ships it, among those printing every line of it, lines in stock
-included (`WarehousePrintCapability`, 409 `WAREHOUSE_CANNOT_PRINT`, ADR-0023); a confirmed order with no
+coordinator chooses its warehouse, which both prints and ships it, among those printing every line of it (each at one of
+its workshops in use), lines in stock included (`WarehousePrintCapability`, 409 `WAREHOUSE_CANNOT_PRINT`, ADR-0023); a confirmed order with no
 shipping warehouse is reported to the holders of `sales-order-shipping-warehouses:UPDATE` (FLOW-2, at confirmation and
 hourly, `SalesFollowUpService`, owner 21/12), no longer to its salesperson, and the L6 notice asking Sales to choose it
 is gone. `QuoteFromPricingRequestService.draw` copies the request's lines and
@@ -318,9 +319,15 @@ stands in a quarantine area.
 
 Stock the business does not have is not bought: **production orders** the Production Coordinator draws up and sends
 (`ProductionOrderService`, `order/internal/service/`; DRAFT → SENT, no approval step since 2026-11-20, kltn-docs 17
-BR-23; `PENDING_APPROVAL` and `approved_*` are history) are printed by the order's own warehouse
-(`receiving_warehouse_id`, ADR-0023), one per delivery batch, for what the batch lacks after the stock held for it.
-Sending checks again that the warehouse is ACTIVE and prints every line (`tg_production_order_printable`); nothing
+BR-23; `PENDING_APPROVAL` and `approved_*` are history) are printed at one workshop of the order's own warehouse
+(`workshop_id`, `receiving_warehouse_id`, ADR-0023), for what a delivery batch lacks after the stock held for it. While
+the warehouse has one workshop in use nothing is chosen: one production order per batch, all it lacks. With several, the
+coordinator names the workshop, the lines and the cartons (`WorkshopChoice`, 409 `WORKSHOP_CHOICE_REQUIRED`; the system
+suggests nothing, `WorkshopOptionsService` only shows facts) and a batch may take several production orders: what the
+others bring is subtracted under the order's lock, so no carton is made twice. An order moved to another warehouse takes
+its drafts to the only workshop there, else they are cancelled and named (`Coverage.cancelledProductionOrders`).
+Sending checks again that the warehouse and the workshop are ACTIVE and that the workshop prints every line
+(`tg_production_order_printable`), and copies the workshop's name; nothing
 leaves the system, no e-mail and no public file link. The Sales Manager is told of each one sent
 (`production-order-sends:READ`). The order waits `AWAITING_STOCK` / `IN_PRODUCTION`. The print sample rounds
 (`ProductionSampleService`), the schedule and the delay alerts are in the same module. Every write locks the sales order
@@ -332,7 +339,8 @@ kltn-docs 06 §4.6, C42) takes one more lock, last:
 customer_order → production_order → warehouse-capacity:<warehouseId> advisory lock   (sending only)
 ```
 
-**A handover opens the receipt** (owner 22/12/2026, V20270422000500; design `docs/superpowers/specs/2026-12-22-*`). When
+**A handover opens the receipt** (owner 22/12/2026, V20270422000500; design
+`docs/superpowers/specs/2026-12-22-warehouse-prints-and-handover-design.md`). When
 cartons are finished the Production Coordinator hands them over (`GoodsReceipts.handOver`, `POST
 /goods-receipts/production/handovers`, `production-handovers:CREATE`, which no warehouse role holds): a DRAFT receipt
 with no counted line, its cartons per line in `ordering.production_order_receipt_line` (append-only). The warehouse
@@ -654,7 +662,9 @@ receipt and a withdrawn redelivery never put the order ON_HOLD any more: the ord
 text below says "the order ON_HOLD (DELIVERY_FAILED)" or "held again", that is the rule before 12/12/2026.
 **Owner decisions 12/12/2026 on make-ups and reductions.** "With the next batch" with no batch left unreleased is
 carried out on its own (`make_up_switched_to_separate`). A make-up short of stock gets a MAKE_UP production order
-(`production_order.shortfall_card_id`, one live per card, `ShortfallMakeUpProductionListener` after the execution).
+(`production_order.shortfall_card_id`, `ShortfallMakeUpProductionListener` after the execution) while its warehouse has
+one workshop in use; with several the coordinator is told (`ShortfallMakeUpAwaited`) and draws it up (`POST
+/production-orders/make-ups`), one or more per card - its cartons are what is made once, not the card.
 A closure of the rest or a termination cancels a make-up not handed over (`make_up_cancelled_at`, holds released,
 task withdrawn) and reduces its cartons (OrderReduced); one handed over refuses it (`SHORTFALL_MAKE_UP_ON_ITS_WAY`).
 A reduction that delivers the order publishes OrderDelivered and the order is delivered in full as of it
@@ -904,9 +914,9 @@ pinned), then one short transaction locks the project, then each design in id or
 (`design_decision.suggested_print_method_code`). A rendered file stores the rule's fingerprint
 (`design_artifact.print_rule_fingerprint`), never a rules version. The approved snapshot freezes method, layout,
 confirmed colours and plates and the rule (`design_snapshot.print_rule`); every reader takes the facts from there
-(`design :: api DesignPrints`, `SkuDesign.print`) and shows them descriptive only - no price reads them. A warehouse
-prints only the methods it declares (`/warehouse-print-profiles`, `WarehousePrintProfile`; none declared prints nothing),
-each with a minimum quantity and lead time that are shown and refuse nothing. A plate set is kept by a warehouse.
+(`design :: api DesignPrints`, `SkuDesign.print`) and shows them descriptive only - no price reads them. A workshop
+prints only the methods it declares (`/workshops`, `Workshop`; none declared prints nothing), each with a minimum
+quantity and lead time that are shown and refuse nothing. A plate set is kept by a workshop.
 
 ---
 
