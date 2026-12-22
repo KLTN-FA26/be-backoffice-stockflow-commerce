@@ -38,7 +38,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /**
  * The inventory tools on real cartons, through the real security chain and a scripted model (design §4.1): lots in
  * picking order, first in first out, a SKU nobody has is NOT_FOUND rather than "out of stock", and a lot's trace with
- * its balances, its producer's order and no holds it does not have. {@code InventoryToolsTest} covers how each list is cut and counted.
+ * its balances, its production order and no holds it does not have. {@code InventoryToolsTest} covers how each list is cut and counted.
  */
 @SecuredIntegrationTest
 class AssistantInventoryToolsIntegrationTest {

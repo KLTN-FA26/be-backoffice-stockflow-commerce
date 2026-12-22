@@ -194,6 +194,7 @@ class ShippingWarehouseIntegrationTest {
             jdbc.update("""
                     INSERT INTO warehouse.bin (id, level_id, location_id, code, x, y, width, length, rotation, type)
                     VALUES (?, ?, ?, 'A', 0, 0, 5, 1.2, 0, 'PALLET')""", Identifiers.newId(), level, location);
+            com.stockflow.support.WarehousePrints.everyMethod(jdbc, id);
         });
         return new Warehouse(id, code, bin);
     }

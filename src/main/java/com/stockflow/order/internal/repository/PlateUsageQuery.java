@@ -55,8 +55,8 @@ public class PlateUsageQuery {
     public record LineRef(UUID lineId, String sku, UUID plateSetId) {
     }
 
-    /** A line of a production order not yet in production (nor cancelled or closed), and that order's producer. */
-    public record OpenLine(UUID lineId, String sku, UUID producerId) {
+    /** A line of a production order not yet in production (nor cancelled or closed), and that order's warehouse. */
+    public record OpenLine(UUID lineId, String sku, UUID warehouseId) {
     }
 
     /** A page of set ids, in the list's order, and how many match. */
@@ -121,7 +121,7 @@ public class PlateUsageQuery {
     /** The lines printing with set {@code setId} whose production order has not gone into production, in id order. */
     public List<OpenLine> openLinesOf(UUID setId) {
         return jdbc.query("""
-                SELECT l.id, l.sku, o.producer_id
+                SELECT l.id, l.sku, o.receiving_warehouse_id
                   FROM ordering.production_order_line l
                   JOIN ordering.production_order o ON o.id = l.production_order_id
                  WHERE l.plate_set_id = ? AND o.production_started_at IS NULL
@@ -572,7 +572,7 @@ public class PlateUsageQuery {
         args.add(json.toString());
         args.add(Date.valueOf(today));
         if (filter.holderId() != null) {
-            where.append(" AND x.holder_producer_id = ?");
+            where.append(" AND x.holder_warehouse_id = ?");
             args.add(filter.holderId());
         }
         if (filter.status() != null) {
@@ -604,7 +604,7 @@ public class PlateUsageQuery {
                      use AS (""" + USAGE + """
                  GROUP BY s.id),
                      x AS (
-                SELECT s.id, s.status, s.holder_producer_id, s.last_modified_at, s.created_at,
+                SELECT s.id, s.status, s.holder_warehouse_id, s.last_modified_at, s.created_at,
                        CASE WHEN s.plate_reuse = 'REUSABLE' AND s.status <> 'NOT_MADE' AND lim.idle IS NOT NULL
                             THEN greatest((coalesce(u.last_used, s.made_on) + make_interval(months => lim.idle))::date,
                                           s.extended_until) END AS keep_until,

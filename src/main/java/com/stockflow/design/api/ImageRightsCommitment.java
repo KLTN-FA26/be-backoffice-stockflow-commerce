@@ -5,7 +5,7 @@ import java.util.UUID;
 
 /**
  * The customer's commitment that they hold the rights to every image of an approved design (design-3d-print task 3.6),
- * as the review round the design was approved in recorded it: what a producer is handed beside the files, so the paper
+ * as the review round the design was approved in recorded it: what the printer is handed beside the files, so the paper
  * says who vouched for the images and when, not only that someone did. A design approved before submissions recorded
  * the commitment (the demo's) has none: nobody is named who did not confirm.
  *

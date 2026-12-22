@@ -31,9 +31,9 @@ import java.util.UUID;
  * {@code CostSheet.enterForRequest} makes them - never through the services of lanes L1 ... L3, so every lane can use
  * it from the start and a fixture never builds a world the migrations refuse.
  *
- * <p>Each step runs in its own transaction, as the services' would. {@link #costedForSkus} registers a producer
- * ({@link #producer}): ACTIVE, with an address, declaring no method - so it prints every method - so that every line
- * has one able to print it whatever the demo producers declare ({@code tg_pricing_request_producible}).</p>
+ * <p>Each step runs in its own transaction, as the services' would. {@link #costedForSkus} declares the demo's
+ * HCM warehouse to print by every method ({@link #printingWarehouse}), so that one warehouse prints every line whatever
+ * was declared before ({@code tg_pricing_request_producible}).</p>
  *
  * <pre>
  *   PricingRequests requests = new PricingRequests(pricingRequests, sheets, tx, jdbc, em);
@@ -154,19 +154,17 @@ public final class PricingRequests {
         });
     }
 
-    /** A producer that takes work: ACTIVE, with an address, declaring no method (so printing every method). Its id. */
-    public UUID producer() {
-        UUID id = Identifiers.newId();
-        tx.executeWithoutResult(s -> jdbc.update("""
-                INSERT INTO ordering.producer (id, code, name, channel, status, address)
-                VALUES (?, ?, 'Xuong in thu', 'PDF', 'ACTIVE', 'KCN Tan Binh, TP HCM')""", id,
-                "FX-" + id.toString().substring(24).toUpperCase()));
-        return id;
+    /**
+     * The demo's HCM warehouse, declared here to print by every method - the ones a test made included. Its id.
+     */
+    public UUID printingWarehouse() {
+        tx.executeWithoutResult(s -> WarehousePrints.everyMethod(jdbc, DemoData.WAREHOUSE_HCM));
+        return DemoData.WAREHOUSE_HCM;
     }
 
     /**
-     * {@code request} confirmed feasible now by a staff user, with no note: AWAITING_COST. The lines no active producer
-     * prints are read from the database as the service would ({@code PrintingProducers}).
+     * {@code request} confirmed feasible now by a staff user, with no note: AWAITING_COST. The lines no active
+     * warehouse prints are read from the database as the service would ({@code PrintingWarehouses}).
      */
     public PricingRequest feasible(PricingRequest request) {
         return tx.execute(s -> {
@@ -207,12 +205,12 @@ public final class PricingRequests {
 
     /**
      * One call: a request of {@code customerId}'s {@code skus} ({@value #CARTONS} cartons each, one batch) confirmed
-     * feasible (a producer of this fixture prints every method) and costed at {@link CostSheetRows#UNIT_COST} each,
+     * feasible ({@link #printingWarehouse} prints every method) and costed at {@link CostSheetRows#UNIT_COST} each,
      * valid for a year: COSTED.
      */
     public PricingRequest costedForSkus(UUID customerId, String... skus) {
         PricingRequest confirmed = confirmed(customerId, skus);
-        producer();
+        printingWarehouse();
         Map<String, Long> costs = new LinkedHashMap<>();
         for (String sku : skus) {
             costs.put(sku, CostSheetRows.UNIT_COST);
@@ -220,18 +218,15 @@ public final class PricingRequests {
         return costed(feasible(confirmed), costs, LocalDate.now(BusinessCalendar.ZONE).plusYears(1));
     }
 
-    /** The lines of {@code request} no ACTIVE producer prints (a producer declaring no method prints every one). */
+    /** The lines of {@code request} no ACTIVE warehouse prints. */
     private List<PricingRequest.Unprintable> unprintable(PricingRequest request) {
         List<PricingRequest.Unprintable> unprintable = new ArrayList<>();
         for (PricingRequestLine line : request.lines()) {
             jdbc.query("""
                     SELECT s.print_method_code FROM design.design_snapshot s
                      WHERE s.id = ? AND s.print_method_code IS NOT NULL
-                       AND NOT EXISTS (SELECT 1 FROM ordering.producer p WHERE p.status = 'ACTIVE'
-                           AND (NOT EXISTS (SELECT 1 FROM ordering.producer_print_method m WHERE m.producer_id = p.id)
-                                OR EXISTS (SELECT 1 FROM ordering.producer_print_method m
-                                             JOIN product.print_methods pm ON pm.id = m.print_method_id
-                                            WHERE m.producer_id = p.id AND pm.code = s.print_method_code)))""",
+                       AND NOT EXISTS (SELECT 1 FROM warehouse.warehouse w WHERE w.status = 'ACTIVE'
+                                          AND ordering.warehouse_prints(w.id, s.print_method_code))""",
                     rs -> {
                         unprintable.add(new PricingRequest.Unprintable(line.id(), rs.getString(1)));
                     }, line.designSnapshotId());

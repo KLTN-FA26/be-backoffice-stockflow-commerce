@@ -476,9 +476,7 @@ class QuotePlateFeeIntegrationTest {
         String sku = newDesign();
         UUID set = setOf(sku);
         UUID orderId = converted(accepted(drafted(sku, List.of())));
-        UUID producer = jdbc.queryForObject("SELECT id FROM ordering.producer WHERE status = 'ACTIVE' ORDER BY code, "
-                + "id LIMIT 1", UUID.class);
-        tx.executeWithoutResult(s -> PlateSetRows.made(jdbc, set, producer, LocalDate.now(ZoneId.of(
+        tx.executeWithoutResult(s -> PlateSetRows.made(jdbc, set, com.stockflow.support.DemoData.WAREHOUSE_HCM, LocalDate.now(ZoneId.of(
                 "Asia/Ho_Chi_Minh"))));
 
         com.stockflow.support.WithCurrentUser.run(sales, DataScope.ALL,

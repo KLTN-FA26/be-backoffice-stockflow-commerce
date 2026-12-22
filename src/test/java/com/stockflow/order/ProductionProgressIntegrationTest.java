@@ -46,7 +46,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /**
  * "Tiến độ đơn của khách", {@code GET /api/v1/production-progress} (role screens G-1; QUYET-DINH B6), over HTTP with
  * the real grants: one row per delivery batch still to be delivered, in the state the order page shows it, with its
- * production order and the print sample waiting for the customer - and never the producer. Each view, the
+ * production order and the print sample waiting for the customer - and never what production keeps to itself. Each view, the
  * {@code responsibleToMe} reach of an owner, a cover, another salesperson and a manager, the distinct-order count, and
  * a page whose statements do not grow with its size.
  *
@@ -137,9 +137,9 @@ class ProductionProgressIntegrationTest extends ProductionOrderDispatchFixtures 
 
     @Test
     @DisplayName("G-1 view AWAITING_SAMPLE: the batch whose production order waits for the customer's answer on a print "
-            + "sample, with the round and the free rounds; the production order without its producer")
+            + "sample, with the round and the free rounds; the production order without its note")
     void aPrintSampleWaitingForTheCustomer() throws Exception {
-        ProductionOrder draft = productionOrders.drawUp(orderId, 1, producer.id(), coordinator);
+        ProductionOrder draft = productionOrders.drawUp(orderId, 1, coordinator);
         ProductionOrder sent = productionOrders.send(draft.id(), draft.version(), coordinator);
         ProductionOrder accepted = productionOrders.accept(sent.id(), sent.version(), today.plusDays(10), "note",
                 coordinator);
@@ -161,7 +161,7 @@ class ProductionProgressIntegrationTest extends ProductionOrderDispatchFixtures 
                 + "AND status <> 'CANCELLED'", Integer.class, orderId);
         assertThat(row.path("sampleRound").path("freeRounds").asInt()).isEqualTo(free);
         assertThat(row.path("sampleRound").path("freeRoundsExceeded").asBoolean()).isEqualTo(1 > free);
-        assertNoProducer(found);
+        assertNothingInternal(found);
 
         // KE-HOACH §2.4 (lead's question 5): the latest round's photos and, once answered, the customer's note, as the
         // sample rounds read shows them - media references only, their bytes through that read's view-url.
@@ -260,13 +260,13 @@ class ProductionProgressIntegrationTest extends ProductionOrderDispatchFixtures 
                     .isEqualTo(1);
         }
 
-        ProductionOrder second = productionOrders.drawUp(orderId, 2, producer.id(), coordinator);
+        ProductionOrder second = productionOrders.drawUp(orderId, 2, coordinator);
         for (String mine : List.of("false", "true")) {
             assertThat(firstBatch(mine)).as("responsibleToMe=%s: a production order drawn up for batch 2".formatted(mine))
                     .isEqualTo(2);
         }
 
-        productionOrders.drawUp(orderId, 1, producer.id(), coordinator);
+        productionOrders.drawUp(orderId, 1, coordinator);
         for (String mine : List.of("false", "true")) {
             assertThat(firstBatch(mine)).as("responsibleToMe=%s: then one for batch 1".formatted(mine)).isEqualTo(1);
         }
@@ -286,13 +286,13 @@ class ProductionProgressIntegrationTest extends ProductionOrderDispatchFixtures 
     }
 
     @Test
-    @DisplayName("G-1: no producer anywhere in the answer, whatever the caller; a warehouse manager of another "
+    @DisplayName("G-1: nothing of the production's own in the answer, whatever the caller; a warehouse manager of another "
             + "warehouse does not see the order")
-    void noProducerAndTheWarehouseRule() throws Exception {
-        ProductionOrder draft = productionOrders.drawUp(orderId, 2, producer.id(), coordinator);
+    void nothingInternalAndTheWarehouseRule() throws Exception {
+        ProductionOrder draft = productionOrders.drawUp(orderId, 2, coordinator);
         productionOrders.send(draft.id(), draft.version(), coordinator);
-        assertNoProducer(ofOrder(Role.PRODUCTION_COORDINATOR, coordinator, "ALL"));
-        assertNoProducer(ofOrder(Role.SALES_STAFF, owner, "ALL"));
+        assertNothingInternal(ofOrder(Role.PRODUCTION_COORDINATOR, coordinator, "ALL"));
+        assertNothingInternal(ofOrder(Role.SALES_STAFF, owner, "ALL"));
         assertThat(ofOrder(Role.WAREHOUSE_MANAGER, warehouseManager, "ALL").path("rows").path("totalElements")
                 .asLong()).isEqualTo(2);
         UUID elsewhere = managerOf(warehouse());
@@ -401,9 +401,7 @@ class ProductionProgressIntegrationTest extends ProductionOrderDispatchFixtures 
                 VALUES (?, ?, ?, ?, NOW())""", Identifiers.newId(), type, batchId, orderId));
     }
 
-    private void assertNoProducer(JsonNode answer) {
-        String text = answer.toString();
-        assertThat(text).doesNotContain("producer", producer.id().toString(), "Xưởng in thử", producerEmail);
-        assertThat(text).doesNotContain("acceptanceNote", "slip", "dispatch", "projectedFreeM3", "capacity");
+    private void assertNothingInternal(JsonNode answer) {
+        assertThat(answer.toString()).doesNotContain("acceptanceNote", "slip", "dispatch", "projectedFreeM3", "capacity");
     }
 }

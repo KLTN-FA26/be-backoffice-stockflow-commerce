@@ -80,7 +80,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * with a signed PUT, the three files rendered, a submission refused by the preflight and one that passes with a quote
  * request, a return, a resubmission, the approval (print file stamped and production instruction drawn from the store,
  * snapshot, the customer's SKU), a revision, the quote asked again - and the production side downloading the print
- * file by its checksum from a browser origin, as the storefront and the producer's screen will.
+ * file by its checksum from a browser origin, as the storefront and the coordinator's screen will.
  */
 @IntegrationTest
 @Import({PostgresContainer.class, RedisContainer.class})
@@ -337,7 +337,7 @@ class DesignStudioEndToEndTest {
                 .get("id").asText();
         mvc.perform(get("/api/v1/designs/" + revision + "/assets")).andExpect(jsonPath("$.data.length()").value(2));
 
-        // The producer's side: the print file by its checksum, from the store, to a browser on another origin.
+        // The printing side: the print file by its checksum, from the store, to a browser on another origin.
         UUID snapshotId = UUID.fromString(snapshot.get("id").asText());
         String checksum = snapshot.get("checksum").asText();
         assertThat(designs.verifyForPrinting(snapshotId, checksum).matching()).isTrue();

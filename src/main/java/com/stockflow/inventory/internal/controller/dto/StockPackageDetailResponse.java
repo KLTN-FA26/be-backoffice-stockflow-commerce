@@ -51,7 +51,7 @@ public record StockPackageDetailResponse(
         Instant receivedAt,
         @Schema(description = "The goods receipt it arrived on; null with goodsReceiptLineId") UUID goodsReceiptId,
         @Schema(description = "That receipt's number") String goodsReceiptNumber,
-        @Schema(description = "Where it came from: GOODS_RECEIPT (from a producer, on a goods receipt), RETURN (last "
+        @Schema(description = "Where it came from: GOODS_RECEIPT (printed goods, on a goods receipt), RETURN (last "
                 + "came back on a return receipt), IN_WAREHOUSE (boxed in the warehouse), PRODUCTION (in-house "
                 + "production, history only)",
                 allowableValues = {"GOODS_RECEIPT", "PRODUCTION", "RETURN", "IN_WAREHOUSE"})

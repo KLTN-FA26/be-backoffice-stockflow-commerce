@@ -18,17 +18,16 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * What a producer makes for one delivery batch of a confirmed order of a contract (4A-2, kltn-docs 17 §4.3, §5.3;
+ * What the warehouse prints for one delivery batch of a confirmed order of a contract (4A-2, kltn-docs 17 §4.3, §5.3;
  * BR-05, BR-06, BR-23, BR-24, BR-26). The Production Coordinator draws it up for what the batch lacks at the order's
- * shipping warehouse - the receiving warehouse - and sends it to its producer ({@link #send}): there is no approval
+ * shipping warehouse - the receiving warehouse - and sends it into printing ({@link #send}): there is no approval
  * step since 2026-11-20 (owner's decision), because what a second reader checked is enforced by the data - never past
  * what the batch lacks, the customer-approved design re-hashed at send, a signed contract behind it, no money on it.
  * {@code submittedAt}, {@code approvedBy}, {@code approvedAt}, {@code returnedReason} and
  * {@link ProductionOrderStatus#PENDING_APPROVAL} are kept for the orders of before, and read as they were written.
  * It is cancelled before mass printing, and closed - short,
  * or before anything came - after it started. Goods are received against it while it is {@link #receivable} (4A-5,
- * kltn-docs 03 BR-01, BR-15), and each confirmed receipt moves it on ({@link #receive}). The coordinator records the
- * producer's acceptance with its expected completion day, and the start of mass printing when no print sample is to be
+ * kltn-docs 03 BR-01, BR-15), and each confirmed receipt moves it on ({@link #receive}). The coordinator records the acceptance with its expected completion day, and the start of mass printing when no print sample is to be
  * approved; with one, the customer's approval of a sample round starts it ({@link SampleRounds}, 4A-4).
  *
  * <p>A {@link ProductionOrderKind#REPLACEMENT} ({@link #drawUpReplacement}, 17 §4.13, BR-31) makes up cartons of
@@ -45,7 +44,7 @@ public final class ProductionOrder {
     /** The longest reason or note kept. */
     public static final int TEXT_MAX = 500;
 
-    /** Accepted by the producer and still making goods: when it expects them done means something. */
+    /** Accepted and still making goods: when they are expected done means something. */
     private static final java.util.Set<ProductionOrderStatus> EXPECTING = java.util.EnumSet.of(
             ProductionOrderStatus.ACCEPTED, ProductionOrderStatus.SAMPLE_PENDING, ProductionOrderStatus.IN_PRODUCTION,
             ProductionOrderStatus.PARTIALLY_RECEIVED);
@@ -57,8 +56,8 @@ public final class ProductionOrder {
     /**
      * A line of cartons to make.
      *
-     * @param plateSetId the plate set it prints with ({@code PlateSetService.assign}): chosen at its producer when
-     *                   drawn up, chosen again when the producer changes or new plates are made, fixed once in
+     * @param plateSetId the plate set it prints with ({@code PlateSetService.assign}): chosen at its warehouse when
+     *                   drawn up, chosen again when the warehouse changes or new plates are made, fixed once in
      *                   production
      */
     public record Line(UUID id, UUID orderLineId, String sku, int cartons, int unitsPerCarton, UUID designSnapshotId,
@@ -113,22 +112,22 @@ public final class ProductionOrder {
     /**
      * What the coordinator may change while it is a draft (B33: the need-by date too).
      *
-     * @param by who edits it: who enters new plates made at the producer ({@link PlateAction#NEW_AT_PRODUCER})
+     * @param by who edits it: who enters new plates made at the warehouse ({@link PlateAction#NEW_AT_PRODUCER})
      */
-    public record Draft(UUID producerId, LocalDate needByDate, String note,
+    public record Draft(LocalDate needByDate, String note,
                         boolean sampleApprovalRequired, String sampleWaiverReason,
                         Map<UUID, LineEdit> lines, UUID by) {
 
         /** An edit that makes no new plates. */
-        public Draft(UUID producerId, LocalDate needByDate, String note, boolean sampleApprovalRequired,
+        public Draft(LocalDate needByDate, String note, boolean sampleApprovalRequired,
                      String sampleWaiverReason, Map<UUID, LineEdit> lines) {
-            this(producerId, needByDate, note, sampleApprovalRequired, sampleWaiverReason, lines, null);
+            this(needByDate, note, sampleApprovalRequired, sampleWaiverReason, lines, null);
         }
     }
 
     /**
      * A line's new cartons and packing requirements, by order line, and what to do when its plate set is kept by
-     * another producer (THIET-KE c.12): TRANSFER it (the default) or make new plates at this producer for
+     * another warehouse (THIET-KE c.12): TRANSFER it (the default) or make new plates at this warehouse for
      * {@code plateCost}.
      */
     public record LineEdit(int cartons, String packingRequirements, PlateAction plateAction, BigDecimal plateCost) {
@@ -138,7 +137,7 @@ public final class ProductionOrder {
         }
     }
 
-    /** What a line does with plates kept by another producer. */
+    /** What a line does with plates kept by another warehouse. */
     public enum PlateAction { TRANSFER, NEW_AT_PRODUCER }
 
     /** A posted {@code DAMAGED} write-off of one whole carton of {@code sku}, made up by a replacement (17 BR-31). */
@@ -182,7 +181,6 @@ public final class ProductionOrder {
     private final UUID salesOrderId;
     private final UUID deliveryBatchId;
     private final UUID customerId;
-    private UUID producerId;
     private UUID receivingWarehouseId;
     private LocalDate needByDate;
     private ProductionOrderStatus status;
@@ -219,9 +217,9 @@ public final class ProductionOrder {
      */
     private final Set<UUID> platesChosen = new LinkedHashSet<>();
 
-    /** Restores one as stored before the producer gave an expected completion day (or never accepted it). */
+    /** Restores one as stored before an expected completion day was given (or it was never accepted). */
     public ProductionOrder(UUID id, String code, UUID salesOrderId, UUID deliveryBatchId, UUID customerId,
-                           UUID producerId, UUID receivingWarehouseId, LocalDate needByDate,
+                           UUID receivingWarehouseId, LocalDate needByDate,
                            ProductionOrderStatus status, boolean sampleApprovalRequired,
                            boolean sampleRequiredByDefault, String sampleWaiverReason, String note,
                            UUID drawnUpBy, Instant submittedAt, UUID approvedBy,
@@ -229,7 +227,7 @@ public final class ProductionOrder {
                            Instant productionStartedAt, UUID cancelledBy, Instant cancelledAt,
                            String cancellationReason, UUID closedBy, Instant closedAt, String closingReason,
                            List<Line> lines, long version) {
-        this(id, code, salesOrderId, deliveryBatchId, customerId, producerId, receivingWarehouseId, needByDate, status,
+        this(id, code, salesOrderId, deliveryBatchId, customerId, receivingWarehouseId, needByDate, status,
                 sampleApprovalRequired, sampleRequiredByDefault, sampleWaiverReason, note,
                 drawnUpBy, submittedAt, approvedBy, approvedAt, returnedReason, sentAt, sentBy, productionStartedAt,
                 null, null,
@@ -238,7 +236,7 @@ public final class ProductionOrder {
 
     /** Restores a {@link ProductionOrderKind#STANDARD} one as stored. */
     public ProductionOrder(UUID id, String code, UUID salesOrderId, UUID deliveryBatchId, UUID customerId,
-                           UUID producerId, UUID receivingWarehouseId, LocalDate needByDate,
+                           UUID receivingWarehouseId, LocalDate needByDate,
                            ProductionOrderStatus status, boolean sampleApprovalRequired,
                            boolean sampleRequiredByDefault, String sampleWaiverReason, String note,
                            UUID drawnUpBy, Instant submittedAt, UUID approvedBy,
@@ -247,7 +245,7 @@ public final class ProductionOrder {
                            UUID cancelledBy, Instant cancelledAt, String cancellationReason, UUID closedBy, Instant closedAt,
                            String closingReason,
                            List<Line> lines, long version) {
-        this(id, code, salesOrderId, deliveryBatchId, customerId, producerId, receivingWarehouseId, needByDate, status,
+        this(id, code, salesOrderId, deliveryBatchId, customerId, receivingWarehouseId, needByDate, status,
                 sampleApprovalRequired, sampleRequiredByDefault, sampleWaiverReason, note, drawnUpBy, submittedAt,
                 approvedBy, approvedAt, returnedReason, sentAt, sentBy, productionStartedAt, expectedCompletionDate,
                 acceptanceNote, cancelledBy, cancelledAt, cancellationReason, closedBy, closedAt, closingReason, lines,
@@ -256,7 +254,7 @@ public final class ProductionOrder {
 
     /** Restores one as stored; {@code replacement} is null for a {@link ProductionOrderKind#STANDARD} one. */
     public ProductionOrder(UUID id, String code, UUID salesOrderId, UUID deliveryBatchId, UUID customerId,
-                           UUID producerId, UUID receivingWarehouseId, LocalDate needByDate,
+                           UUID receivingWarehouseId, LocalDate needByDate,
                            ProductionOrderStatus status, boolean sampleApprovalRequired,
                            boolean sampleRequiredByDefault, String sampleWaiverReason, String note,
                            UUID drawnUpBy, Instant submittedAt, UUID approvedBy,
@@ -270,7 +268,6 @@ public final class ProductionOrder {
         this.salesOrderId = Objects.requireNonNull(salesOrderId, "salesOrderId");
         this.deliveryBatchId = Objects.requireNonNull(deliveryBatchId, "deliveryBatchId");
         this.customerId = Objects.requireNonNull(customerId, "customerId");
-        this.producerId = Objects.requireNonNull(producerId, "producerId");
         this.receivingWarehouseId = Objects.requireNonNull(receivingWarehouseId, "receivingWarehouseId");
         this.needByDate = Objects.requireNonNull(needByDate, "needByDate");
         this.status = Objects.requireNonNull(status, "status");
@@ -310,14 +307,14 @@ public final class ProductionOrder {
      * @throws BusinessException {@code VALIDATION_FAILED} with no line
      */
     public static ProductionOrder drawUp(String code, UUID salesOrderId, UUID deliveryBatchId, UUID customerId,
-                                         UUID producerId, UUID receivingWarehouseId, LocalDate needByDate,
+                                         UUID receivingWarehouseId, LocalDate needByDate,
                                          boolean sampleRequiredByDefault, List<Line> lines, UUID by,
                                          Instant at) {
         if (lines == null || lines.isEmpty()) {
             throw invalid("A production order makes at least one line");
         }
         ProductionOrder order = new ProductionOrder(Identifiers.newId(), code, salesOrderId, deliveryBatchId,
-                customerId, producerId, receivingWarehouseId, needByDate, ProductionOrderStatus.DRAFT,
+                customerId, receivingWarehouseId, needByDate, ProductionOrderStatus.DRAFT,
                 sampleRequiredByDefault, sampleRequiredByDefault, null, null, by, null, null, null,
                 null, null, null, null, null, null, null, null, null, null, lines, 0L);
         order.changes.add(new Change(null, ProductionOrderStatus.DRAFT, null, Objects.requireNonNull(by, "by"), at));
@@ -335,7 +332,7 @@ public final class ProductionOrder {
      *         of; {@code PRODUCTION_ORDER_EXCEEDS_WRITE_OFFS} beyond the cartons written off
      */
     public static ProductionOrder drawUpReplacement(String code, UUID salesOrderId, UUID deliveryBatchId,
-                                                    UUID customerId, UUID producerId, UUID receivingWarehouseId,
+                                                    UUID customerId, UUID receivingWarehouseId,
                                                     LocalDate needByDate, List<Line> lines, Replacement replacement,
                                                     UUID by, Instant at) {
         if (lines == null || lines.isEmpty()) {
@@ -343,7 +340,7 @@ public final class ProductionOrder {
         }
         Objects.requireNonNull(replacement, "replacement");
         ProductionOrder order = new ProductionOrder(Identifiers.newId(), code, salesOrderId, deliveryBatchId,
-                customerId, producerId, receivingWarehouseId, needByDate, ProductionOrderStatus.DRAFT, false, false,
+                customerId, receivingWarehouseId, needByDate, ProductionOrderStatus.DRAFT, false, false,
                 null, null, by, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
                 null, lines, replacement, 0L);
         order.requireWrittenOff(order.lines);
@@ -389,7 +386,7 @@ public final class ProductionOrder {
     }
 
     /**
-     * The coordinator's changes to a draft (B33): producer, need-by date, note, the sample flag - turned off when
+     * The coordinator's changes to a draft (B33): need-by date, note, the sample flag - turned off when
      * it is on by default, with a reason (BR-24) - and the lines' cartons and packing requirements. {@code maxCartons}
      * says, per order line, how many cartons the line may make at most (what the batch lacks); a line it does not name
      * may make none - a slip in building the map refuses an edit rather than lifting the cap.
@@ -424,7 +421,6 @@ public final class ProductionOrder {
                 .anyMatch(key -> lines.stream().noneMatch(line -> line.orderLineId().equals(key)))) {
             throw invalid("Only the production order's own lines are edited");
         }
-        this.producerId = Objects.requireNonNull(draft.producerId(), "producerId");
         this.needByDate = Objects.requireNonNull(draft.needByDate(), "needByDate");
         this.note = text(draft.note());
         this.sampleApprovalRequired = draft.sampleApprovalRequired();
@@ -457,7 +453,7 @@ public final class ProductionOrder {
     /**
      * 4B-8 (kltn-docs 17 §4.5 "Dời cửa sổ giao", BR-26): the window of its delivery batch moved, so a draft takes the
      * default needed-by date again - {@link #needByFor} of the window in force, which the caller works out. One already
-     * sent keeps its date: the production coordinator tells the producer if it must change.
+     * sent keeps its date: the production coordinator changes it if it must.
      *
      * @return whether the date changed
      */
@@ -498,7 +494,7 @@ public final class ProductionOrder {
     }
 
     /**
-     * Sent to its producer by the coordinator (17 §4.3 step 7, BR-23 as rewritten on 2026-11-20): DRAFT → SENT, with
+     * Sent into printing by the coordinator (17 §4.3 step 7, BR-23 as rewritten on 2026-11-20): DRAFT → SENT, with
      * who sent it and when, both written once (the database refuses a change). The one who drew it up may send it:
      * there is no second person to check what the data already holds.
      *
@@ -524,7 +520,7 @@ public final class ProductionOrder {
     }
 
     /**
-     * Closed with a reason (BR-06, 17 §4.3 step 12): IN_PRODUCTION when the producer stopped before delivering anything,
+     * Closed with a reason (BR-06, 17 §4.3 step 12): IN_PRODUCTION when the printing stopped before delivering anything,
      * PARTIALLY_RECEIVED when it will not deliver the rest.
      *
      * @throws BusinessException {@code PRODUCTION_ORDER_STATUS_INVALID} from any other status
@@ -538,10 +534,10 @@ public final class ProductionOrder {
     }
 
     /**
-     * The producer accepted it and said when the goods will be done (17 §4.3 step 8): SENT → ACCEPTED, recorded by hand
+     * The printing was accepted, with when the goods will be done (17 §4.3 step 8): SENT → ACCEPTED, recorded by hand
      * by the coordinator. The day is what the AT_RISK alert compares with the need-by date (§4.12), so an acceptance
      * without one is refused rather than recorded half. The optional note is whatever the coordinator wants kept with
-     * the acceptance (who at the producer said it, and how); only this method ever writes it, and the database
+     * the acceptance (who said it, and how); only this method ever writes it, and the database
      * keeps it once set.
      *
      * @param note a blank one is no note
@@ -557,7 +553,7 @@ public final class ProductionOrder {
     }
 
     /**
-     * The producer moved its expected completion day (17 §4.3 step 10: "có thể cập nhật ngày hoàn thành dự kiến"),
+     * The expected completion day (17 §4.3 step 10: "có thể cập nhật ngày hoàn thành dự kiến"),
      * while it still has goods to make - accepted and not yet received, cancelled or closed.
      *
      * @return whether the day changed
@@ -567,7 +563,7 @@ public final class ProductionOrder {
         LocalDate day = requiredDay(expectedCompletion);
         if (!EXPECTING.contains(status)) {
             throw new BusinessException(ErrorCode.PRODUCTION_ORDER_STATUS_INVALID, ("Production order %s is %s: its "
-                    + "expected completion day is recorded once the producer accepted it, while goods are still to "
+                    + "expected completion day is recorded once it was accepted, while goods are still to "
                     + "come").formatted(code, status));
         }
         boolean changed = !day.equals(expectedCompletionDate);
@@ -576,11 +572,11 @@ public final class ProductionOrder {
     }
 
     /**
-     * The producer started mass printing (17 §4.3 step 10): ACCEPTED → IN_PRODUCTION, recorded by the coordinator - only
+     * Mass printing started (17 §4.3 step 10): ACCEPTED → IN_PRODUCTION, recorded by the coordinator - only
      * when no print sample is to be approved. With one, the customer's approval starts it ({@link #sampleApproved}):
      * goods printed in bulk before anyone approved the sample are exactly what BR-24 prevents.
      *
-     * @param expectedCompletion the producer's new day, or null to keep the one given on acceptance
+     * @param expectedCompletion the new day, or null to keep the one given on acceptance
      * @throws BusinessException {@code PRODUCTION_ORDER_SAMPLE_REQUIRED}; {@code PRODUCTION_ORDER_STATUS_INVALID}
      */
     public void startProduction(LocalDate expectedCompletion, UUID by, Instant at) {
@@ -621,7 +617,7 @@ public final class ProductionOrder {
 
     private static LocalDate requiredDay(LocalDate day) {
         if (day == null) {
-            throw invalid("The producer's expected completion day is required (17 §4.3 step 8)");
+            throw invalid("The expected completion day is required (17 §4.3 step 8)");
         }
         return day;
     }
@@ -651,7 +647,7 @@ public final class ProductionOrder {
     }
 
     /**
-     * Sent to the producer and not finished: it counts for an order waiting for stock (17 BR-04). PENDING_APPROVAL is
+     * Sent and not finished: it counts for an order waiting for stock (17 BR-04). PENDING_APPROVAL is
      * history, but a row of before reads as not sent, as it was.
      */
     public boolean sentAndOpen() {
@@ -686,7 +682,7 @@ public final class ProductionOrder {
             case SAMPLE_PENDING -> Optional.of(("Production order %s waits for the customer to approve its print sample: "
                     + "nothing is received against it before (03 BR-15)").formatted(code));
             case DRAFT, PENDING_APPROVAL -> Optional.of(("Production order %s is %s: it has not been sent to its "
-                    + "producer (03 BR-01)").formatted(code, status));
+                    + "warehouse (03 BR-01)").formatted(code, status));
             case RECEIVED -> Optional.of("Production order %s is received in full (03 BR-01)".formatted(code));
             case CANCELLED, CLOSED -> Optional.of("Production order %s is %s (03 BR-01)".formatted(code, status));
         };
@@ -814,7 +810,6 @@ public final class ProductionOrder {
     public UUID salesOrderId() { return salesOrderId; }
     public UUID deliveryBatchId() { return deliveryBatchId; }
     public UUID customerId() { return customerId; }
-    public UUID producerId() { return producerId; }
     public UUID receivingWarehouseId() { return receivingWarehouseId; }
     public LocalDate needByDate() { return needByDate; }
     public ProductionOrderStatus status() { return status; }
@@ -830,7 +825,7 @@ public final class ProductionOrder {
     public Instant sentAt() { return sentAt; }
     public UUID sentBy() { return sentBy; }
 
-    /** What the coordinator kept with the producer's acceptance; null when none. */
+    /** What the coordinator kept with the acceptance; null when none. */
     public String acceptanceNote() { return acceptanceNote; }
     public Instant productionStartedAt() { return productionStartedAt; }
     public LocalDate expectedCompletionDate() { return expectedCompletionDate; }
@@ -863,9 +858,9 @@ public final class ProductionOrder {
      * lacking ({@link #maxCartons} then caps it the same way), no print sample by default: the SKU was produced.
      */
     public static ProductionOrder drawUpMakeUp(String code, UUID salesOrderId, UUID deliveryBatchId, UUID customerId,
-                                               UUID producerId, UUID receivingWarehouseId, LocalDate needByDate,
+                                               UUID receivingWarehouseId, LocalDate needByDate,
                                                List<Line> lines, UUID cardId, UUID by, Instant at) {
-        ProductionOrder order = drawUp(code, salesOrderId, deliveryBatchId, customerId, producerId,
+        ProductionOrder order = drawUp(code, salesOrderId, deliveryBatchId, customerId,
                 receivingWarehouseId, needByDate, false, lines, by, at);
         order.makeUpCardId = Objects.requireNonNull(cardId, "cardId");
         return order;

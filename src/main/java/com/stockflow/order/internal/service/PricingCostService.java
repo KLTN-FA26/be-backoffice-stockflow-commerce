@@ -58,13 +58,13 @@ import java.util.function.Supplier;
 /**
  * The Accountant's step (quote rework 18/12, QUYET-DINH step 4; HOP-DONG-API §4): the facts of a request the
  * coordinator confirmed feasible, laid out to cost it outside the system (with a copy as plain text), the entry of one
- * base unit cost per line - freight included, tied to no producer or warehouse (owner 20/12): no freight line anywhere
+ * base unit cost per line - freight included, tied to no warehouse (owner 20/12): no freight line anywhere
  * - and the costs read back with the margin bands they give.
  *
  * <p>The facts list fixed information, the same for every customer asking the same (owner 20/12): every ACTIVE
- * warehouse and, per line, every ACTIVE producer that prints its method, with their addresses - for the Accountant to
+ * warehouse and, per line, those that print its method, with their addresses - for the Accountant to
  * estimate freight; whether they price from the cheapest, an average or a margin of safety is their policy, the system
- * works none of it out. No producer or warehouse is "chosen" for a request.</p>
+ * works none of it out. No warehouse is "chosen" for a request.</p>
  *
  * <p>Entering costs takes the request's row lock and writes the request (COSTED) before its sheets, each with an
  * ENTERED history row, in one transaction ({@code tg_sku_cost_sheet_request_line} checks a sheet against its request at
@@ -99,7 +99,7 @@ public class PricingCostService {
     private final DesignService designs;
     private final PlateSetService plateSets;
     private final PrintConfigs printConfigs;
-    private final PrintingProducers printing;
+    private final PrintingWarehouses printing;
     private final CostSheetNoticeQueries sheetNotices;
     private final ApplicationEventPublisher events;
     private final Clock clock;
@@ -115,7 +115,7 @@ public class PricingCostService {
                        SkuCostSheetChangeJpaRepository sheetChanges, MarginPolicyReader policies,
                        CustomerService customers, WarehouseService warehouses, DesignPrints prints,
                        DesignService designs, PlateSetService plateSets, PrintConfigs printConfigs,
-                       PrintingProducers printing, CostSheetNoticeQueries sheetNotices,
+                       PrintingWarehouses printing, CostSheetNoticeQueries sheetNotices,
                        ApplicationEventPublisher events, Clock clock, PlatformTransactionManager transactions) {
         this.apart = new TransactionTemplate(transactions);
         this.apart.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -150,7 +150,9 @@ public class PricingCostService {
                 .sorted(java.util.Comparator.comparing(WarehouseView::name, java.util.Comparator.nullsLast(
                         java.util.Comparator.naturalOrder())))
                 .map(PricingRequestReads::warehouseRef).toList();
-        Map<UUID, List<com.stockflow.order.internal.domain.Producer>> capable = printing.of(r).byLine();
+        Map<UUID, PricingRequestViews.WarehouseRef> refs = new HashMap<>();
+        activeWarehouses.forEach(w -> refs.put(w.id(), w));
+        Map<UUID, List<com.stockflow.order.internal.domain.WarehouseDirectory.Warehouse>> capable = printing.of(r).byLine();
         Map<UUID, DesignPrint> printOf = prints.ofSnapshots(r.lines().stream()
                 .map(PricingRequestLine::designSnapshotId).toList());
         Map<String, String> materials = materials(measures.skus().values());
@@ -177,8 +179,8 @@ public class PricingCostService {
                     print == null ? List.of() : print.inks().stream().map(i -> new PricingRequestViews.Ink(i.hex(),
                             i.name(), i.ref(), i.white(), i.spot(), i.special())).toList(),
                     print == null ? null : print.plateCount(), plateSet(line.sku(), r.customerId()),
-                    capable.getOrDefault(line.id(), List.of()).stream().map(PricingRequestReads::producerRef)
-                            .toList(), line.unitsPerCarton(), line.cartons(),
+                    capable.getOrDefault(line.id(), List.of()).stream().map(w -> refs.get(w.id()))
+                            .filter(java.util.Objects::nonNull).toList(), line.unitsPerCarton(), line.cartons(),
                     lineUnits, carton(carton, each), lineVolume, lineWeight, line.batchCartons(),
                     files(line.designSnapshotId(), r.customerId())));
         }
@@ -235,7 +237,8 @@ public class PricingCostService {
                 .map(set -> new PricingRequestViews.FactPlateSet(set.id(), set.status().name(), set.expired(),
                         set.plateReuse(), set.cost(), set.feeState() == null ? null : set.feeState().name(),
                         set.holderId() == null ? null
-                                : reads.producerRefs(List.of(set.holderId())).get(set.holderId())))
+                                : warehouses.findWarehouse(set.holderId()).map(PricingRequestReads::warehouseRef)
+                                        .orElse(null)))
                 .orElse(null);
     }
 
@@ -274,7 +277,7 @@ public class PricingCostService {
         }
     }
 
-    /** The facts as plain text, for the Accountant to paste to a producer or a carrier (labels from the vi bundle). */
+    /** The facts as plain text, for the Accountant to paste to a carrier (labels from the vi bundle). */
     static PricingRequestViews.CostingFacts withCopy(PricingRequestViews.CostingFacts f) {
         ResourceBundle t = ResourceBundle.getBundle("i18n.messages", Locale.forLanguageTag("vi"));
         StringBuilder b = new StringBuilder();
@@ -309,9 +312,9 @@ public class PricingCostService {
                         plain(l.carton().widthMm()), plain(l.carton().heightMm()),
                         l.carton().weightKg() == null ? "-" : plain(l.carton().weightKg()))).append('\n');
             }
-            if (!l.producers().isEmpty()) {
-                b.append("  ").append(t.getString("pricing.facts.producers")).append('\n');
-                for (PricingRequestViews.ProducerRef p : l.producers()) {
+            if (!l.warehouses().isEmpty()) {
+                b.append("  ").append(t.getString("pricing.facts.printedAt")).append('\n');
+                for (PricingRequestViews.WarehouseRef p : l.warehouses()) {
                     b.append("    - ").append(t.getString("pricing.facts.place").formatted(nz(p.name()),
                             nz(p.address()))).append('\n');
                 }

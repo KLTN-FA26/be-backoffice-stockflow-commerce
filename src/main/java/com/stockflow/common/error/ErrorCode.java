@@ -502,10 +502,10 @@ public enum ErrorCode {
     /** A request whose quote was sent, accepted or converted is not revised: withdraw, supplement or requote. */
     PRICING_REQUEST_REVISION_NOT_ALLOWED("This pricing request can no longer be revised", 409),
     /**
-     * Owner 20/12: a line's print method is printed by no ACTIVE producer, so the coordinator cannot confirm the request
-     * feasible - they return it to Sales. {@code details.lines[{lineId, lineNo, sku, methodCode}]}.
+     * Owner 22/12: no single ACTIVE warehouse prints every line, and an order is printed in one, so the coordinator
+     * cannot confirm the request feasible - they return it to Sales, who split it. {@code details.lines[{lineId, lineNo, sku, methodCode}]}.
      */
-    PRICING_REQUEST_NO_PRODUCER("No active producer prints the method of a line of this pricing request", 409),
+    PRICING_REQUEST_NO_WAREHOUSE("No active warehouse prints every line of this pricing request", 409),
     /** A line of the request has no unit cost (field errors). */
     PRICING_COSTS_INCOMPLETE("Every line of the request needs a unit cost", 400),
     /** A quote is drawn, rebased or supplemented only from a costed request. {@code details.status}. */
@@ -649,8 +649,6 @@ public enum ErrorCode {
     SAMPLE_ROUND_LINE_NOT_FOUND("This SKU is not in the print sample round", 404),
     /** D137: a SKU of a print sample round is answered once the round shows a photo or video of it. */
     SAMPLE_ROUND_LINE_NO_MEDIA("This SKU has no photo or video in the print sample round yet", 409),
-    /** 4A-2: an INACTIVE producer takes no new production order. */
-    PRODUCER_INACTIVE("This producer takes no new production order", 409),
     /** 4A-2 (17 BR-05): the print files changed since the design was approved. */
     PRINT_FILE_MISMATCH("The print files no longer match the approved design", 409),
     /**
@@ -659,10 +657,6 @@ public enum ErrorCode {
      * ({@code STORAGE_ERROR}): retrying does not bring the file back.
      */
     PRINT_FILE_MISSING("A file of the approved design is missing from file storage", 409),
-    /** 4A-1: no producer with that id. */
-    PRODUCER_NOT_FOUND("Producer not found", 404),
-    /** 4A-1: a producer's code identifies it for good. */
-    PRODUCER_CODE_TAKEN("A producer has this code already", 409),
     /** 4A-3: a production order sent before slips were kept, or not sent yet. */
     PRODUCTION_ORDER_SLIP_NOT_FOUND("The production order has no slip", 404),
     /** 4A-3: the digest the store keeps for the slip is no longer the one recorded when it was sent. */
@@ -821,7 +815,7 @@ public enum ErrorCode {
      * received against a production order, as stock (4A-6, team plan QD-16).
      */
     ORDER_PRINT_GOODS_NOT_RECEIVED("This order has printed goods that are not in stock yet; it is released once they "
-            + "are received from the producer", 409),
+            + "are printed and received", 409),
     /** SCRUM-460: once released, a customer asks and Sales decides. */
     ORDER_NOT_CANCELLABLE("This order can no longer be cancelled; raise a return instead", 409),
     /** Audit of #109 (decision 2026-10-17): before printing a cancellation is refunded in full - nothing is kept. */
@@ -1955,11 +1949,10 @@ public enum ErrorCode {
     /** A design holds at most 20 source files (task 4.3, {@code DesignSourceFileService.MAX_SOURCE_FILES}). */
     DESIGN_SOURCE_FILE_LIMIT_REACHED("This design already has the most source files allowed", 409),
     /**
-     * A production order line's design was approved for a print method its producer does not declare (task 3.5,
-     * design-3d-print plan §3.6, §10.0 QC): refused when the order is given to, or sent to, that producer, and at draw-up
-     * when the producer makes none of the lines the batch lacks. The details name the SKU and the method.
+     * Owner 22/12 (ADR-0023): the warehouse does not declare the print method of a line's design - refused when it is
+     * chosen for an order, at draw-up and at sending. The details name the SKU and the method.
      */
-    PRODUCER_PRINT_METHOD_NOT_DECLARED("This producer does not print by the method of a line's design", 409),
+    WAREHOUSE_CANNOT_PRINT("This warehouse does not print the method of a line's design", 409),
 
     // ---- 413 / 415: payload problems
     PAYLOAD_TOO_LARGE("The uploaded file is too large", 413),

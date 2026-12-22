@@ -21,9 +21,7 @@ import com.stockflow.order.internal.domain.Order;
 import com.stockflow.order.internal.domain.OrderLine;
 import com.stockflow.order.internal.domain.OrderNumber;
 import com.stockflow.order.internal.domain.OrderRepository;
-import com.stockflow.order.internal.domain.Producer;
 import com.stockflow.order.internal.domain.ProductionOrder;
-import com.stockflow.order.internal.service.ProducerService;
 import com.stockflow.order.internal.service.ProductionOrderDispatch;
 import com.stockflow.order.internal.service.ProductionOrderService;
 import com.stockflow.order.internal.service.SalesContracts;
@@ -60,7 +58,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * The fixtures of the 4A-3 integration tests (kltn-docs 17 §4.3 step 7): a confirmed order of a signed contract, its
- * shipping warehouse chosen, a customer SKU on a design the customer really confirmed, a producer.
+ * shipping warehouse chosen, a customer SKU on a design the customer really confirmed.
  * Shared by {@link ProductionOrderDispatchIntegrationTest} (the
  * services, security off, its context shared with {@link ProductionOrderIntegrationTest}) and
  * {@link ProductionOrderDispatchSecurityIntegrationTest} (the routes through the real filter chain), which
@@ -83,7 +81,6 @@ abstract class ProductionOrderDispatchFixtures {
 
     @Autowired ProductionOrderService productionOrders;
     @Autowired ProductionOrderDispatch dispatch;
-    @Autowired ProducerService producers;
     @Autowired SalesContracts contracts;
     @Autowired OrderService orders;
     @Autowired OrderRepository orderRepository;
@@ -100,8 +97,6 @@ abstract class ProductionOrderDispatchFixtures {
     protected UUID warehouseManager;
     protected UUID customerId;
     protected IssuedSku sku;
-    protected String producerEmail;
-    protected Producer producer;
     protected LocalDate today;
 
     @BeforeEach
@@ -129,9 +124,6 @@ abstract class ProductionOrderDispatchFixtures {
                     Identifiers.newId(), customerId);
         });
         sku = issueSku();
-        producerEmail = "don-" + UUID.randomUUID().toString().substring(0, 8) + "@xuong.example.vn";
-        producer = producers.register(producerCode(), new Producer.Details("Xưởng in thử", "Chị Lan", "0909123456",
-                producerEmail, Producer.Channel.EMAIL, 14, null));
         today = LocalDate.now(VIETNAM);
     }
 
@@ -166,6 +158,7 @@ abstract class ProductionOrderDispatchFixtures {
             jdbc.update("""
                     INSERT INTO warehouse.bin (id, level_id, location_id, code, x, y, width, length, rotation, type)
                     VALUES (?, ?, ?, 'A', 0, 0, 5, 1.2, 0, 'PALLET')""", Identifiers.newId(), level, location);
+            com.stockflow.support.WarehousePrints.everyMethod(jdbc, id);
         });
         return new Warehouse(id, code, bin);
     }
@@ -221,10 +214,6 @@ abstract class ProductionOrderDispatchFixtures {
         });
     }
 
-    protected static String producerCode() {
-        return "PD-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT);
-    }
-
     protected UUID confirmedOrder() {
         return confirmedOrder(a);
     }
@@ -261,13 +250,13 @@ abstract class ProductionOrderDispatchFixtures {
     }
 
     /** A production order for batch 1 (12 cartons), drawn up by the coordinator: a DRAFT, not sent. */
-    protected ProductionOrder drafted(Producer by) {
-        return productionOrders.drawUp(confirmedOrder(), 1, by.id(), coordinator);
+    protected ProductionOrder drafted() {
+        return productionOrders.drawUp(confirmedOrder(), 1, coordinator);
     }
 
-    /** The same, sent to its producer by the coordinator who drew it up. */
-    protected ProductionOrder sent(Producer by) {
-        ProductionOrder draft = drafted(by);
+    /** The same, sent by the coordinator who drew it up. */
+    protected ProductionOrder sent() {
+        ProductionOrder draft = drafted();
         return productionOrders.send(draft.id(), draft.version(), coordinator);
     }
 

@@ -64,7 +64,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  *
  * <p>{@link #GRANTED} is the matrix of the seeded grants for the tools that existed when it was last brought up to date
  * (the 2026-11 rescope, ADR-0010: the eight roles of the baseline, warehouse staff opened to the assistant by
- * V20270120000500, findProductionOrders against outside producers and findEInvoices added; the low-stock, expiry,
+ * V20270120000500, findProductionOrders and findEInvoices added; the low-stock, expiry,
  * purchasing, supplier, reorder, credit, transfer and return tools gone with the features they read). A tool added
  * later is still covered by the context and the enforcement cases, which compare against the endpoint's own answer;
  * add it to the tables when its grants are decided.</p>

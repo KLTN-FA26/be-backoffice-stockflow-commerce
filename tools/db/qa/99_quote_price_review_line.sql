@@ -50,7 +50,7 @@ BEGIN
 END $$;
 
 -- A COSTED pricing request of `sku_code` (quote rework 18/12, ADR-0022: a quote is sent only from one), as the
--- application writes it: confirmed, confirmed feasible (a producer of our own prints every method), costed at
+-- application writes it: confirmed, confirmed feasible (the demo warehouses print every method), costed at
 -- `unit_cost` a piece on one sheet with one break at 1 carton (no sheet when `unit_cost` is null). Ids: md5(k) the request, md5(k || ':line') its line,
 -- md5(k || ':sheet') its sheet. pg_temp.quoted(k) marks it QUOTED, as drawing a quote does.
 CREATE FUNCTION pg_temp.costed_request(k TEXT, sku_code TEXT, cartons INT, split INT[], unit_cost NUMERIC)
@@ -58,7 +58,6 @@ CREATE FUNCTION pg_temp.costed_request(k TEXT, sku_code TEXT, cartons INT, split
 DECLARE
     req UUID := md5(k)::uuid;
     req_line UUID := md5(k || ':line')::uuid;
-    maker UUID := md5('qa:costed-request:producer')::uuid;
     staff UUID := (SELECT id FROM identity.app_user ORDER BY id LIMIT 1);
     own product.customer_skus%ROWTYPE;
     unit_id UUID;
@@ -68,8 +67,6 @@ BEGIN
     SELECT * INTO own FROM product.customer_skus WHERE sku = sku_code;
     SELECT u.id, u.factor INTO unit_id, unit_factor FROM inventory.uom_conversions u
      WHERE u.variant_id = own.variant_id AND u.active ORDER BY u.factor DESC LIMIT 1;
-    INSERT INTO ordering.producer (id, code, name, channel, status, address)
-    VALUES (maker, 'QA-COSTED', 'QA xuong in', 'PDF', 'ACTIVE', 'KCN Tan Binh') ON CONFLICT DO NOTHING;
     INSERT INTO ordering.pricing_request (id, request_number, revision_no, root_id, customer_id, source, status,
         batch_count, delivery_recipient_name, delivery_phone, delivery_line1, delivery_ward_code, delivery_ward_name,
         delivery_province_code, delivery_province_name, delivery_country_code, confirmed_by, confirmed_at, route_due_at)

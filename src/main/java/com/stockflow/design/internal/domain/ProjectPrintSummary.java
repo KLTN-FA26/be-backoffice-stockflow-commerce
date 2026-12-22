@@ -10,7 +10,7 @@ import java.util.UUID;
  * What a design project asks of the printing, design by design, for the Production Coordinator (design-3d-print task
  * 3.8): which method and layout each design chose, how many colours the machine counted and how many were confirmed,
  * how much is flagged and which files are there - and the same summed by print method, so the coordinator sees at a
- * glance which producers the project will need. Read-only and descriptive: nothing is priced or refused on it.
+ * glance which print methods the project will need. Read-only and descriptive: nothing is priced or refused on it.
  *
  * <p>Where a design stands is told in the coordinator's terms ({@link Stage}), not as the raw status: a design in
  * {@code SALES_REVIEW} is waiting for Sales, not for the coordinator, and must not be counted as review work yet

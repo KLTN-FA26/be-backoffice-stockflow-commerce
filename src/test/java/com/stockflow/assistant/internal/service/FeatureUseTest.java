@@ -139,7 +139,7 @@ class FeatureUseTest {
     @Test
     @DisplayName("every feature key fits the table's check, and roles join in the enum's order")
     void keysAndRoles() {
-        assertThat(FeatureUse.KEYS).hasSize(14).allSatisfy(key ->
+        assertThat(FeatureUse.KEYS).hasSize(13).allSatisfy(key ->
                 assertThat(key).matches("^[a-z][a-z0-9]*(-[a-z0-9]+)*$").hasSizeLessThanOrEqualTo(40));
         assertThat(FeatureUse.roleOf(SALES_LEAD)).isEqualTo("SALES_STAFF+SALES_MANAGER")
                 .matches("^[A-Z][A-Z_]*(\\+[A-Z][A-Z_]*)*$");

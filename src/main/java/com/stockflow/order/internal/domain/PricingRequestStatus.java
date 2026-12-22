@@ -5,7 +5,7 @@ package com.stockflow.order.internal.domain;
  * {@code ordering.pricing_request_status_transition}).
  */
 public enum PricingRequestStatus {
-    /** Confirmed by Sales; the Production Coordinator chooses the warehouse and the producers. */
+    /** Confirmed by Sales; the Production Coordinator confirms the schedule can be met. */
     AWAITING_ROUTE,
     /** Routed; the Accountant enters one unit cost per line, freight included. */
     AWAITING_COST,

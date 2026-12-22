@@ -164,10 +164,8 @@ class QuotePlateFeeFullSetIntegrationTest {
     }
 
     private com.stockflow.order.api.PlateCostsBorne.PlateCostBorne borneRowOf(UUID set) {
-        UUID producer = jdbc.queryForObject("SELECT id FROM ordering.producer WHERE status = 'ACTIVE' ORDER BY code, "
-                + "id LIMIT 1", UUID.class);
         LocalDate today = LocalDate.now(ZoneId.of("Asia/Ho_Chi_Minh"));
-        tx.executeWithoutResult(s -> PlateSetRows.made(jdbc, set, producer, today));
+        tx.executeWithoutResult(s -> PlateSetRows.made(jdbc, set, com.stockflow.support.DemoData.WAREHOUSE_HCM, today));
         return borne.madeBetween(today, today).stream().filter(r -> r.plateSetId().equals(set)).findFirst()
                 .orElse(null);
     }

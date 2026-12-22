@@ -18,7 +18,7 @@ import java.util.stream.Stream;
 
 /**
  * {@link ProductionProgressCards} over the order module's own repositories (CHAT-HOP-DONG D11.4): plain reads, never
- * a lock - the chat's card listeners lock only their conversation. Customer-safe milestones only: no producer, no cost.
+ * a lock - the chat's card listeners lock only their conversation. Customer-safe milestones only: no cost.
  */
 @Component
 @Transactional(readOnly = true)

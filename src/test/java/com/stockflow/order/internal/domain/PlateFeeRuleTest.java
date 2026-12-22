@@ -144,7 +144,7 @@ class PlateFeeRuleTest {
                         List.of(retired(PlateRetiredKind.DAMAGED_OR_LOST_BY_WORKSHOP, true),
                                 notMade(PlateSetCause.REMAKE_WORKSHOP, 1_100_000)),
                         PlateFeeRule.Reason.COMPANY_BORNE, null),
-                Arguments.of("company: new plates at another producer than the keeper",
+                Arguments.of("company: new plates at another warehouse than the keeper",
                         List.of(inUse(), notMade(PlateSetCause.REMAKE_PRODUCER, 1_300_000)),
                         PlateFeeRule.Reason.COMPANY_BORNE, null),
                 Arguments.of("company: expired after the quote was agreed",

@@ -19,11 +19,9 @@ import com.stockflow.order.internal.domain.Order;
 import com.stockflow.order.internal.domain.OrderLine;
 import com.stockflow.order.internal.domain.OrderNumber;
 import com.stockflow.order.internal.domain.OrderRepository;
-import com.stockflow.order.internal.domain.Producer;
 import com.stockflow.order.internal.domain.ProductionOrder;
 import com.stockflow.order.internal.domain.ProductionOrderStatus;
 import com.stockflow.order.internal.service.OrderReleases;
-import com.stockflow.order.internal.service.ProducerService;
 import com.stockflow.order.internal.service.ProductionOrderService;
 import com.stockflow.order.internal.service.SalesContracts;
 import com.stockflow.order.internal.service.ShippingWarehouseService;
@@ -107,7 +105,6 @@ class AwaitingStockReceiptIntegrationTest {
 
     @Autowired GoodsReceipts receipts;
     @Autowired ProductionOrderService productionOrders;
-    @Autowired ProducerService producers;
     @Autowired SalesContracts contracts;
     @Autowired OrderService orders;
     @Autowired OrderRepository orderRepository;
@@ -126,7 +123,6 @@ class AwaitingStockReceiptIntegrationTest {
     private UUID clerk;
     private UUID customerId;
     private IssuedSku sku;
-    private Producer producer;
     private LocalDate today;
 
     @BeforeEach
@@ -153,8 +149,6 @@ class AwaitingStockReceiptIntegrationTest {
                     Identifiers.newId(), customerId);
         });
         sku = issueSku();
-        producer = producers.register("AR-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT),
-                new Producer.Details("Awaiting receipt workshop", null, null, null, Producer.Channel.PDF, 14, null));
         today = LocalDate.now(VIETNAM);
     }
 
@@ -206,6 +200,7 @@ class AwaitingStockReceiptIntegrationTest {
             jdbc.update("""
                     INSERT INTO warehouse.bin (id, level_id, location_id, code, x, y, width, length, rotation, type)
                     VALUES (?, ?, ?, 'A', 0, 0, 5, 1.2, 0, 'PALLET')""", Identifiers.newId(), level, location);
+            com.stockflow.support.WarehousePrints.everyMethod(jdbc, id);
         });
         return new Warehouse(id, code, receivingArea, bin);
     }
@@ -290,9 +285,9 @@ class AwaitingStockReceiptIntegrationTest {
 
     /** Drawn up, the sample waived with a reason (goods can be received while SENT): still a DRAFT. */
     private ProductionOrder draftWithoutSample(UUID orderId, int batch) {
-        ProductionOrder draft = productionOrders.drawUp(orderId, batch, producer.id(), coordinator);
+        ProductionOrder draft = productionOrders.drawUp(orderId, batch, coordinator);
         ProductionOrder waived = productionOrders.edit(draft.id(), draft.version(), new ProductionOrder.Draft(
-                draft.producerId(), draft.needByDate(), draft.note(), false,
+                draft.needByDate(), draft.note(), false,
                 "The customer approved the same print on paper", null));
         return waived;
     }
@@ -382,7 +377,7 @@ class AwaitingStockReceiptIntegrationTest {
     }
 
     /** The cancellation listener has handled the event: its publication is completed in the registry. */
-    /** {@code ProductionOrderStopped} published for the production order: what tells its producer (4A-3). */
+    /** {@code ProductionOrderStopped} published for the production order: what tells its warehouse. */
     private long stopsPublished(UUID productionOrderId) {
         return jdbc.queryForObject("""
                 SELECT count(*) FROM event_publication WHERE event_type = ? AND serialized_event LIKE ?""", Long.class,
@@ -501,7 +496,7 @@ class AwaitingStockReceiptIntegrationTest {
         assertThat(stopped.status()).isEqualTo(ProductionOrderStatus.CANCELLED);
         assertThat(jdbc.queryForMap("SELECT cancelled_by, cancellation_reason FROM ordering.production_order WHERE id = ?",
                 w.production().id())).containsEntry("cancelled_by", clerk);
-        assertThat(stopsPublished(w.production().id())).as("its producer is told to stop (17 §4.3 step 13)")
+        assertThat(stopsPublished(w.production().id())).as("its warehouse is told to stop (17 §4.3 step 13)")
                 .isPositive();
         assertThat(status(w.orderId())).isEqualTo(OrderStatus.CANCELLED);
     }
@@ -523,7 +518,7 @@ class AwaitingStockReceiptIntegrationTest {
         assertThat(closed.lines().getFirst().receivedCartons()).as("what arrived stays recorded").isEqualTo(3);
         assertThat(jdbc.queryForMap("SELECT closed_by FROM ordering.production_order WHERE id = ?",
                 w.production().id())).containsEntry("closed_by", clerk);
-        assertThat(stopsPublished(w.production().id())).as("its producer is told to deliver nothing more (step 12)")
+        assertThat(stopsPublished(w.production().id())).as("its warehouse is told nothing more is to come (step 12)")
                 .isPositive();
         assertThat(status(w.orderId())).isEqualTo(OrderStatus.CANCELLED);
         assertThat(printingStartedAt(w.orderId())).as("a cancelled order is left as it is").isNull();

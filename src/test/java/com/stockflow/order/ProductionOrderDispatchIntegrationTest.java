@@ -49,18 +49,9 @@ class ProductionOrderDispatchIntegrationTest extends ProductionOrderDispatchFixt
     // ---- scenarios --------------------------------------------------------------------------------------------------
 
     @Test
-    @DisplayName("the demo producers a slip names carry no demo wording (a capstone's papers must read as real)")
-    void demoProducersHavePlainNames() {
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.producer WHERE code LIKE 'DEMO-%'"
-                + " OR name ILIKE '%(demo)%'", Long.class)).isZero();
-        assertThat(jdbc.queryForList("SELECT code FROM ordering.producer WHERE code IN ('INDN', 'INLX')", String.class))
-                .containsExactlyInAnyOrder("INDN", "INLX");
-    }
-
-    @Test
     @DisplayName("17 §4.3 step 7: sent by the coordinator - the slip kept, the warehouse told, nothing mailed")
     void sendingSendsIt() throws Exception {
-        ProductionOrder sent = sent(producer);
+        ProductionOrder sent = sent();
 
         assertThat(sent.status()).isEqualTo(ProductionOrderStatus.SENT);
         Map<String, Object> slip = jdbc.queryForMap(
@@ -72,7 +63,7 @@ class ProductionOrderDispatchIntegrationTest extends ProductionOrderDispatchFixt
         try (PDDocument doc = Loader.loadPDF(pdf)) {
             String text = new PDFTextStripper().getText(doc);
             assertThat(text).contains("PHIẾU ĐẶT HÀNG SẢN XUẤT", sent.code(), seller.name(),
-                    "Cần hàng trước ngày", "Xưởng in thử", "Chị Lan - 0909123456 - " + producerEmail,
+                    "Cần hàng trước ngày",
                     "Warehouse " + a.code(), "7 Kho Street", "Thùng 600 x 400 x 350 mm");
             assertThat(text.replaceAll("\\s+", "")).as("codes may wrap in their column")
                     .contains(sku.sku(), sku.snapshotId().toString(), sku.checksum());
@@ -138,7 +129,7 @@ class ProductionOrderDispatchIntegrationTest extends ProductionOrderDispatchFixt
         UUID holder = holderOf("procurement-goods-receipts:CREATE");
         UUID bystander = holderOf("procurement-goods-receipts:READ");
 
-        ProductionOrder sent = sent(producer);
+        ProductionOrder sent = sent();
 
         String key = "production-order-sent:" + sent.id();
         Await.until("the permission holder is told", ASYNC, () -> jdbc.queryForObject(
@@ -153,7 +144,7 @@ class ProductionOrderDispatchIntegrationTest extends ProductionOrderDispatchFixt
     @Test
     @DisplayName("17 §4.3 step 13: a production order cancelled before it was sent publishes nothing")
     void cancelledBeforeSent() {
-        ProductionOrder draft = drafted(producer);
+        ProductionOrder draft = drafted();
 
         productionOrders.cancel(draft.id(), draft.version(), "Hàng đã có", coordinator);
 
@@ -166,7 +157,7 @@ class ProductionOrderDispatchIntegrationTest extends ProductionOrderDispatchFixt
     @Test
     @DisplayName("a slip drawn for a send that does not commit is deleted from the store")
     void unadoptedSlipIsDeleted() throws Exception {
-        ProductionOrder draft = drafted(producer);
+        ProductionOrder draft = drafted();
         String key;
         try (ProductionOrderDispatch.PreparedSlip slip = dispatch.prepareSlip(reread(draft.id()),
                 Instant.now())) {
@@ -184,7 +175,7 @@ class ProductionOrderDispatchIntegrationTest extends ProductionOrderDispatchFixt
     @Test
     @DisplayName("a stale send is refused before any slip is drawn, and sends nothing")
     void failedSendSendsNothing() {
-        ProductionOrder draft = drafted(producer);
+        ProductionOrder draft = drafted();
 
         assertThatThrownBy(() -> productionOrders.send(draft.id(), draft.version() - 1, coordinator))
                 .extracting(ProductionOrderDispatchIntegrationTest::code).isEqualTo(ErrorCode.OPTIMISTIC_LOCK);

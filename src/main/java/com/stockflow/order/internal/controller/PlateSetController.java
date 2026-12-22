@@ -98,7 +98,7 @@ class PlateSetController {
     /** "Chuyển khuôn sang". */
     @Schema(name = "PlateSetTransferRequest")
     record TransferRequest(@NotNull(message = "version is required") Long version,
-                           @NotNull(message = "producerId is required") UUID producerId,
+                           @NotNull(message = "warehouseId is required") UUID warehouseId,
                            @Size(max = 500, message = "note is at most 500 characters") String note) {
     }
 
@@ -192,13 +192,13 @@ class PlateSetController {
     }
 
     @PostMapping(BASE + "/{id}/transfer")
-    @Operation(summary = "Another active producer keeps the set. 404 PRODUCER_NOT_FOUND; 409 PRODUCER_INACTIVE, "
+    @Operation(summary = "Another active warehouse keeps the set. 404 WAREHOUSE_NOT_FOUND; 409 "
             + "PLATE_SET_STATE_INVALID, OPTIMISTIC_LOCK")
     @RequiresPermission(resource = OrderResources.PLATE_SETS, action = Action.UPDATE)
     public ApiResponse<PlateSetView> transfer(@PathVariable UUID id, @Valid @RequestBody TransferRequest request,
                                               @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
-        return ApiResponse.ok(plateSets.transfer(id, request.version(), request.producerId(), request.note(),
+        return ApiResponse.ok(plateSets.transfer(id, request.version(), request.warehouseId(), request.note(),
                 user.userId()));
     }
 

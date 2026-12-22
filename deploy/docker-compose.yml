@@ -169,7 +169,7 @@ services:
       DESIGN_PRINT_ICC_PROFILE: ${DESIGN_PRINT_ICC_PROFILE:-classpath:print/icc/ISOcoated_v2_eci.icc}
       DESIGN_PRINT_OUTPUT_CONDITION: ${DESIGN_PRINT_OUTPUT_CONDITION:-}
       DESIGN_PRINT_OUTPUT_INFO: ${DESIGN_PRINT_OUTPUT_INFO:-}
-      # Off until the customer mail phase of the business documents: no customer order mail, staff and producer
+      # Off until the customer mail phase of the business documents: no customer order mail, staff
       # mail and the portal invitation unchanged. Never true on a server holding copies of real customers.
       CUSTOMER_EMAIL_ENABLED: ${CUSTOMER_EMAIL_ENABLED:-false}
       # E-invoice mail to the buyer: on, since an issued invoice must reach the buyer (NĐ 254 Điều 12 khoản 3). It is

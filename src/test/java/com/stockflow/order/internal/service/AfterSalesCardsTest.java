@@ -12,7 +12,7 @@ import static org.mockito.Mockito.when;
 
 /**
  * The production progress card's milestones (CHAT-HOP-DONG D11.4): what the customer is told of a production order,
- * from its status and what arrived - never its producer or cost.
+ * from its status and what arrived - never its cost.
  */
 class AfterSalesCardsTest {
 

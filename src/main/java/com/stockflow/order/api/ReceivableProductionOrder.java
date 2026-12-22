@@ -16,15 +16,14 @@ import java.util.UUID;
  * order's status by name (17 §5.3).</p>
  */
 public record ReceivableProductionOrder(UUID id, String code, String status, boolean receivable,
-                                        String notReceivableReason, UUID receivingWarehouseId, UUID producerId,
-                                        String producerName, List<Line> lines, String notReceivableKey) {
+                                        String notReceivableReason, UUID receivingWarehouseId,
+                                        List<Line> lines, String notReceivableKey) {
 
     /** Without the reason's message key: the refusal reads the generic text. */
     public ReceivableProductionOrder(UUID id, String code, String status, boolean receivable,
-                                     String notReceivableReason, UUID receivingWarehouseId, UUID producerId,
-                                     String producerName, List<Line> lines) {
-        this(id, code, status, receivable, notReceivableReason, receivingWarehouseId, producerId, producerName, lines,
-                null);
+                                     String notReceivableReason, UUID receivingWarehouseId,
+                                     List<Line> lines) {
+        this(id, code, status, receivable, notReceivableReason, receivingWarehouseId, lines, null);
     }
 
     /**

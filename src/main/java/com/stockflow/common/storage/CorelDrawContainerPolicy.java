@@ -22,13 +22,13 @@ import java.util.zip.ZipFile;
  * {@code CDRDocument::isSupported} and {@code CDRDocument::parse} ask the structured input for
  * {@code "content/riffData.cdr"}, then {@code "content/root.dat"}, and support nothing else
  * (https://github.com/LibreOffice/libcdr/blob/master/src/lib/CDRDocument.cpp, read 2026-12-14). A file no importer
- * can open is no source file for the producer either. No CorelDRAW-written file was available to test against here,
+ * can open is no source file for the printer either. No CorelDRAW-written file was available to test against here,
  * so the list is the importer's, not a measurement.
  *
  * <p>Bounded: only the archive's central directory is read ({@link ZipFile} reads that and nothing else until asked),
  * never an entry's content, over a file the category already capped at 50 MB; an archive listing more entries than any
  * drawing has is refused rather than walked. An archive that does not parse is refused as not a CorelDRAW file - it
- * could not be opened by the producer either.</p>
+ * could not be opened by the printer either.</p>
  */
 final class CorelDrawContainerPolicy {
 

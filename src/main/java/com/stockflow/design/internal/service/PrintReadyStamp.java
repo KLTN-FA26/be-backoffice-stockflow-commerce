@@ -33,7 +33,7 @@ import org.springframework.util.ResourceUtils;
  * Stamps the design file a customer submitted (kltn-docs 12 §4.5; plan D3): each page is one print area, exactly
  * ({@link PrintFileGeometry}), so its TrimBox is the area, its BleedBox the area grown by the print method's bleed (the
  * area itself where the method has none; design-3d-print plan §10.0 N2), its CropBox the whole page, and it has no
- * ArtBox (PDF/X allows a page a TrimBox or an ArtBox, not both); the producer builds the press's file, die-line
+ * ArtBox (PDF/X allows a page a TrimBox or an ArtBox, not both); the printer builds the press's file, die-line
  * included, from it (kltn-docs 01 §4.10, owner decision 2026-12-01). It also carries the PDF/X-4 identification -
  * {@code GTS_PDFXVersion} in the
  * document information and in the XMP metadata, and {@code Trapped} set to {@code False} - and the PDF/X output intent ({@code GTS_PDFX}) of {@link PrintOutputIntentProperties}, which
@@ -48,7 +48,7 @@ import org.springframework.util.ResourceUtils;
  * ({@link PrintFileXmp}, BE-4), and the catalogue - the optional content groups of every element, the guide layer
  * off, a plastic cup's white underlay and its {@code White} separation - is saved as it was read (BE-5). No content
  * stream and no resource dictionary is touched: a page's Separation and DeviceN colour spaces, its spot inks and its
- * overprint reach the producer as the customer's file had them (task 4.1).</p>
+ * overprint reach the printer as the customer's file had them (task 4.1).</p>
  *
  * <p>The file is checked against the template first ({@link PrintFileGeometry}, as at submission): a file that does not
  * fit is refused rather than stamped with boxes that would cut it in the wrong place.</p>

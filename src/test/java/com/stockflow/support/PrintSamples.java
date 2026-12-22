@@ -19,7 +19,7 @@ import java.util.UUID;
 /**
  * Print samples for integration tests (4A-4): a photo the storage layer accepts, a customer's portal account (who
  * answers a sample, 13 BR-13), and a SENT production order taken into mass production the way production takes it -
- * the producer's acceptance, then the coordinator's start when no sample is to be approved, or round 1 and the
+ * its acceptance, then the coordinator's start when no sample is to be approved, or round 1 and the
  * customer's approval when one is. Nothing is written by SQL around the services: the database's rules on the rounds
  * ({@code tg_production_order_sample}) hold for the tests as they do for production.
  */
@@ -53,7 +53,7 @@ public final class PrintSamples {
     }
 
     /**
-     * {@code sent} accepted by its producer and in mass production: started by the coordinator when it has no print
+     * {@code sent} accepted and in mass production: started by the coordinator when it has no print
      * sample to approve, or through round 1 approved by {@code customerUser} when it has one.
      *
      * @return the production order as stored after it
@@ -67,7 +67,7 @@ public final class PrintSamples {
     }
 
     /**
-     * {@code accepted} (ACCEPTED by its producer) in mass production, as {@link #massPrinting} takes it from there: the
+     * {@code accepted} (ACCEPTED) in mass production, as {@link #massPrinting} takes it from there: the
      * coordinator's start, or round 1 approved by {@code customerUser}.
      *
      * @return the production order as stored after it

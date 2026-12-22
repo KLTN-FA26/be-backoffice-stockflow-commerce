@@ -8,14 +8,14 @@ import java.util.Locale;
 
 /**
  * What a design's source file is (design and print plan 2026-12-12, task 4.3; KE-HOACH §10 V22): the vector original of
- * the customer's artwork, which the producer separates colours from. Recognised by its extension <b>and</b> its first
+ * the customer's artwork, which the printer separates colours from. Recognised by its extension <b>and</b> its first
  * bytes together, and stored under the type this format assigns - never the browser's guess, which for these files is
  * unreliable: a CorelDRAW file arrives as {@code application/octet-stream} or with no type on most machines, an
  * Illustrator file as {@code application/postscript}, {@code application/pdf} or {@code application/illustrator}.
  * Stated again by {@code ck_design_source_file_type}.
  *
  * <p>The extension says what the customer means the file to be; the bytes say it can be that. A file whose bytes are of
- * another kind is refused rather than re-labelled: a PDF renamed {@code .cdr} would be saved by the producer as a
+ * another kind is refused rather than re-labelled: a PDF renamed {@code .cdr} would be saved by the printer as a
  * CorelDRAW file that does not open. The check is a signature, not a parse - the file is stored as it is, never
  * rendered, and only downloaded as an attachment.</p>
  */

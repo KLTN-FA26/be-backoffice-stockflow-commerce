@@ -15,7 +15,7 @@ import java.util.UUID;
  * three layers down.</p>
  *
  * <p>{@code pricingRequestId} (quote rework 18/12, D6): the pricing request the accepted quote was drawn from - the order
- * reads its route (warehouse, producers) from there, live; null for a quote of before. Each line names its request line
+ * reads its route (warehouse) from there, live; null for a quote of before. Each line names its request line
  * likewise ({@link Line#pricingRequestLineId}).</p>
  */
 public record PlaceOrderCommand(

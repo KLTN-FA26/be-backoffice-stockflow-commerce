@@ -16,6 +16,7 @@ import com.stockflow.order.internal.domain.PlateSetCause;
 import com.stockflow.order.internal.domain.QuoteStatus;
 import com.stockflow.order.internal.service.PlateSetService;
 import com.stockflow.order.internal.service.Quotes;
+import com.stockflow.support.DemoData;
 import com.stockflow.support.Await;
 import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.IntegrationTest;
@@ -129,11 +130,6 @@ class PlateFeeMakingsIntegrationTest {
         return jdbc.queryForObject("SELECT version FROM ordering.plate_set WHERE id = ?", Long.class, setId);
     }
 
-    private UUID producer() {
-        return jdbc.queryForObject("SELECT id FROM ordering.producer WHERE status = 'ACTIVE' ORDER BY code, id LIMIT 1",
-                UUID.class);
-    }
-
     private Quotes.Draft draft(String sku, List<Quotes.Fee> fees) {
         return new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null,
                 List.of(new Quotes.Line(sku, 3, List.of(new Quotes.Tier(2, new BigDecimal("3000"))))), null, fees);
@@ -195,7 +191,7 @@ class PlateFeeMakingsIntegrationTest {
 
         // Production of the order still printing goes on: the plates are made with no order paying for them.
         LocalDate today = LocalDate.now(VIETNAM);
-        tx.executeWithoutResult(s -> PlateSetRows.made(jdbc, set, producer(), today));
+        tx.executeWithoutResult(s -> PlateSetRows.made(jdbc, set, DemoData.WAREHOUSE_HCM, today));
         assertThat(borne.madeBetween(today, today)).filteredOn(r -> r.plateSetId().equals(set)).singleElement()
                 .satisfies(r -> {
                     assertThat(r.kind()).isEqualTo(PlateCostsBorne.Kind.NO_ORDER_CARRIES);
@@ -357,7 +353,7 @@ class PlateFeeMakingsIntegrationTest {
         UUID payer = converted(accepted(drafted(issued.sku(), List.of())));
         UUID other = converted(accepted(drafted(issued.sku(), List.of())));
         assertThat(feeOrderOf(set)).isEqualTo(payer);
-        tx.executeWithoutResult(s -> PlateSetRows.made(jdbc, set, producer(), LocalDate.now(VIETNAM).minusYears(5)));
+        tx.executeWithoutResult(s -> PlateSetRows.made(jdbc, set, DemoData.WAREHOUSE_HCM, LocalDate.now(VIETNAM).minusYears(5)));
         keepUntil(set, LocalDate.now(VIETNAM).minusDays(1));
         tx.executeWithoutResult(s -> jdbc.update("""
                 UPDATE ordering.quote SET sent_at = NOW() - INTERVAL '3 days' WHERE converted_order_id IN (?, ?)""",
@@ -497,7 +493,7 @@ class PlateFeeMakingsIntegrationTest {
         String madeFirst = newDesign();
         UUID madeSet = liveSetOf(madeFirst);
         UUID madeOrder = converted(accepted(draftedTwo(madeFirst, usableSku(), List.of())));
-        tx.executeWithoutResult(s -> PlateSetRows.made(jdbc, madeSet, producer(), LocalDate.now(VIETNAM)));
+        tx.executeWithoutResult(s -> PlateSetRows.made(jdbc, madeSet, DemoData.WAREHOUSE_HCM, LocalDate.now(VIETNAM)));
         assertThatThrownBy(() -> supplement(madeOrder, List.of(), List.of(lineOf(madeOrder, madeFirst))))
                 .as("drawn up after the plates were made: refused at once").satisfies(e -> {
                     assertThat(code(e)).isEqualTo(ErrorCode.QUOTE_SUPPLEMENT_PLATES_MADE);
@@ -509,7 +505,7 @@ class PlateFeeMakingsIntegrationTest {
         UUID orderId = converted(accepted(draftedTwo(taken, usableSku(), List.of())));
         Quotes.QuoteView off = supplement(orderId, List.of(), List.of(lineOf(orderId, taken)));
         Quotes.QuoteView sent = sendable().send(sales, off.id(), quotes.get(sales, off.id()).version());
-        tx.executeWithoutResult(s -> PlateSetRows.made(jdbc, set, producer(), LocalDate.now(VIETNAM)));
+        tx.executeWithoutResult(s -> PlateSetRows.made(jdbc, set, DemoData.WAREHOUSE_HCM, LocalDate.now(VIETNAM)));
 
         assertThatThrownBy(() -> quotes.accept(portal, sent.id(), new Quotes.Acceptance(quotes.get(portal, sent.id())
                 .version(), Map.of()))).as("made after the supplement was sent: applying it is refused")

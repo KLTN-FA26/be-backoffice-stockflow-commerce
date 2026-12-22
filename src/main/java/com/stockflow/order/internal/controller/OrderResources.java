@@ -115,26 +115,24 @@ public final class OrderResources {
     public static final String SHIPPING_WAREHOUSES = "sales-order-shipping-warehouses";
 
     /**
-     * 4A-1 (kltn-docs 17 §4.3): the producer catalogue - kept by the Production Coordinator (00 §2.1, 2026-11-07), read
-     * by the Sales Manager and the warehouse manager. Not by Sales since V20270130000100: which producer prints a
-     * customer's goods is kept from them ({@link #PRODUCTION_DISPATCH}), and the catalogue would tell them. A new code:
-     * the old {@code production-*} codes went with in-house production (V20261108000100).
+     * What each warehouse prints (owner 22/12, ADR-0023): READ for whoever plans or follows production, UPDATE for the
+     * Production Coordinator. It replaced the warehouse catalogue ({@code sales-warehouses}, V20270422000400).
      */
-    public static final String PRODUCERS = "sales-producers";
+    public static final String WAREHOUSE_PRINT_PROFILES = "warehouse-print-profiles";
 
     /**
      * 4A-2 (kltn-docs 17 §4.3): production orders - the Production Coordinator draws up, edits, sends, cancels and
      * closes (CREATE, UPDATE); nobody approves one since V20261213000200, which retired APPROVE; Sales, the Sales
-     * Manager and the warehouse manager read. A production order's slip, dispatch log and producer are
+     * Manager and the warehouse manager read. A production order's slip and dossier are
      * {@link #PRODUCTION_DISPATCH}, which Sales do not hold.
      */
     public static final String PRODUCTION_ORDERS = "production-orders";
 
     /**
-     * A production order's slip, its dispatch log and who its producer is (V20270130000100, declared by
+     * A production order's slip and dossier (V20270130000100, declared by
      * {@code ProductionDispatchResourceDeclaration}): every reader of {@link #PRODUCTION_ORDERS} but Sales - the
      * Production Coordinator, the Sales Manager, the warehouse manager (QUYET-DINH F4) and the administrator. Sales
-     * follow their customers' production without learning which producer prints it (B6).
+     * follow their customers' production without the print files.
      */
     public static final String PRODUCTION_DISPATCH = "production-dispatch";
 
@@ -292,10 +290,9 @@ public final class OrderResources {
 
     /**
      * The coordinator's step of pricing requests (owner 20/12; the code kept from the routing step it replaced): VIEW_PAGE
-     * and READ - the queue and the costing facts, which list every active producer and warehouse - for the Production
+     * and READ - the queue and the costing facts, which list every active warehouse - for the Production
      * Coordinator, the Accountant and the administrator; UPDATE (confirm feasible, return to Sales) for the Production
-     * Coordinator and the administrator. No Sales role holds it: Sales do not learn which producers print a customer's
-     * goods ({@link #PRODUCTION_DISPATCH}). Seeded by V20270421000700; declared by {@code PricingFeasibilityController}.
+     * Coordinator and the administrator. No Sales role holds it. Seeded by V20270421000700; declared by {@code PricingFeasibilityController}.
      */
     public static final String PRICING_ROUTES = "production-pricing-routes";
 }

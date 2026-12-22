@@ -2,7 +2,7 @@ package com.stockflow.product.api;
 
 /**
  * One printable surface of a customization template, in millimetres on the flat template: where the customer's artwork
- * may sit. No bleed and no safe margin - the producer adds what the press needs (kltn-docs 01 §4.10, owner decision
+ * may sit. No bleed and no safe margin - the printer adds what the press needs (kltn-docs 01 §4.10, owner decision
  * 2026-12-01).
  *
  * @param code         {@code BODY} (a cup's wall) or {@code FRONT}, {@code BACK}, {@code LEFT}, {@code RIGHT} (a bag)

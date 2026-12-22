@@ -104,7 +104,7 @@ class DelayAlertEvaluatorTest {
         @ParameterizedTest
         @EnumSource(value = ProductionOrderStatus.class,
                 names = {"DRAFT", "PENDING_APPROVAL", "SENT", "RECEIVED", "CANCELLED", "CLOSED"})
-        @DisplayName("not before the producer accepted, nor once received, cancelled or closed")
+        @DisplayName("not before it was accepted, nor once received, cancelled or closed")
         void notOutsideIt(ProductionOrderStatus status) {
             LocalDate needBy = TODAY.plusDays(10);
             assertThat(holding(production(status, needBy, needBy.plusDays(3))))
@@ -148,7 +148,7 @@ class DelayAlertEvaluatorTest {
         @EnumSource(value = ProductionOrderStatus.class,
                 names = {"SENT", "ACCEPTED", "SAMPLE_PENDING", "IN_PRODUCTION", "PARTIALLY_RECEIVED"})
         @DisplayName("holds from SENT to PARTIALLY_RECEIVED")
-        void holdsWhileWithTheProducer(ProductionOrderStatus status) {
+        void holdsWhileInPrinting(ProductionOrderStatus status) {
             assertThat(holding(production(status, TODAY.minusDays(3), null)))
                     .contains(condition(DelayAlertType.PRODUCTION_LATE));
         }
@@ -156,7 +156,7 @@ class DelayAlertEvaluatorTest {
         @ParameterizedTest
         @EnumSource(value = ProductionOrderStatus.class,
                 names = {"DRAFT", "PENDING_APPROVAL", "RECEIVED", "CANCELLED", "CLOSED"})
-        @DisplayName("never for one not with a producer, or no longer bringing anything")
+        @DisplayName("never for one not in printing, or no longer bringing anything")
         void notOutsideIt(ProductionOrderStatus status) {
             assertThat(holding(production(status, TODAY.minusDays(3), null)))
                     .doesNotContain(condition(DelayAlertType.PRODUCTION_LATE));
@@ -198,7 +198,7 @@ class DelayAlertEvaluatorTest {
         }
 
         @Test
-        @DisplayName("counts with the lead time given (B44: per producer, 14 by default)")
+        @DisplayName("counts with the lead time given (B44: per warehouse, 14 by default)")
         void leadTime() {
             LocalDate start = TODAY.plusDays(20);
             assertThat(holding(batch(1, false, start, start, true, true, 14)))

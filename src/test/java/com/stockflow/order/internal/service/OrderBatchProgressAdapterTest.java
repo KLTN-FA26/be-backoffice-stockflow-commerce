@@ -59,29 +59,29 @@ class OrderBatchProgressAdapterTest {
 
     @Test
     @DisplayName("SOAT-CODE-4 #2: production orders are counted by where each stands - one received says nothing of "
-            + "another still at its producer or a draft")
+            + "another still in printing or a draft")
     void productionOfABatch() {
         ProductionRow received = row("PO-1", "RECEIVED", 40, 40, null, T0.plusSeconds(100), T0.plusSeconds(200),
                 LocalDate.parse("2026-12-08"), T0);
-        ProductionRow atProducer = row("PO-2", "SENT", 5, 0, null, null, null, LocalDate.parse("2026-12-11"),
+        ProductionRow inPrinting = row("PO-2", "SENT", 5, 0, null, null, null, LocalDate.parse("2026-12-11"),
                 T0.plusSeconds(250));
-        OrderBatchProgress.Production both = OrderBatchProgressAdapter.production(List.of(received, atProducer));
+        OrderBatchProgress.Production both = OrderBatchProgressAdapter.production(List.of(received, inPrinting));
         assertThat(both.productionOrders()).isEqualTo(2);
         assertThat(both.finished()).isEqualTo(1);
-        assertThat(both.atProducer()).isEqualTo(1);
+        assertThat(both.inPrinting()).isEqualTo(1);
         assertThat(both.latestCode()).isEqualTo("PO-2");
-        assertThat(both.sentAt()).as("since the one at its producer was sent").isEqualTo(T0.plusSeconds(250));
+        assertThat(both.sentAt()).as("since the one in printing was sent").isEqualTo(T0.plusSeconds(250));
         assertThat(both.cartons()).isEqualTo(45);
         assertThat(both.receivedCartons()).isEqualTo(40);
-        assertThat(both.expectedCompletionDate()).as("of the one at its producer").isEqualTo(
+        assertThat(both.expectedCompletionDate()).as("of the one in printing").isEqualTo(
                 LocalDate.parse("2026-12-11"));
         assertThat(both.arrivedAt()).as("not all arrived").isNull();
         assertThat(both.receivedInFullAt()).isNull();
 
         ProductionRow draft = row("PO-3", "DRAFT", 5, 0, null, null, null, null, T0.plusSeconds(300));
-        OrderBatchProgress.Production withDraft = OrderBatchProgressAdapter.production(List.of(atProducer, draft));
+        OrderBatchProgress.Production withDraft = OrderBatchProgressAdapter.production(List.of(inPrinting, draft));
         assertThat(withDraft.drafts()).isEqualTo(1);
-        assertThat(withDraft.atProducer()).isEqualTo(1);
+        assertThat(withDraft.inPrinting()).isEqualTo(1);
 
         ProductionRow atDock = row("PO-2", "PARTIALLY_RECEIVED", 5, 2, T0.plusSeconds(400), T0.plusSeconds(400), null,
                 null, T0.plusSeconds(250));
@@ -92,7 +92,7 @@ class OrderBatchProgressAdapterTest {
 
         ProductionRow partlyBack = row("PO-2", "PARTIALLY_RECEIVED", 5, 2, null, T0.plusSeconds(400), null, null,
                 T0.plusSeconds(250));
-        assertThat(OrderBatchProgressAdapter.production(List.of(partlyBack)).atProducer())
+        assertThat(OrderBatchProgressAdapter.production(List.of(partlyBack)).inPrinting())
                 .as("received in part, nothing at the dock: the rest is still being made").isEqualTo(1);
 
         assertThat(OrderBatchProgressAdapter.production(List.of()).productionOrders()).isZero();

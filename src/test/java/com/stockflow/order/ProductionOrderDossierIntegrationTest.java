@@ -7,10 +7,10 @@ import com.stockflow.common.storage.FileCategory;
 import com.stockflow.common.storage.FileTransfers;
 import com.stockflow.common.storage.StoredFile;
 import com.stockflow.order.internal.domain.LinePrintMethods;
-import com.stockflow.order.internal.domain.Producer;
 import com.stockflow.order.internal.domain.ProductionOrder;
 import com.stockflow.order.internal.service.ProductionOrderDispatch;
 import com.stockflow.order.internal.service.ProductionOrderDispatch.DossierFileKind;
+import com.stockflow.support.WarehousePrints;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.ReferenceRows;
@@ -34,7 +34,6 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -44,7 +43,7 @@ import static org.mockito.Mockito.doAnswer;
 
 /**
  * Tasks 3.1, 3.3 and 3.4 of the design-3d-print plan against the real database: a production order's line reads what
- * its design snapshot was approved to be printed with - the producer's declared methods refuse a line they cannot print,
+ * its design snapshot was approved to be printed with - the warehouse's declared methods refuse a line they cannot print,
  * the slip states the method, layout, confirmed colours and inks - and staff are handed the whole dossier of the
  * design as one manifest of links, each file only when the design holds it and each checked against what was approved
  * before its link is issued.
@@ -73,28 +72,30 @@ class ProductionOrderDossierIntegrationTest extends ProductionOrderDispatchFixtu
                 Instant.now().plusSeconds(300))).when(files).viewLink(anyString());
     }
 
-    // ---- 3.1: the producer's capability reads the snapshot's method ------------------------------------------------
+    // ---- 3.1: the warehouse's capability reads the snapshot's method ------------------------------------------------
 
     @Test
-    @DisplayName("3.1: a line's print method is its snapshot's; a producer declaring only dry offset cannot make a "
+    @DisplayName("3.1: a line's print method is its snapshot's; a warehouse declaring only dry offset cannot print a "
             + "screen-printed line, one declaring screen can")
     void theCapabilityCheckReadsTheSnapshot() {
         assertThat(lineMethods.methodsOf(List.of(sku.snapshotId()))).containsExactly(Map.entry(sku.snapshotId(),
                 "SCREEN"));
 
-        Producer offsetOnly = producers.register(producerCode(), details(), Set.of(method("DRY_OFFSET")));
+        Warehouse prints = warehouse();
+        tx.executeWithoutResult(s -> WarehousePrints.only(jdbc, prints.id(), "DRY_OFFSET"));
         UUID order = confirmedOrder();
-        assertThatThrownBy(() -> productionOrders.drawUp(order, 1, offsetOnly.id(), coordinator))
-                .satisfies(e -> assertThat(code(e)).isEqualTo(ErrorCode.PRODUCER_PRINT_METHOD_NOT_DECLARED));
+        assertThatThrownBy(() -> shippingWarehouses.choose(order, prints.id(), coordinator))
+                .satisfies(e -> assertThat(code(e)).isEqualTo(ErrorCode.WAREHOUSE_CANNOT_PRINT));
 
-        Producer screen = producers.register(producerCode(), details(), Set.of(method("SCREEN"), method("DRY_OFFSET")));
-        ProductionOrder drafted = productionOrders.drawUp(order, 1, screen.id(), coordinator);
+        tx.executeWithoutResult(s -> WarehousePrints.only(jdbc, prints.id(), "SCREEN", "DRY_OFFSET"));
+        shippingWarehouses.choose(order, prints.id(), coordinator);
+        ProductionOrder drafted = productionOrders.drawUp(order, 1, coordinator);
         assertThat(drafted.lines()).extracting(ProductionOrder.Line::sku).containsExactly(sku.sku());
 
-        // Its producer stops declaring screen before it is sent: the send is refused, line by line.
-        producers.update(screen.id(), screen.version(), details(), null, Set.of(method("DRY_OFFSET")));
+        // It stops declaring screen before the order is sent: the send is refused, line by line.
+        tx.executeWithoutResult(s -> WarehousePrints.only(jdbc, prints.id(), "DRY_OFFSET"));
         assertThatThrownBy(() -> productionOrders.send(drafted.id(), drafted.version(), coordinator))
-                .satisfies(e -> assertThat(code(e)).isEqualTo(ErrorCode.PRODUCER_PRINT_METHOD_NOT_DECLARED));
+                .satisfies(e -> assertThat(code(e)).isEqualTo(ErrorCode.WAREHOUSE_CANNOT_PRINT));
     }
 
     // ---- 3.3: a design with its print file alone ------------------------------------------------------------------
@@ -102,7 +103,7 @@ class ProductionOrderDossierIntegrationTest extends ProductionOrderDispatchFixtu
     @Test
     @DisplayName("3.3: a design holding only its print file still goes out - its print stated, no other files")
     void aPrintFileAloneStillSends() throws Exception {
-        ProductionOrder sent = sent(producer);
+        ProductionOrder sent = sent();
 
         String slip = slipText(sent.id());
         assertThat(slip).contains("In: In lụa, một mặt, 2 màu (2 bản/khung)").doesNotContain("Mực:", "Duyệt vượt");
@@ -123,7 +124,7 @@ class ProductionOrderDossierIntegrationTest extends ProductionOrderDispatchFixtu
     @DisplayName("3.3, 3.4: a full design - its inks on the slip, and the dossier listing each of its files")
     void aFullDesignHandsOutItsWholeDossier() throws Exception {
         sku = issueFullSku();
-        ProductionOrder sent = sent(producer);
+        ProductionOrder sent = sent();
         UUID snapshot = sku.snapshotId();
 
         String slip = slipText(sent.id());
@@ -164,7 +165,7 @@ class ProductionOrderDossierIntegrationTest extends ProductionOrderDispatchFixtu
     @DisplayName("3.3, 3.4: a file of the dossier that no longer matches what was approved is never handed out")
     void aChangedFileIsRefusedEverywhere() throws Exception {
         sku = issueFullSku();
-        ProductionOrder sent = sent(producer);
+        ProductionOrder sent = sent();
 
         tamper(keys.get("TECHNICAL_SPEC"), FileCategory.DESIGN_RENDER);
         assertThatThrownBy(() -> dispatch.dossier(sent.id(), sent.lines().get(0).id()))
@@ -176,7 +177,7 @@ class ProductionOrderDossierIntegrationTest extends ProductionOrderDispatchFixtu
             + "never a 503")
     void aFileGoneFromTheStoreIsNamedNotAServerFault() throws Exception {
         sku = issueFullSku();
-        ProductionOrder sent = sent(producer);
+        ProductionOrder sent = sent();
 
         storage.delete(slipKey(sent.id()));
         storage.delete(keys.get("TECHNICAL_SPEC"));
@@ -199,16 +200,6 @@ class ProductionOrderDossierIntegrationTest extends ProductionOrderDispatchFixtu
     // ---- fixtures ---------------------------------------------------------------------------------------------------
 
     private UUID sourceFileId;
-
-    private static Producer.Details details() {
-        return new Producer.Details("Xưởng in thử", "Chị Lan", "0909123456",
-                "cap-" + UUID.randomUUID().toString().substring(0, 8) + "@xuong.example.vn", Producer.Channel.EMAIL, 14,
-                null);
-    }
-
-    private UUID method(String code) {
-        return jdbc.queryForObject("SELECT id FROM product.print_methods WHERE code = ?", UUID.class, code);
-    }
 
     private String slipText(UUID productionOrderId) throws Exception {
         try (PDDocument doc = Loader.loadPDF(bytes(slipKey(productionOrderId)))) {

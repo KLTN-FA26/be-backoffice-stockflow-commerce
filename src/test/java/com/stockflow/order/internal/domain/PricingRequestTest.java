@@ -175,7 +175,7 @@ class PricingRequestTest {
     }
 
     @Test
-    void aLineNoActiveProducerPrintsBlocksTheConfirmationNamingIt() {
+    void aLineNoActiveWarehousePrintsBlocksTheConfirmationNamingIt() {
         PricingRequest request = confirmed();
         PricingRequestLine second = request.lines().get(1);
 
@@ -183,7 +183,7 @@ class PricingRequestTest {
                 List.of(new PricingRequest.Unprintable(second.id(), "FLEXO")), COORDINATOR, BusinessHours.standard(), 8,
                 NOW))
                 .isInstanceOfSatisfying(BusinessException.class, e -> {
-                    assertThat(e.errorCode()).isEqualTo(ErrorCode.PRICING_REQUEST_NO_PRODUCER);
+                    assertThat(e.errorCode()).isEqualTo(ErrorCode.PRICING_REQUEST_NO_WAREHOUSE);
                     assertThat(e.details().get("lines")).isEqualTo(List.of(Map.of("lineId", second.id().toString(),
                             "lineNo", 2, "sku", "SKU-B", "methodCode", "FLEXO")));
                 });

@@ -594,7 +594,7 @@ class PermissionMatrixTest {
             // coming to their own warehouses (the reads filter by assigned warehouse); dispatch stays out of reach.
             Map.entry("production-orders:READ", Set.of(Role.PRODUCTION_COORDINATOR, Role.SALES_MANAGER,
                     Role.SALES_STAFF, Role.WAREHOUSE_MANAGER, Role.WAREHOUSE_STAFF, Role.SYSTEM_ADMIN)),
-            // V20270130000100 (B6, QUYET-DINH F4): a production order's slip, dispatch log and producer - every reader
+            // V20270130000100 (B6, QUYET-DINH F4): a production order's slip and acceptance note - every reader
             // of production orders but Sales.
             Map.entry("production-dispatch:READ", Set.of(Role.PRODUCTION_COORDINATOR, Role.SALES_MANAGER,
                     Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
@@ -609,11 +609,9 @@ class PermissionMatrixTest {
             // V20261209000400 (17 §3, BR-30): DELIVERY_LATE is listed to, and told to, those who follow delivery.
             Map.entry("delivery-delay-alerts:READ", Set.of(Role.SALES_MANAGER, Role.SALES_STAFF,
                     Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
-            // 4A-1, kltn-docs 17 §4.3 and 00 §2.1 (2026-11-07): the Production Coordinator keeps the producers. Sales
-            // no longer read the directory (V20270130000100): it would tell them what production-dispatch hides.
-            Map.entry("sales-producers:CREATE", Set.of(Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
-            Map.entry("sales-producers:UPDATE", Set.of(Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
-            Map.entry("sales-producers:READ", Set.of(Role.PRODUCTION_COORDINATOR, Role.SALES_MANAGER,
+            // V20270422000400 (owner 22/12): what each warehouse prints, kept by the Production Coordinator.
+            Map.entry("warehouse-print-profiles:UPDATE", Set.of(Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
+            Map.entry("warehouse-print-profiles:READ", Set.of(Role.PRODUCTION_COORDINATOR, Role.SALES_MANAGER,
                     Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
             Map.entry("fulfillment-delivery-outcomes:UPDATE", Set.of(Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
             Map.entry("fulfillment-delivery-outcomes:APPROVE", Set.of(Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
@@ -763,7 +761,7 @@ class PermissionMatrixTest {
             // sales-cost-requests:* went with the per-SKU cost requests (V20270421002100).
             // V20270421000700 (quote rework 18/12, owner 20/12): Sales confirm pricing requests; the coordinator
             // confirms the delivery schedule can be met (code kept: production-pricing-routes); the Accountant costs
-            // them, reading the producers able to print. No Sales role reads that page: it names the producers.
+            // them, reading the warehouses able to print. No Sales role reads that page.
             Map.entry("sales-pricing-requests:VIEW_PAGE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
                     Role.PRODUCTION_COORDINATOR, Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
             Map.entry("sales-pricing-requests:READ", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,

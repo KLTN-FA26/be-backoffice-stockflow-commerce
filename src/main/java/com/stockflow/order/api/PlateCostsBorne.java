@@ -18,7 +18,7 @@ public interface PlateCostsBorne {
 
     /** Why the company bears it. */
     enum Kind {
-        /** The set is the company's to make: the workshop's damage, another producer, an expired set's remake agreed. */
+        /** The set is the company's to make: the workshop's damage, another warehouse, an expired set's remake agreed. */
         COMPANY_BORNE,
         /** The customer's making, but no order carries its fee: given back by an order cancelled before production. */
         NO_ORDER_CARRIES,

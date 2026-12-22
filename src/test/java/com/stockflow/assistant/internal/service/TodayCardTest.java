@@ -194,14 +194,14 @@ class TodayCardTest {
         ResultTable.Table receipts = table(card, "receiptsToPutAway");
         Map<String, Object> receipt = receipts.rows().getFirst();
         assertThat(receipt.keySet()).containsExactlyElementsOf(receipts.columns());
-        assertThat(cell(receipt, "producerName").isNull()).as("left out of the tool's JSON, present in the row")
+        assertThat(cell(receipt, "productionOrderCode").isNull()).as("left out of the tool's JSON, present in the row")
                 .isTrue();
         assertThat(receipts.total()).isEqualTo(23);
         assertThat(receipts.columns()).doesNotContain("status", "closedAt");
 
         String written = applicationMapper().writeValueAsString(List.of(order, receipt));
         assertThat(written).as("as the endpoint writes it, null fields left out of objects")
-                .contains("\"total\":12960000.00", "\"producerName\":null",
+                .contains("\"total\":12960000.00", "\"productionOrderCode\":null",
                         "\"placedAt\":\"2026-10-28T09:15:00+07:00\"")
                 .doesNotContain("E+7", "E7");
     }
@@ -329,10 +329,10 @@ class TodayCardTest {
 
     private static FindGoodsReceiptsTool.Answer receipts(int total) {
         return new FindGoodsReceiptsTool.Answer(List.of(
-                new FindGoodsReceiptsTool.Row("GR-20261028-0001", "PRODUCTION", "LSX-20261020-0001", null, "HCM",
+                new FindGoodsReceiptsTool.Row("GR-20261028-0001", "RETURN", null, "HCM",
                         "IN_PUTAWAY", PLACED, PLACED.plusSeconds(600), null),
                 new FindGoodsReceiptsTool.Row("GR-20261028-0002", "PRODUCTION", "LSX-20261020-0002",
-                        "Xưởng in Bao Bì Việt", "HCM", "IN_PUTAWAY", PLACED, PLACED.plusSeconds(900), null)),
+                        "HCM", "IN_PUTAWAY", PLACED, PLACED.plusSeconds(900), null)),
                 total, total > 2);
     }
 

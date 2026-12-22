@@ -4,7 +4,7 @@
 --     and moves only by the edges of pricing_request_status_transition;
 --   - a line is the customer's ACTIVE SKU, on its snapshot and carton, split over the batches without an empty one;
 --   - the coordinator's confirmation (feasibility_confirmed_*, fingerprint, an optional note) is written once, with the
---     costing deadline, and only while every line's print method is printed by an ACTIVE producer; no producer and no
+--     costing deadline, and only while every line's print method is printed by one ACTIVE warehouse; no
 --     warehouse is stored;
 --   - a request's cost sheet has one break at 1 carton, one in force per SKU and request, beside the SKU's own.
 -- Rolled back at the end.
@@ -73,8 +73,7 @@ BEGIN
     RAISE NOTICE 'ok    %', label;
 END $$;
 
--- Three users, the demo SKU DO with its carton, an ACTIVE warehouse, and producers of our own that print every method
--- (declaring none): one with an address, one without.
+-- Three users, the demo SKU DO with its carton, and an ACTIVE warehouse; the demo warehouses print every method.
 CREATE TEMP TABLE qa_ref ON COMMIT DROP AS
 SELECT (SELECT id FROM identity.app_user ORDER BY id LIMIT 1) AS user_a,
        (SELECT id FROM identity.app_user ORDER BY id OFFSET 1 LIMIT 1) AS user_b,
@@ -85,20 +84,12 @@ SELECT (SELECT id FROM identity.app_user ORDER BY id LIMIT 1) AS user_a,
        (SELECT u.factor FROM inventory.uom_conversions u
          WHERE u.variant_id = s.variant_id AND u.active ORDER BY u.factor DESC LIMIT 1) AS factor,
        (SELECT id FROM warehouse.warehouse WHERE status = 'ACTIVE' ORDER BY id LIMIT 1) AS warehouse_id,
-       md5('qa-pr:producer')::uuid AS producer_id,
-       md5('qa-pr:producer-2')::uuid AS producer_2,
-       md5('qa-pr:producer-nowhere')::uuid AS producer_nowhere,
        (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS today
   FROM product.customer_skus s WHERE s.sku = 'LY-GIAY-DEMO-12OZ-DO';
 
 SELECT pg_temp.expect_true('R0 three users, the demo SKU DO with an active carton and an active warehouse exist',
     (SELECT user_c IS NOT NULL AND sku_id IS NOT NULL AND unit_id IS NOT NULL AND warehouse_id IS NOT NULL
        AND snapshot_id IS NOT NULL FROM qa_ref));
-
-INSERT INTO ordering.producer (id, code, name, channel, status, address)
-SELECT producer_id, 'QA-PR-1', 'QA xuong in 1', 'PDF', 'ACTIVE', 'KCN Tan Binh' FROM qa_ref
-UNION ALL SELECT producer_2, 'QA-PR-2', 'QA xuong in 2', 'PDF', 'ACTIVE', 'KCN Song Than' FROM qa_ref
-UNION ALL SELECT producer_nowhere, 'QA-PR-3', 'QA xuong khong dia chi', 'PDF', 'ACTIVE', NULL FROM qa_ref;
 
 -- A request of DO in one batch, as the application writes it at confirmation.
 CREATE FUNCTION pg_temp.request(id UUID, number TEXT, status TEXT, batches INT) RETURNS TEXT LANGUAGE sql AS $$
@@ -184,10 +175,12 @@ SELECT pg_temp.expect_fail('P15 confirmed with a blank note', 'ck_pricing_reques
     pg_temp.feasible('qa-pr:r1', '   '));
 SELECT pg_temp.expect_fail('P16 confirmed with no costing deadline', 'ck_pricing_request_feasibility',
     pg_temp.feasible('qa-pr:r1', NULL, cost_due => 'NULL'));
-SELECT pg_temp.expect_fail('P17 confirmed while no active producer prints DO''s method', 'tg_pricing_request_producible',
-    $q$ UPDATE ordering.producer SET status = 'INACTIVE' WHERE status = 'ACTIVE'; $q$
+SELECT pg_temp.expect_fail('P17 confirmed while no active warehouse prints DO''s method', 'tg_pricing_request_producible',
+    $q$ DELETE FROM ordering.warehouse_print_method m USING product.print_methods pm
+         WHERE pm.id = m.print_method_id AND pm.code = (SELECT p.print_method_code FROM design.design_snapshot p
+                                                         JOIN qa_ref r ON r.snapshot_id = p.id); $q$
     || pg_temp.feasible('qa-pr:r1', NULL));
-SELECT pg_temp.expect_ok('P18 confirmed feasible: AWAITING_COST, a note, no producer, no warehouse',
+SELECT pg_temp.expect_ok('P18 confirmed feasible: AWAITING_COST, a note, no warehouse',
     pg_temp.feasible('qa-pr:r1', 'Kip ca hai dot'));
 SELECT pg_temp.expect_fail('P18b the fingerprint rewritten', 'immutable once set', $q$
     UPDATE ordering.pricing_request SET fingerprint = repeat('b', 64) WHERE id = md5('qa-pr:r1')::uuid $q$);
@@ -244,11 +237,6 @@ SELECT pg_temp.expect_fail_any('P25 a sheet of origin ROUTE_CHANGE, gone with th
         origin, source_sheet_id, entered_by, entered_at, version, created_at, pricing_request_id)
     SELECT md5('qa-pr:sheet-rc')::uuid, r.sku_id, r.sku, r.customer_id, 'ACTIVE', r.today, r.today + 60,
            'ROUTE_CHANGE', md5('qa-pr:sheet-1')::uuid, r.user_c, NOW(), 0, NOW(), md5('qa-pr:r1')::uuid FROM qa_ref r $q$);
--- ---- the producer's address ---------------------------------------------------------------------------------------
-
-SELECT pg_temp.expect_fail('P37 a blank producer address', 'ck_producer_address', $q$
-    UPDATE ordering.producer SET address = '  ' WHERE id = md5('qa-pr:producer')::uuid $q$);
-
 -- ---- the client's key (V20270421001000) ----------------------------------------------------------------------------
 
 SELECT pg_temp.expect_ok('P38 a key names a request', $q$

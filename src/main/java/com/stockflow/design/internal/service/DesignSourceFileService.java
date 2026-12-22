@@ -59,7 +59,7 @@ public class DesignSourceFileService {
 
     /**
      * Source files a design holds: a logo's original in a few formats and a few revisions of it, few enough to list in
-     * one page and to attach to a producer's mail.
+     * one page.
      */
     static final int MAX_SOURCE_FILES = 20;
 

@@ -33,7 +33,7 @@ import java.util.stream.Collectors;
 
 /**
  * {@link ProductionOrderQueries} over {@code ordering.production_order}: one statement for a page of production orders
- * with their sales order number, batch number, producer and latest print sample round, one for their lines, and the
+ * with their sales order number, batch number and latest print sample round, one for their lines, and the
  * warehouse codes from {@link WarehouseDirectory} (another module's table: no cross-schema join).
  *
  * <p><b>Why not the screen's own list.</b> {@code ProductionOrderService.list} filters by one status and by ids; the
@@ -51,7 +51,7 @@ class ProductionOrderQueriesAdapter implements ProductionOrderQueries {
     private static final String SELECT = """
             SELECT p.id, p.code, p.status, p.sales_order_id, o.order_number, o.customer_id, b.seq AS batch_seq,
                    b.window_start AS batch_window_start, b.window_end AS batch_window_end,
-                   pr.name AS producer_name, pr.standard_lead_days, p.receiving_warehouse_id, p.need_by_date,
+                   p.receiving_warehouse_id, p.need_by_date,
                    p.expected_completion_date, p.sent_at, p.production_started_at, p.sample_approval_required,
                    (SELECT count(*) FROM ordering.production_order_sample_round c
                      WHERE c.production_order_id = p.id) AS sample_rounds,
@@ -59,7 +59,6 @@ class ProductionOrderQueriesAdapter implements ProductionOrderQueries {
                    s.answered_at AS sample_answered_at
               FROM ordering.production_order p
               JOIN ordering.customer_order o ON o.id = p.sales_order_id
-              JOIN ordering.producer pr ON pr.id = p.producer_id
               LEFT JOIN ordering.delivery_batch b ON b.id = p.delivery_batch_id
               LEFT JOIN LATERAL (SELECT r.round_no, r.result, r.opened_at, r.answered_at
                                    FROM ordering.production_order_sample_round r
@@ -88,7 +87,7 @@ class ProductionOrderQueriesAdapter implements ProductionOrderQueries {
                     + "ProductionOrderStatus.open");
         }
         // The follow-up list reads the delay alerts' rules on today's dates: their statuses must stay the same.
-        if (!Set.copyOf(WITH_PRODUCER_STATUSES).equals(com.stockflow.order.internal.domain.DelayAlertEvaluator
+        if (!Set.copyOf(IN_PRINTING_STATUSES).equals(com.stockflow.order.internal.domain.DelayAlertEvaluator
                 .LATE_STATUSES.stream().map(Enum::name).collect(Collectors.toSet()))
                 || !Set.copyOf(AT_RISK_STATUSES).equals(com.stockflow.order.internal.domain.DelayAlertEvaluator
                 .AT_RISK_STATUSES.stream().map(Enum::name).collect(Collectors.toSet()))) {
@@ -174,9 +173,9 @@ class ProductionOrderQueriesAdapter implements ProductionOrderQueries {
                 || (warehouseId != null && !allowed.get().contains(warehouseId)))) {
             return PageResponse.of(List.of(), 0, limit, 0);
         }
-        MapSqlParameterSource parameters = new MapSqlParameterSource("withProducer", WITH_PRODUCER_STATUSES)
+        MapSqlParameterSource parameters = new MapSqlParameterSource("inPrinting", IN_PRINTING_STATUSES)
                 .addValue("atRisk", AT_RISK_STATUSES).addValue("today", today);
-        List<String> predicates = new ArrayList<>(List.of("p.status IN (:withProducer)"));
+        List<String> predicates = new ArrayList<>(List.of("p.status IN (:inPrinting)"));
         String due = "";
         if (dueWithinDays != null) {
             due = " OR COALESCE(p.expected_completion_date, p.need_by_date) <= :dueBy";
@@ -201,7 +200,7 @@ class ProductionOrderQueriesAdapter implements ProductionOrderQueries {
         return PageResponse.of(rows, 0, limit, total == null ? 0 : total);
     }
 
-    /** At risk, in SQL: the producer's day is after the need-by day, for an order the producer accepted. */
+    /** At risk, in SQL: the expected completion day is after the need-by day, for an accepted order. */
     private static final String AT_RISK = "p.status IN (:atRisk) AND p.expected_completion_date > p.need_by_date";
 
     /** {@code DelayAlertEvaluator.AT_RISK_STATUSES}, by name. */
@@ -214,14 +213,14 @@ class ProductionOrderQueriesAdapter implements ProductionOrderQueries {
      */
     static FollowUpReason reasonOf(String status, LocalDate needBy, LocalDate expected, LocalDate today,
                                    Integer dueWithinDays) {
-        if (!WITH_PRODUCER_STATUSES.contains(status)) {
+        if (!IN_PRINTING_STATUSES.contains(status)) {
             return FollowUpReason.NONE;
         }
         if (needBy != null && needBy.isBefore(today)) {
             return FollowUpReason.LATE;
         }
         if (expected != null && expected.isBefore(today)) {
-            return FollowUpReason.PRODUCER_OVERDUE;
+            return FollowUpReason.PRINTING_OVERDUE;
         }
         if (AT_RISK_STATUSES.contains(status) && expected != null && needBy != null && expected.isAfter(needBy)) {
             return FollowUpReason.AT_RISK;
@@ -233,11 +232,11 @@ class ProductionOrderQueriesAdapter implements ProductionOrderQueries {
         return FollowUpReason.NONE;
     }
 
-    /** Days past the day a LATE or PRODUCER_OVERDUE reason counts from; null for any other reason. */
+    /** Days past the day a LATE or PRINTING_OVERDUE reason counts from; null for any other reason. */
     static Integer daysLate(FollowUpReason reason, LocalDate needBy, LocalDate expected, LocalDate today) {
         return switch (reason) {
             case LATE -> (int) java.time.temporal.ChronoUnit.DAYS.between(needBy, today);
-            case PRODUCER_OVERDUE -> (int) java.time.temporal.ChronoUnit.DAYS.between(expected, today);
+            case PRINTING_OVERDUE -> (int) java.time.temporal.ChronoUnit.DAYS.between(expected, today);
             default -> null;
         };
     }
@@ -297,7 +296,7 @@ class ProductionOrderQueriesAdapter implements ProductionOrderQueries {
 
     /** One production order as the first statement reads it, before its lines and warehouse code are added. */
     private record Head(UUID id, String code, String status, UUID salesOrderId, String salesOrderNumber,
-                        Integer batchSeq, String producerName, int producerLeadDays, UUID warehouseId,
+                        Integer batchSeq, UUID warehouseId,
                         LocalDate needByDate, LocalDate expectedCompletionDate, Instant sentAt,
                         Instant productionStartedAt, boolean sampleApprovalRequired, int sampleRounds,
                         SampleRound latest, UUID customerId, LocalDate windowStart, LocalDate windowEnd) {
@@ -306,8 +305,8 @@ class ProductionOrderQueriesAdapter implements ProductionOrderQueries {
             Integer roundNo = rs.getObject("sample_round_no", Integer.class);
             return new Head(rs.getObject("id", UUID.class), rs.getString("code"), rs.getString("status"),
                     rs.getObject("sales_order_id", UUID.class), rs.getString("order_number"),
-                    rs.getObject("batch_seq", Integer.class), rs.getString("producer_name"),
-                    rs.getInt("standard_lead_days"), rs.getObject("receiving_warehouse_id", UUID.class),
+                    rs.getObject("batch_seq", Integer.class),
+                    rs.getObject("receiving_warehouse_id", UUID.class),
                     rs.getObject("need_by_date", LocalDate.class),
                     rs.getObject("expected_completion_date", LocalDate.class), instant(rs.getTimestamp("sent_at")),
                     instant(rs.getTimestamp("production_started_at")), rs.getBoolean("sample_approval_required"),
@@ -320,8 +319,8 @@ class ProductionOrderQueriesAdapter implements ProductionOrderQueries {
         }
 
         ProductionOrderRow row(String warehouseCode, List<Line> lines) {
-            return new ProductionOrderRow(id, code, status, salesOrderId, salesOrderNumber, batchSeq, producerName,
-                    producerLeadDays, warehouseCode, needByDate, expectedCompletionDate, sentAt, productionStartedAt,
+            return new ProductionOrderRow(id, code, status, salesOrderId, salesOrderNumber, batchSeq,
+                    warehouseCode, needByDate, expectedCompletionDate, sentAt, productionStartedAt,
                     sampleApprovalRequired, sampleRounds, latest, lines);
         }
     }

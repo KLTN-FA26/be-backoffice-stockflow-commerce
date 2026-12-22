@@ -20,8 +20,8 @@ What it creates (see README.md for the details):
 Each order goes through the real flow, so the data is what the application itself leaves behind:
   quote (Sales) -> sent -> accepted (the CUSTOMER's own login) -> converted to an order -> contract drawn up, sent,
   signed -> instalment on signing paid by a payment receipt (Accounting) -> order CONFIRMED -> shipping warehouse chosen
-  (Sales; stock held) -> for the cartons missing: production order (Production Coordinator) -> sent to its
-  producer by the coordinator (no approval step since 2026-11-20) -> goods receipt of the cartons -> putaway into bins -> the held
+  (Production Coordinator; stock held) -> for the cartons missing: production order (Production Coordinator) -> sent to that
+  warehouse by the coordinator (no approval step since 2026-11-20) -> goods receipt of the cartons -> putaway into bins -> the held
   stock now covers the order.
   SPARE  for each D23 order a "spare" order of the same customer and SKU (1 carton by default, --spare-cartons N, 0 = none)
        goes through the same flow and is then cancelled by Sales: its cartons stay in the bins and are free again, so
@@ -632,7 +632,7 @@ class DemoOrder:
         "pay_signing": "record the payment receipt of the instalment on signing (Accounting)",
         "choose_warehouse": "choose the shipping warehouse (stock is held there)",
         "draw_production_order": "draw up the production order for the missing cartons (Production Coordinator)",
-        "send_production_order": "send the production order to its producer (Production Coordinator, no approval)",
+        "send_production_order": "send the production order to its warehouse (Production Coordinator, no approval)",
         "receive_goods": "receive the cartons against the production order (goods receipt)",
         "put_away": "put the received cartons away into bins (the order's hold completes)",
         "assign_chat": "hand the customer's open chat conversation(s) to their Sales owner (Sales Manager / admin account)",
@@ -931,18 +931,13 @@ class DemoOrder:
 
     def do_choose_warehouse(self):
         wh = self.run.warehouse()
-        self.sales().call("PUT", "/orders/%s/shipping-warehouse" % self.order_id, {"warehouseId": wh["id"]})
+        self.run.actor("coordinator").call("PUT", "/orders/%s/shipping-warehouse" % self.order_id, {"warehouseId": wh["id"]})
 
     def do_draw_production_order(self):
         if self.po_exists():
             self.drawn_for_shortage += 1
-        producers = self.run.actor("coordinator").data("/producers", {"size": 100})["items"]
-        active = [p for p in producers if p["status"] == "ACTIVE"]
-        if not active:
-            raise Fatal("no ACTIVE producer to send the production order to")
         coordinator = self.run.actor("coordinator")
-        coordinator.call("POST", "/production-orders", {"salesOrderId": self.order_id, "deliveryBatchSeq": 1,
-                                                        "producerId": active[0]["id"]})
+        coordinator.call("POST", "/production-orders", {"salesOrderId": self.order_id, "deliveryBatchSeq": 1})
 
     def po_exists(self):
         """True when this order already had a production order (so this one is the extra one for a shortfall)."""

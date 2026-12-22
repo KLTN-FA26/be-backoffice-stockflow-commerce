@@ -25,7 +25,7 @@ import java.util.Set;
  * the wall is straight); a bag has four sides, {@code FRONT} and {@code BACK} as wide as the bag, {@code LEFT} and
  * {@code RIGHT} as deep as its gusset, all as tall as the bag less its top fold. Accepting a shape from the client would
  * let the stored outline disagree with the geometry the browser and the preflight compute from the same model. An area
- * is where the customer's artwork may sit and nothing more: no bleed, no safe margin, no glue flap - the producer adds
+ * is where the customer's artwork may sit and nothing more: no bleed, no safe margin, no glue flap - the printer adds
  * what the press needs (kltn-docs 01 §4.10, owner decision 2026-12-01).</p>
  *
  * <p>Pure and stateless; every refusal but a font the studio does not offer ({@code VALIDATION_FAILED}, the contract

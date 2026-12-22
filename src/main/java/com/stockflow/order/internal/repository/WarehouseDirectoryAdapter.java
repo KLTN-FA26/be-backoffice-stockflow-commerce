@@ -25,12 +25,23 @@ class WarehouseDirectoryAdapter implements WarehouseDirectory {
 
     @Override
     public Optional<Warehouse> find(UUID warehouseId) {
-        return warehouses.findWarehouse(warehouseId).map(w -> new Warehouse(w.id(), w.prefix(), w.name()));
+        return warehouses.findWarehouse(warehouseId).map(WarehouseDirectoryAdapter::of);
+    }
+
+    @Override
+    public java.util.Map<UUID, Warehouse> findAll(java.util.Collection<UUID> warehouseIds) {
+        java.util.Map<UUID, Warehouse> found = new java.util.HashMap<>();
+        warehouses.findWarehouses(warehouseIds).forEach((id, w) -> found.put(id, of(w)));
+        return found;
+    }
+
+    private static Warehouse of(WarehouseView w) {
+        return new Warehouse(w.id(), w.prefix(), w.name());
     }
 
     @Override
     public java.util.List<Warehouse> active() {
-        return warehouses.activeWarehouses().stream().map(w -> new Warehouse(w.id(), w.prefix(), w.name())).toList();
+        return warehouses.activeWarehouses().stream().map(WarehouseDirectoryAdapter::of).toList();
     }
 
     @Override

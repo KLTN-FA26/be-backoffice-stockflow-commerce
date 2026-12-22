@@ -50,9 +50,9 @@ public class OrderProgressService {
      *
      * @param at          DONE: when it was done (null when its own fact is missing); CURRENT: since when it waits, when
      *                    known
-     * @param expectedAt  the day it is expected (a due day, a producer's expected completion, the window's end)
+     * @param expectedAt  the day it is expected (a due day, an expected completion, the window's end)
      * @param holder      CURRENT only: role {@code SALES}, {@code SALES_MANAGER}, {@code ACCOUNTANT}, {@code CUSTOMER},
-     *                    {@code PRODUCTION_COORDINATOR}, {@code PRODUCER}, {@code WAREHOUSE} or {@code DRIVER}, and
+     *                    {@code PRODUCTION_COORDINATOR}, {@code WAREHOUSE} or {@code DRIVER}, and
      *                    the person's name when one is named (picker, checker, driver)
      * @param stuckReason at most one per batch, on the step it stops: {@code HOLD_<reason>} for the order's hold, else
      *                    the step's own ({@code SHIPPING_WAREHOUSE_NOT_CHOSEN}, {@code PRODUCTION_CLOSED_SHORT},

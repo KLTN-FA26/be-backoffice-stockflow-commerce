@@ -820,7 +820,7 @@ public class DocumentCards {
     /**
      * D11.4 [OWNER] O9: a production order's progress - sent, sample rounds, approved, delayed, goods received,
      * stopped - on one card about the production order: acted once everything arrived, closed when stopped. Customer-safe
-     * milestones only: no producer, no cost (17 BR-36).
+     * milestones only: no cost (17 BR-36).
      */
     public void productionProgressChanged(UUID productionOrderId) {
         if (productionOrderId == null) {

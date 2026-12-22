@@ -86,7 +86,7 @@ class QuoteRequestProgressIntegrationTest {
     private UUID address;
     private UUID coordinator;
     private UUID accountant;
-    private UUID producer;
+    private UUID warehouse;
 
     @BeforeEach
     void setUp() {
@@ -103,7 +103,7 @@ class QuoteRequestProgressIntegrationTest {
         StaffFixtures staff = new StaffFixtures(jdbc, tx, entityManager);
         coordinator = staff.staff("PRODUCTION_COORDINATOR");
         accountant = staff.staff("ACCOUNTANT");
-        producer = new PricingRequests(pricingRequests, sheets, tx, jdbc, entityManager).producer();
+        warehouse = new PricingRequests(pricingRequests, sheets, tx, jdbc, entityManager).printingWarehouse();
     }
 
     @Test

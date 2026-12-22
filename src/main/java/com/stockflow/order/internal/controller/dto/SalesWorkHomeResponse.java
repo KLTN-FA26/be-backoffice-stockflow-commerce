@@ -53,7 +53,7 @@ public record SalesWorkHomeResponse(
             UUID customerId,
             String customerName,
             String customerCode,
-            @Schema(description = "ROUTING (the coordinator chooses the warehouse and producers) or COSTING (the "
+            @Schema(description = "ROUTING (the coordinator confirms the schedule) or COSTING (the "
                     + "Accountant enters the costs)") String step,
             @Schema(description = "Code of the role that holds the step: the production coordinator's for ROUTING, "
                     + "the accountant's for COSTING") String holderRole,

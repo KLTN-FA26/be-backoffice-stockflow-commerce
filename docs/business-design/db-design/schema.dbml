@@ -27,6 +27,22 @@ Enum product.print_areas_code {
   RIGHT
 }
 
+Enum product.print_materials_shape {
+  CUP
+  BAG
+}
+
+Enum product.print_materials_status {
+  ACTIVE
+  INACTIVE
+}
+
+Enum product.print_materials_tone {
+  WHITE
+  DARK
+  OTHER
+}
+
 Enum product.print_method_rules_print_layout {
   ONE_SIDE
   TWO_SIDES
@@ -93,6 +109,7 @@ Enum product.print_rule_changes_tier {
   MATRIX_CELL
   VARIANT_RULE
   VARIANT_TYPE
+  MATERIAL
 }
 
 Enum product.print_variant_rules_print_layout {
@@ -565,16 +582,6 @@ Enum ordering.pricing_request_status {
   RETURNED
   CANCELLED
   SUPERSEDED
-}
-
-Enum ordering.producer_channel {
-  EMAIL
-  PDF
-}
-
-Enum ordering.producer_status {
-  ACTIVE
-  INACTIVE
 }
 
 Enum ordering.production_order_kind {
@@ -1794,6 +1801,25 @@ Table product.print_areas [headercolor: #2E86AB] {
   }
 }
 
+Table product.print_materials [headercolor: #2E86AB] {
+  id               uuid [pk]
+  code             varchar(32) [not null, unique]
+  name             varchar(100) [not null]
+  shape            product.print_materials_shape [not null]
+  tone             product.print_materials_tone [not null]
+  customer_note    varchar(300)
+  status           product.print_materials_status [not null, default: 'ACTIVE']
+  sort_order       int [not null, default: 0]
+  version          bigint [not null, default: 0]
+  created_at       timestamptz [not null, default: `now()`]
+  created_by       varchar(100)
+  last_modified_at timestamptz
+  last_modified_by varchar(100)
+  indexes {
+    (code, shape) [unique]
+  }
+}
+
 Table product.print_method_rules [headercolor: #2E86AB] {
   id                    uuid [pk]
   print_method_id       uuid [not null]
@@ -1894,6 +1920,7 @@ Table product.print_rule_changes [headercolor: #2E86AB] {
   changed_by            uuid [not null]
   changed_at            timestamptz [not null]
   created_at            timestamptz [not null, default: `now()`]
+  print_material_id     uuid
 }
 
 Table product.print_variant_rules [headercolor: #2E86AB] {
@@ -3478,7 +3505,7 @@ Table ordering.plate_set [headercolor: #C0392B] {
   origin_snapshot_id   uuid
   based_on_set_id      uuid
   status               varchar(16) [not null]
-  holder_producer_id   uuid
+  holder_warehouse_id  uuid
   made_on              date
   extended_until       date
   extended_units       bigint
@@ -3673,44 +3700,12 @@ Table ordering.pricing_request_status_transition [headercolor: #C0392B] {
   }
 }
 
-Table ordering.producer [headercolor: #C0392B] {
-  id                 uuid [pk]
-  code               varchar(32) [not null, unique]
-  name               varchar(200) [not null]
-  contact_name       varchar(200)
-  contact_phone      varchar(32)
-  email              varchar(254)
-  channel            ordering.producer_channel [not null]
-  standard_lead_days int [not null, default: 14]
-  status             ordering.producer_status [not null, default: 'ACTIVE']
-  note               varchar(500)
-  version            bigint [not null, default: 0]
-  created_at         timestamptz [not null, default: `now()`]
-  created_by         varchar(100)
-  last_modified_at   timestamptz
-  last_modified_by   varchar(100)
-  address            varchar(500)
-  latitude           decimal(9,6)
-  longitude          decimal(9,6)
-}
-
-Table ordering.producer_print_method [headercolor: #C0392B] {
-  producer_id        uuid [not null]
-  print_method_id    uuid [not null]
-  min_order_quantity int
-  lead_time_days     int
-  indexes {
-    (producer_id, print_method_id) [pk]
-  }
-}
-
 Table ordering.production_order [headercolor: #C0392B] {
   id                           uuid [pk]
   code                         varchar(32) [not null, unique]
   sales_order_id               uuid [not null]
   delivery_batch_id            uuid [not null]
   customer_id                  uuid [not null]
-  producer_id                  uuid [not null]
   receiving_warehouse_id       uuid [not null]
   need_by_date                 date [not null]
   status                       ordering.production_order_status [not null]
@@ -3908,6 +3903,16 @@ Table ordering.quote [headercolor: #C0392B] {
   requoted_from_quote_id   uuid
   requoted_from_order_id   uuid
   pricing_request_id       uuid
+}
+
+Table ordering.quote_expiry_reminder [headercolor: #C0392B] {
+  quote_id    uuid [not null]
+  revision    int [not null]
+  valid_until timestamptz [not null]
+  reminded_at timestamptz [not null]
+  indexes {
+    (quote_id, revision) [pk]
+  }
 }
 
 Table ordering.quote_fee_line [headercolor: #C0392B] {
@@ -4442,6 +4447,26 @@ Table ordering.tax_rate_period [headercolor: #C0392B] {
   created_by varchar(100)
 }
 
+Table ordering.warehouse_print_method [headercolor: #C0392B] {
+  warehouse_id       uuid [not null]
+  print_method_id    uuid [not null]
+  min_order_quantity int
+  lead_time_days     int
+  indexes {
+    (warehouse_id, print_method_id) [pk]
+  }
+}
+
+Table ordering.warehouse_print_profile [headercolor: #C0392B] {
+  warehouse_id       uuid [pk]
+  standard_lead_days int [not null, default: 14]
+  version            bigint [not null, default: 0]
+  created_at         timestamptz [not null]
+  created_by         varchar(100)
+  last_modified_at   timestamptz
+  last_modified_by   varchar(100)
+}
+
 // =============================================================================
 // SCHEMA: customer
 // =============================================================================
@@ -4515,6 +4540,22 @@ Table customer.customer_change_history [headercolor: #D68910] {
   changed_by  uuid
   changed_at  timestamptz [not null]
   created_at  timestamptz [not null, default: `now()`]
+}
+
+Table customer.customer_contact [headercolor: #D68910] {
+  id               uuid [pk]
+  customer_id      uuid [not null]
+  full_name        varchar(200) [not null]
+  job_title        varchar(100)
+  phone            varchar(32)
+  email            varchar(320)
+  note             varchar(1000)
+  is_primary       boolean [not null, default: false]
+  version          bigint [not null, default: 0]
+  created_at       timestamptz [not null, default: `now()`]
+  created_by       varchar(100)
+  last_modified_at timestamptz
+  last_modified_by varchar(100)
 }
 
 Table customer.customer_legal_profile [headercolor: #D68910] {
@@ -7049,6 +7090,21 @@ Table identity.app_user [headercolor: #5A6ACF] {
   temporary_password_set_at timestamptz
 }
 
+Table identity.password_reset_link [headercolor: #5A6ACF] {
+  id               uuid [pk]
+  user_id          uuid [not null]
+  token_digest     character(64) [not null, unique]
+  issued_at        timestamptz [not null]
+  expires_at       timestamptz [not null]
+  consumed_at      timestamptz
+  revoked_at       timestamptz
+  version          bigint [not null, default: 0]
+  created_at       timestamptz [not null, default: `now()`]
+  created_by       varchar(100)
+  last_modified_at timestamptz
+  last_modified_by varchar(100)
+}
+
 Table identity.permission [headercolor: #5A6ACF] {
   id               uuid [pk]
   code             varchar(128) [not null, unique]
@@ -7261,6 +7317,7 @@ Ref: product.media.variant_id > product.variants.id [delete: cascade]
 Ref: product.print_areas.template_id > product.customization_templates.id [delete: cascade]
 Ref: product.print_method_rules.print_method_id > product.print_methods.id [delete: cascade]
 Ref: product.print_method_rules.(print_product_type_id, shape) > product.print_product_types.(id, shape) [delete: restrict]
+Ref: product.print_product_type_materials.(material, shape) > product.print_materials.(code, shape)
 Ref: product.print_product_type_materials.(print_product_type_id, shape, type_status) > product.print_product_types.(id, shape, status) [delete: cascade]
 Ref: product.print_rule_changes.changed_by > identity.app_user.id
 Ref: product.print_variant_rules.print_method_id > product.print_methods.id [delete: restrict]
@@ -7523,13 +7580,13 @@ Ref: ordering.plate_set.borne_for_order_id > ordering.customer_order.id [delete:
 Ref: ordering.plate_set.borne_for_quote_id > ordering.quote.id [delete: restrict]
 Ref: ordering.plate_set.entered_by > identity.app_user.id
 Ref: ordering.plate_set.fee_order_id > ordering.customer_order.id [delete: restrict]
-Ref: ordering.plate_set.holder_producer_id > ordering.producer.id [delete: restrict]
+Ref: ordering.plate_set.holder_warehouse_id > warehouse.warehouse.id [delete: restrict]
 Ref: ordering.plate_set.method_code > product.print_methods.code [delete: restrict]
 Ref: ordering.plate_set.origin_snapshot_id > design.design_snapshot.id [delete: restrict]
 Ref: ordering.plate_set.retired_by > identity.app_user.id
 Ref: ordering.plate_set_change.changed_by > identity.app_user.id
-Ref: ordering.plate_set_change.holder_after > ordering.producer.id
-Ref: ordering.plate_set_change.holder_before > ordering.producer.id
+Ref: ordering.plate_set_change.holder_after > warehouse.warehouse.id
+Ref: ordering.plate_set_change.holder_before > warehouse.warehouse.id
 Ref: ordering.plate_set_expiry_notice.plate_set_id > ordering.plate_set.id [delete: cascade]
 Ref: ordering.plate_set_sku.customer_sku_id > product.customer_skus.id [delete: restrict]
 Ref: ordering.plate_set_sku.plate_set_id > ordering.plate_set.id [delete: cascade]
@@ -7559,15 +7616,12 @@ Ref: ordering.pricing_request_line.design_snapshot_id > design.design_snapshot.i
 Ref: ordering.pricing_request_line.pricing_request_id > ordering.pricing_request.id [delete: cascade]
 Ref: ordering.pricing_request_line.sku > product.customer_skus.sku
 Ref: ordering.pricing_request_line.uom_conversion_id > inventory.uom_conversions.id
-Ref: ordering.producer_print_method.print_method_id > product.print_methods.id [delete: restrict]
-Ref: ordering.producer_print_method.producer_id > ordering.producer.id [delete: cascade]
 Ref: ordering.production_order.approved_by > identity.app_user.id
 Ref: ordering.production_order.cancelled_by > identity.app_user.id
 Ref: ordering.production_order.closed_by > identity.app_user.id
 Ref: ordering.production_order.customer_id > customer.customer.id
 Ref: ordering.production_order.delivery_batch_id > ordering.delivery_batch.id
 Ref: ordering.production_order.drawn_up_by > identity.app_user.id
-Ref: ordering.production_order.producer_id > ordering.producer.id
 Ref: ordering.production_order.receiving_warehouse_id > warehouse.warehouse.id
 Ref: ordering.production_order.replaces_production_order_id > ordering.production_order.id
 Ref: ordering.production_order.sales_order_id > ordering.customer_order.id
@@ -7606,6 +7660,7 @@ Ref: ordering.quote.requoted_from_quote_id > ordering.quote.id [delete: restrict
 Ref: ordering.quote.responded_by > identity.app_user.id
 Ref: ordering.quote.sales_owner_id > identity.app_user.id
 Ref: ordering.quote.sent_by > identity.app_user.id
+Ref: ordering.quote_expiry_reminder.quote_id > ordering.quote.id [delete: cascade]
 Ref: ordering.quote_fee_line.plate_set_id > ordering.plate_set.id [delete: restrict]
 Ref: ordering.quote_fee_line.quote_id > ordering.quote.id [delete: cascade]
 Ref: ordering.quote_fee_line.sku > product.customer_skus.sku [delete: restrict]
@@ -7695,6 +7750,9 @@ Ref: ordering.sku_margin_override.set_by > identity.app_user.id
 Ref: ordering.sku_margin_override_break.(cost_sheet_id, min_cartons) > ordering.sku_cost_break.(cost_sheet_id, min_cartons) [delete: restrict]
 Ref: ordering.sku_margin_override_break.override_id > ordering.sku_margin_override.id [delete: cascade]
 Ref: ordering.tax_rate_period.tax_class > ordering.tax_rate.tax_class
+Ref: ordering.warehouse_print_method.print_method_id > product.print_methods.id [delete: restrict]
+Ref: ordering.warehouse_print_method.warehouse_id > ordering.warehouse_print_profile.warehouse_id [delete: cascade]
+Ref: ordering.warehouse_print_profile.warehouse_id > warehouse.warehouse.id
 Ref: customer.address.customer_id > customer.customer.id [delete: cascade]
 Ref: customer.credit_profile.approved_by > identity.app_user.id
 Ref: customer.credit_profile.customer_id > customer.customer.id [delete: cascade]
@@ -7703,6 +7761,7 @@ Ref: customer.customer.segment_id > customer.segment.id
 Ref: customer.customer.user_id > identity.app_user.id [delete: restrict]
 Ref: customer.customer_change_history.changed_by > identity.app_user.id
 Ref: customer.customer_change_history.customer_id > customer.customer.id [delete: cascade]
+Ref: customer.customer_contact.customer_id > customer.customer.id [delete: cascade]
 Ref: customer.customer_legal_profile.customer_id > customer.customer.id [delete: cascade]
 Ref: customer.customer_sales_contact.customer_id > customer.customer.id [delete: cascade]
 Ref: customer.customer_sales_contact.user_id > identity.app_user.id
@@ -8093,6 +8152,7 @@ Ref: chat.sales_owner_change_applied.customer_id > customer.customer.id [delete:
 Ref: chat.sales_owner_change_applied.to_user_id > identity.app_user.id
 Ref: notification.user_notification.recipient_id > identity.app_user.id [delete: cascade]
 Ref: reporting.product_sales_summary.sku > product.customer_skus.sku [delete: restrict]
+Ref: identity.password_reset_link.user_id > identity.app_user.id [delete: cascade]
 Ref: identity.portal_invitation.issued_by > identity.app_user.id
 Ref: identity.portal_invitation.user_id > identity.app_user.id [delete: cascade]
 Ref: identity.role_permission.permission_id > identity.permission.id [delete: cascade]
@@ -8131,6 +8191,7 @@ TableGroup product_group [color: #2E86AB] {
   product.customization_templates
   product.media
   product.print_areas
+  product.print_materials
   product.print_method_rules
   product.print_methods
   product.print_product_type_materials
@@ -8243,8 +8304,6 @@ TableGroup ordering_group [color: #C0392B] {
   ordering.pricing_request_key
   ordering.pricing_request_line
   ordering.pricing_request_status_transition
-  ordering.producer
-  ordering.producer_print_method
   ordering.production_order
   ordering.production_order_line
   ordering.production_order_receipt
@@ -8256,6 +8315,7 @@ TableGroup ordering_group [color: #C0392B] {
   ordering.production_order_status_transition
   ordering.production_order_write_off
   ordering.quote
+  ordering.quote_expiry_reminder
   ordering.quote_fee_line
   ordering.quote_fee_line_making
   ordering.quote_line
@@ -8284,6 +8344,8 @@ TableGroup ordering_group [color: #C0392B] {
   ordering.sku_margin_override_break
   ordering.tax_rate
   ordering.tax_rate_period
+  ordering.warehouse_print_method
+  ordering.warehouse_print_profile
 }
 
 TableGroup customer_group [color: #D68910] {
@@ -8291,6 +8353,7 @@ TableGroup customer_group [color: #D68910] {
   customer.credit_profile
   customer.customer
   customer.customer_change_history
+  customer.customer_contact
   customer.customer_legal_profile
   customer.customer_sales_contact
   customer.customer_sales_owner_history
@@ -8447,6 +8510,7 @@ TableGroup reporting_group [color: #607D8B] {
 TableGroup identity_group [color: #5A6ACF] {
   identity.app_role
   identity.app_user
+  identity.password_reset_link
   identity.permission
   identity.portal_invitation
   identity.role_permission

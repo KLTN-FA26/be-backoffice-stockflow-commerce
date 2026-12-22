@@ -48,7 +48,7 @@ class ProductionOrderMakeUpDrawUpTest {
 
     @BeforeEach
     void setUp() {
-        service = new ProductionOrderService(productionOrders, null, null, orders, null, null, shippingWarehouses,
+        service = new ProductionOrderService(productionOrders, null, null, orders, null, shippingWarehouses,
                 null, null, null, null, Clock.fixed(AT, ZoneOffset.UTC), null, null, null, null, null, null, null, null);
         service.makeUps(cards);
         when(orders.findByIdForUpdate(new OrderId(ORDER))).thenReturn(Optional.of(order));

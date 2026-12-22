@@ -42,7 +42,7 @@ public class PlateSetJpaEntity extends BaseEntity {
     @Column(name = "based_on_set_id", updatable = false) private UUID basedOnSetId;
     @Column(name = "base_set_id") private UUID baseSetId;
     @Column(name = "status", nullable = false, length = 16) private String status;
-    @Column(name = "holder_producer_id") private UUID holderProducerId;
+    @Column(name = "holder_warehouse_id") private UUID holderWarehouseId;
     @Column(name = "made_on") private LocalDate madeOn;
     @Column(name = "extended_until") private LocalDate extendedUntil;
     @Column(name = "extended_units") private Long extendedUnits;
@@ -77,14 +77,14 @@ public class PlateSetJpaEntity extends BaseEntity {
 
     /** What a move of the set changed. */
     @SuppressWarnings("java:S107") // one argument per column a move changes
-    public void apply(String status, BigDecimal cost, UUID feeOrderId, String feeState, UUID holderProducerId,
+    public void apply(String status, BigDecimal cost, UUID feeOrderId, String feeState, UUID holderWarehouseId,
                       LocalDate madeOn, LocalDate extendedUntil, Long extendedUnits, String retiredKind,
                       String retiredReason, UUID retiredBy, Instant retiredAt) {
         this.status = status;
         this.cost = cost;
         this.feeOrderId = feeOrderId;
         this.feeState = feeState;
-        this.holderProducerId = holderProducerId;
+        this.holderWarehouseId = holderWarehouseId;
         this.madeOn = madeOn;
         this.extendedUntil = extendedUntil;
         this.extendedUnits = extendedUnits;
@@ -139,7 +139,7 @@ public class PlateSetJpaEntity extends BaseEntity {
     public UUID getBasedOnSetId() { return basedOnSetId; }
     public UUID getBaseSetId() { return baseSetId; }
     public String getStatus() { return status; }
-    public UUID getHolderProducerId() { return holderProducerId; }
+    public UUID getHolderWarehouseId() { return holderWarehouseId; }
     public LocalDate getMadeOn() { return madeOn; }
     public LocalDate getExtendedUntil() { return extendedUntil; }
     public Long getExtendedUnits() { return extendedUnits; }

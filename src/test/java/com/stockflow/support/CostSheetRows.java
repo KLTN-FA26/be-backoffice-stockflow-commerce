@@ -13,8 +13,8 @@ import java.util.UUID;
  * A cost in force for a SKU a test created. Since the quote rework of 18/12 (ADR-0022, D3, D4) a cost is entered on a
  * pricing request line only: the SKU-level sheets of before are CLOSED and an ACTIVE sheet names its request
  * ({@code ck_sku_cost_sheet_in_force_of_request}). So a sheet here is the cost of a pricing request of its own - a
- * REORDER of that one SKU, {@value #CARTONS} cartons in one batch, confirmed feasible (a producer this fixture registers
- * prints every method, {@code tg_pricing_request_producible}) and costed - with exactly one break, at 1 carton ({@code tg_sku_cost_break_request_single}).
+ * REORDER of that one SKU, {@value #CARTONS} cartons in one batch, confirmed feasible (the demo's HCM warehouse
+ * declared to print by every method, {@code tg_pricing_request_producible}) and costed - with exactly one break, at 1 carton ({@code tg_sku_cost_break_request_single}).
  *
  * <p>Written as rows, the way the services leave them, in one transaction per call: a test about the sheet readers
  * (expiry, digest, comparison, the margin bands) needs a sheet in force, not the pricing request flow, which
@@ -94,13 +94,10 @@ public final class CostSheetRows {
     private static UUID costedRequest(JdbcTemplate jdbc, String sku, UUID by) {
         UUID request = Identifiers.newId();
         UUID line = Identifiers.newId();
-        UUID producer = Identifiers.newId();
         long seq = jdbc.queryForObject("SELECT nextval('ordering.pricing_request_number_seq')", Long.class);
         String number = "YCG-" + LocalDate.now(BusinessCalendar.ZONE).toString().replace("-", "") + "-"
                 + String.format("%04d", seq);
-        jdbc.update("INSERT INTO ordering.producer (id, code, name, channel, status, address) "
-                + "VALUES (?, ?, 'Xuong in thu', 'PDF', 'ACTIVE', 'KCN Tan Binh, TP HCM')", producer,
-                "FX-" + producer.toString().substring(24).toUpperCase());
+        WarehousePrints.everyMethod(jdbc, DemoData.WAREHOUSE_HCM);
         jdbc.update("""
                 INSERT INTO ordering.pricing_request (id, request_number, revision_no, root_id, customer_id, source,
                     status, batch_count, delivery_recipient_name, delivery_phone, delivery_line1, delivery_ward_code,

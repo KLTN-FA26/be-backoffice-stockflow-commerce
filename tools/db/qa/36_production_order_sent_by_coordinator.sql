@@ -1,6 +1,6 @@
 -- =============================================================================
 -- Adversarial checks + happy paths: the Production Coordinator sends a production order without approval, and the
--- producer's acceptance takes an optional note (V20261213000100; design 2026-11-20 §2-§3; kltn-docs 17 §4.3 step 7,
+-- acceptance takes an optional note (V20261213000100; design 2026-11-20 §2-§3; kltn-docs 17 §4.3 step 7,
 -- §5.3, BR-23 rewritten). DRAFT -> SENT is an edge, nothing leads into PENDING_APPROVAL any more; sent_at and sent_by
 -- are written together and once; acceptance_note is non-blank, only after the acceptance, and written once.
 -- Each rule is attacked by the statement that breaks only it (expect_fail_like names the rule). Needs the demo seed:
@@ -45,10 +45,10 @@ END $$;
 
 -- Fixtures: a DRAFT production order {po_code} for the batch of SO-…-910010, copied from the one it has.
 CREATE FUNCTION pg_temp.draft(po_id UUID, po_code TEXT) RETURNS void LANGUAGE sql AS $$
-    INSERT INTO ordering.production_order (id, code, sales_order_id, delivery_batch_id, customer_id, producer_id,
+    INSERT INTO ordering.production_order (id, code, sales_order_id, delivery_batch_id, customer_id,
                                            receiving_warehouse_id, need_by_date, status, sample_approval_required,
                                            sample_required_by_default, sample_waiver_reason, drawn_up_by)
-    SELECT po_id, po_code, p.sales_order_id, p.delivery_batch_id, p.customer_id, p.producer_id,
+    SELECT po_id, po_code, p.sales_order_id, p.delivery_batch_id, p.customer_id,
            p.receiving_warehouse_id, p.need_by_date, 'DRAFT', FALSE, p.sample_required_by_default,
            p.sample_waiver_reason, p.drawn_up_by
       FROM ordering.production_order p JOIN ordering.customer_order o ON o.id = p.sales_order_id
@@ -57,10 +57,10 @@ CREATE FUNCTION pg_temp.draft(po_id UUID, po_code TEXT) RETURNS void LANGUAGE sq
                                                 design_snapshot_id, print_file_checksum, plate_set_id)
     SELECT gen_random_uuid(), po_id, l.order_line_id, l.sku, 10, l.units_per_carton, l.design_snapshot_id,
            l.print_file_checksum,
-           -- a live set of the SKU, the producer's own first (the old line's may have been replaced since)
+           -- a live set of the SKU, the warehouse's own first (the old line's may have been replaced since)
            (SELECT s.id FROM ordering.plate_set_sku k JOIN ordering.plate_set s ON s.id = k.plate_set_id
              WHERE k.sku = l.sku AND s.status <> 'RETIRED'
-             ORDER BY (s.holder_producer_id IS NOT DISTINCT FROM p.producer_id) DESC, s.id LIMIT 1)
+             ORDER BY (s.holder_warehouse_id IS NOT DISTINCT FROM p.receiving_warehouse_id) DESC, s.id LIMIT 1)
       FROM ordering.production_order_line l JOIN ordering.production_order p ON p.id = l.production_order_id
       JOIN ordering.customer_order o ON o.id = p.sales_order_id
      WHERE o.order_number LIKE 'SO-%-910010' AND p.status <> 'DRAFT';
@@ -114,7 +114,7 @@ SELECT pg_temp.expect_true('PS8 the orders sent before keep their approver as th
     SELECT 1 FROM ordering.production_order WHERE sent_at IS NOT NULL AND approved_at IS NOT NULL
                                               AND sent_by IS DISTINCT FROM approved_by));
 
-\echo '--- the producer''s acceptance takes an optional note, written once (design 2026-11-20 §3)'
+\echo '--- the acceptance takes an optional note, written once (design 2026-11-20 §3)'
 SELECT pg_temp.expect_fail_like('PS9 a note on a production order only sent', 'ck_production_order_acceptance_note', $q$
     UPDATE ordering.production_order SET acceptance_note = 'anh Hung xac nhan qua Zalo'
      WHERE id = md5('qa36:po1')::uuid $q$);

@@ -58,7 +58,7 @@ import java.util.stream.Collectors;
  * (the status of the held orders) is left out.</p>
  *
  * <p><b>The queues of the business as it is now</b> (ADR-0010): orders held, orders waiting for an instalment due on
- * signing, orders waiting for stock a producer is printing (AWAITING_STOCK), and receipts whose cartons wait to be put away.
+ * signing, orders waiting for stock being printed (AWAITING_STOCK), and receipts whose cartons wait to be put away.
  * Low stock, expiring lots, late purchase orders and the in-house production queue went with the rescope.</p>
  */
 @Service
@@ -85,7 +85,7 @@ public class TodayCard {
     private static final Listing ORDER_ROWS = new Listing("orders", "total", "truncated",
             List.of("orderNumber", "placedAt", "total", "currency"));
     private static final Listing RECEIPT_ROWS = new Listing("receipts", "total", "truncated",
-            List.of("receiptNumber", "productionOrderCode", "producerName", "warehouseCode", "receivedAt",
+            List.of("receiptNumber", "productionOrderCode", "warehouseCode", "receivedAt",
                     "confirmedAt"));
 
     private final ParallelTools tools;

@@ -77,7 +77,7 @@ public class DrawnQuotes {
         int batches = draft.plannedDeliveryBatches() == null ? 1 : draft.plannedDeliveryBatches();
         List<PricingRequests.Line> lines = new ArrayList<>();
         Map<String, Long> costs = new LinkedHashMap<>();
-        requests.producer();
+        requests.printingWarehouse();
         for (Quotes.Line line : draft.lines()) {
             List<Integer> split = line.batchCartons() != null && line.batchCartons().size() == batches
                     ? line.batchCartons() : DeliveryBatchSplit.even(line.cartons(), batches);
@@ -133,7 +133,7 @@ public class DrawnQuotes {
         List<PricingRequests.Line> split = lines.stream().map(line -> line.batchCartons() != null
                 && line.batchCartons().size() == batches ? line : new PricingRequests.Line(line.sku(), line.cartons(),
                 DeliveryBatchSplit.even(line.cartons(), batches), line.amendsOrderLineId())).toList();
-        requests.producer();
+        requests.printingWarehouse();
         Map<String, Long> costs = new LinkedHashMap<>();
         for (PricingRequests.Line line : split) {
             costs.put(line.sku(), unitCostPerSku.getOrDefault(line.sku(), CostSheetRows.UNIT_COST));
@@ -244,7 +244,7 @@ public class DrawnQuotes {
      */
     public PricingRequest cost(UUID requestId, Map<String, Long> unitCosts) {
         PricingRequest waiting = requestRows.findById(requestId).orElseThrow();
-        requests.producer();
+        requests.printingWarehouse();
         Map<String, Long> costs = new LinkedHashMap<>();
         waiting.lines().forEach(line -> costs.put(line.sku(), unitCosts.getOrDefault(line.sku(),
                 CostSheetRows.UNIT_COST)));

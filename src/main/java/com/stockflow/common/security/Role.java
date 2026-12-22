@@ -34,9 +34,9 @@ public enum Role {
      */
     SALES_MANAGER(Roles.SALES_MANAGER, "Product data and approval, internal prices, print setup, design review, "
             + "production order approval"),
-    /** Added by V20261108002600 (kltn-docs 00 §2.1, decision 2026-11-07): production orders and the producers. */
+    /** Added by V20261108002600 (kltn-docs 00 §2.1, decision 2026-11-07): production orders and what the warehouses print. */
     PRODUCTION_COORDINATOR(Roles.PRODUCTION_COORDINATOR,
-            "Production orders for what a confirmed order lacks: producers, lead times, print samples, progress"),
+            "Production orders for what a confirmed order lacks: warehouse, lead times, print samples, progress"),
     ACCOUNTANT(Roles.ACCOUNTANT,
             "Receipts against contract instalments, receivables and refunds, credit approval, e-invoices"),
     /**

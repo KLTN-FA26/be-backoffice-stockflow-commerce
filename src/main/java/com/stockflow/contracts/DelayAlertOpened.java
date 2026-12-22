@@ -23,7 +23,7 @@ import java.util.UUID;
  *                               while the order has none
  * @param dueDate                the day the condition is measured against: the need-by day (AT_RISK, PRODUCTION_LATE),
  *                               the window's first day (PO_NEEDED) or last day (DELIVERY_LATE)
- * @param expectedCompletionDate AT_RISK: the producer's expected completion day; else null
+ * @param expectedCompletionDate AT_RISK: the expected completion day; else null
  */
 public record DelayAlertOpened(UUID alertId, String type, UUID salesOrderId, String orderNumber,
                                UUID productionOrderId, String productionOrderCode, UUID deliveryBatchId,

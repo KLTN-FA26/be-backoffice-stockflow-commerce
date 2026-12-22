@@ -120,8 +120,7 @@ class AssistantOperationsController {
     @Operation(summary = "Production orders to chase: late, at risk or due within 3 days, the most urgent first (3.3)",
             description = "Needs production-orders:READ, under the production orders screen's warehouse rule. Each "
                     + "names the delivery batch it holds up; the order number and the customer only for a caller who "
-                    + "may read orders (sales-orders:READ); producer only for a caller who may see who prints "
-                    + "(production-dispatch:READ, as the production order screens), else null. At most 50, total "
+                    + "may read orders (sales-orders:READ), else null. At most 50, total "
                     + "counting all. Deterministic.")
     @RequiresPermission(resource = PRODUCTION_ORDERS, action = Action.READ)
     @RateLimit(limit = WORK_READS_PER_MINUTE, perSeconds = 60, key = RateLimit.Key.USER, bucket = WORK_READS)
@@ -131,7 +130,7 @@ class AssistantOperationsController {
         telemetry.featureUsed(FeatureUse.PRODUCTION_FOLLOW_UPS, user);
         return ApiResponse.ok(new ProductionFollowUpsResponse(list.today(), list.items().stream()
                 .map(item -> new ProductionFollowUpsResponse.Item(item.productionOrderId(), item.code(),
-                        item.producer(), item.status(), item.reason(), item.expectedCompletion(), item.neededBy(),
+                        item.warehouseCode(), item.status(), item.reason(), item.expectedCompletion(), item.neededBy(),
                         item.daysLate(), item.cartons(), item.receivedCartons(), item.affects().stream()
                         .map(a -> new ProductionFollowUpsResponse.Affected(a.orderNumber(), a.batchSeq(),
                                 a.customerName(), a.windowStart(), a.windowEnd())).toList(), item.priority(),

@@ -1,6 +1,7 @@
 # ADR-0021: Quote prices measured against the cost, a three-layer margin policy, and plate sets
 
-Status: accepted (2026-12-15, owner decisions of 2026-12-15). Built on branch `feat/quote-cost-margin`. Plan:
+Status: accepted (2026-12-15, owner decisions of 2026-12-15); a plate set is kept by a warehouse since ADR-0023
+(2026-12-22). Built on branch `feat/quote-cost-margin`. Plan:
 rescope-handoff `plans/bao-gia-2026-12-15/` (`KE-HOACH.md` §0, §3, §5; `THIET-KE-DU-LIEU.md`; `SOAT-THIET-KE.md`).
 Replaces the reference-price check of kltn-docs 14 BR-10 as changed on 2026-11-26 (`QuotePriceCheck`: a line against
 the customer's own price, else the SKU's standard price, held for the Sales Manager when more than 10 % below) and the

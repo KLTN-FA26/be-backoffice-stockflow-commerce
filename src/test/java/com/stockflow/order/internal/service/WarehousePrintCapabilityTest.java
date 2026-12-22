@@ -1,0 +1,164 @@
+package com.stockflow.order.internal.service;
+
+import com.stockflow.common.error.BusinessException;
+import com.stockflow.common.error.ErrorCode;
+import com.stockflow.order.internal.domain.LinePrintMethods;
+import com.stockflow.order.internal.domain.WarehouseDirectory;
+import com.stockflow.order.internal.domain.WarehousePrintProfile;
+import com.stockflow.order.internal.domain.WarehousePrintProfileRepository;
+import com.stockflow.order.internal.service.WarehousePrintCapability.PrintedLine;
+import com.stockflow.product.api.PrintMethodSummary;
+import com.stockflow.product.api.PrintMethods;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+/**
+ * Whether a warehouse prints an order's lines (owner decision 2026-12-22, points 1-3): every line by its design's own
+ * method, only the methods the warehouse declares.
+ */
+class WarehousePrintCapabilityTest {
+
+    private static final UUID SCREEN_ID = UUID.randomUUID();
+    private static final UUID OFFSET_ID = UUID.randomUUID();
+
+    private final Map<UUID, String> methodOfSnapshot = new HashMap<>();
+    private final AtomicInteger portCalls = new AtomicInteger();
+    private final LinePrintMethods port = snapshots -> {
+        portCalls.incrementAndGet();
+        Map<UUID, String> found = new HashMap<>();
+        snapshots.forEach(id -> {
+            if (methodOfSnapshot.containsKey(id)) {
+                found.put(id, methodOfSnapshot.get(id));
+            }
+        });
+        return found;
+    };
+    private final Map<UUID, WarehousePrintProfile> declared = new HashMap<>();
+    private WarehousePrintCapability capability;
+
+    @BeforeEach
+    void twoMethods() {
+        PrintMethods methods = mock(PrintMethods.class);
+        when(methods.methodByCode(anyString())).thenReturn(Optional.empty());
+        when(methods.methodByCode("SCREEN")).thenReturn(Optional.of(new PrintMethodSummary(SCREEN_ID, "SCREEN",
+                "In lụa", "ACTIVE", null, 10)));
+        when(methods.methodByCode("OFFSET")).thenReturn(Optional.of(new PrintMethodSummary(OFFSET_ID, "OFFSET",
+                "In offset", "ACTIVE", null, 30)));
+        WarehousePrintProfileRepository profiles = new WarehousePrintProfileRepository() {
+            @Override
+            public Map<UUID, WarehousePrintProfile> of(Collection<UUID> ids) {
+                return ids.stream().collect(Collectors.toMap(id -> id,
+                        id -> declared.getOrDefault(id, WarehousePrintProfile.none(id))));
+            }
+
+            @Override
+            public WarehousePrintProfile save(WarehousePrintProfile profile) {
+                throw new UnsupportedOperationException();
+            }
+        };
+        WarehouseDirectory warehouses = mock(WarehouseDirectory.class);
+        when(warehouses.codeOf(any())).thenReturn(Optional.of("HCM"));
+        capability = new WarehousePrintCapability(port, methods, profiles, warehouses);
+    }
+
+    private UUID printing(UUID... methodIds) {
+        UUID id = UUID.randomUUID();
+        Map<UUID, com.stockflow.order.internal.domain.WarehousePrintTerms> terms = new HashMap<>();
+        List.of(methodIds).forEach(m -> terms.put(m, null));
+        declared.put(id, new WarehousePrintProfile(id, 14, terms, 0L));
+        return id;
+    }
+
+    private PrintedLine line(String sku, String method) {
+        UUID snapshot = UUID.randomUUID();
+        if (method != null) {
+            methodOfSnapshot.put(snapshot, method);
+        }
+        return new PrintedLine(sku, snapshot);
+    }
+
+    @Test
+    @DisplayName("a warehouse declaring no method prints no line that has one; a line whose design has none is not checked")
+    void declaringNothingPrintsNothing() {
+        List<PrintedLine> lines = List.of(line("C-2", "OFFSET"), line("C-1", "SCREEN"), line("C-3", null));
+        assertThat(capability.unprintable(UUID.randomUUID(), lines))
+                .extracting(WarehousePrintCapability.Unprintable::sku).containsExactly("C-1", "C-2");
+        assertThat(capability.unprintable(printing(), List.of(line("C-4", null)))).isEmpty();
+    }
+
+    @Test
+    @DisplayName("an order mixing two methods needs one warehouse printing both, whatever two others print between them")
+    void mixedMethodsNeedOneWarehouse() {
+        PrintedLine screen = line("C-1", "SCREEN");
+        PrintedLine offset = line("C-2", "OFFSET");
+        UUID onlyScreen = printing(SCREEN_ID);
+        UUID onlyOffset = printing(OFFSET_ID);
+        UUID both = printing(SCREEN_ID, OFFSET_ID);
+
+        assertThat(capability.unprintable(List.of(onlyScreen, onlyOffset, both), List.of(screen, offset)))
+                .containsExactlyInAnyOrderEntriesOf(Map.of(
+                        onlyScreen, List.of(new WarehousePrintCapability.Unprintable("C-2", offset.designSnapshotId(),
+                                "OFFSET")),
+                        onlyOffset, List.of(new WarehousePrintCapability.Unprintable("C-1", screen.designSnapshotId(),
+                                "SCREEN")),
+                        both, List.of()));
+        assertThat(portCalls).as("the designs are read once for every warehouse").hasValue(1);
+    }
+
+    @Test
+    @DisplayName("a method code that names no method any more is printed nowhere")
+    void anUnknownMethodIsNotPrinted() {
+        assertThat(capability.unprintable(printing(SCREEN_ID, OFFSET_ID), List.of(line("C-1", "GONE"))))
+                .extracting(WarehousePrintCapability.Unprintable::methodCode).containsExactly("GONE");
+    }
+
+    @Test
+    @DisplayName("refused with WAREHOUSE_CANNOT_PRINT (409): each line with its own method, the first named in both "
+            + "languages")
+    void refusalListsEachLineWithItsOwnMethod() {
+        List<PrintedLine> lines = List.of(line("C-4", "GONE"), line("C-2", "OFFSET"), line("C-5", "SCREEN"));
+        assertThatThrownBy(() -> capability.requirePrints(printing(SCREEN_ID), lines))
+                .isInstanceOfSatisfying(BusinessException.class, refused -> {
+                    assertThat(refused.errorCode()).isEqualTo(ErrorCode.WAREHOUSE_CANNOT_PRINT);
+                    assertThat(refused.errorCode().httpStatus()).isEqualTo(409);
+                    assertThat(refused.details()).containsEntry("warehouse", "HCM")
+                            .containsEntry("lines", List.of(Map.of("sku", "C-2", "printMethod", "OFFSET"),
+                                    Map.of("sku", "C-4", "printMethod", "GONE")));
+                    assertThat(refused.messageArguments()).containsExactly("C-2", "In offset", "HCM", 1);
+                    for (String bundle : List.of("i18n/messages.properties", "i18n/messages_vi.properties")) {
+                        assertThat(message(bundle, refused.messageArguments())).contains("C-2", "In offset", "HCM")
+                                .doesNotContain("{");
+                    }
+                });
+        capability.requirePrints(printing(SCREEN_ID), List.of(line("C-6", "SCREEN")));
+    }
+
+    private static String message(String bundle, Object[] arguments) {
+        var properties = new java.util.Properties();
+        try (var in = WarehousePrintCapabilityTest.class.getClassLoader().getResourceAsStream(bundle);
+             var reader = new java.io.InputStreamReader(in, java.nio.charset.StandardCharsets.UTF_8)) {
+            properties.load(reader);
+        } catch (java.io.IOException unreadable) {
+            throw new java.io.UncheckedIOException(unreadable);
+        }
+        return new java.text.MessageFormat(properties.getProperty("refusal.order.warehouseCannotPrint"),
+                java.util.Locale.ROOT).format(arguments);
+    }
+}

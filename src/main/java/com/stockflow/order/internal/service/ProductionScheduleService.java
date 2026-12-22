@@ -38,11 +38,10 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * The production schedule (4A-7, kltn-docs 17 §4.12 step 47): a screen that follows production done outside the
- * system, not a plan of anyone's capacity.
+ * The production schedule (4A-7, kltn-docs 17 §4.12 step 47): a screen that follows production, not a plan of anyone's capacity.
  *
  * <ul>
- *   <li><b>Production orders still open</b> (DRAFT to PARTIALLY_RECEIVED), by the day the goods are needed: producer,
+ *   <li><b>Production orders still open</b> (DRAFT to PARTIALLY_RECEIVED), by the day the goods are needed:
  *       order and delivery batch with its window, receiving warehouse, cartons ordered and received, status, expected
  *       completion day and the delay flags - its own (AT_RISK, PRODUCTION_LATE) and its batch's DELIVERY_LATE.</li>
  *   <li><b>Short delivery batches</b> no open production order covers - where the coordinator starts drawing one up
@@ -51,7 +50,7 @@ import java.util.UUID;
  *       are counted, with what each line lacks and the batch's flags (PO_NEEDED, DELIVERY_LATE).</li>
  * </ul>
  *
- * <p>Filters: producer (production orders only - a short batch has no producer yet), warehouse (receiving, or the
+ * <p>Filters: warehouse (receiving, or the
  * order's shipping warehouse), a range of days (the need-by day, or the window's first day; a batch with no window yet
  * passes only when no range is asked for) and only what carries an open alert. A warehouse-bound caller (the warehouse
  * manager) sees only their warehouses (step 47: "Quản lý kho chỉ thấy kho mình").</p>
@@ -133,9 +132,9 @@ public class ProductionScheduleService {
         this.customerSkus = customerSkus;
     }
 
-    /** {@link #schedule(UUID, UUID, LocalDate, LocalDate, boolean, int)} with the default limit. */
-    public Schedule schedule(UUID producerId, UUID warehouseId, LocalDate from, LocalDate to, boolean alertsOnly) {
-        return schedule(producerId, warehouseId, from, to, alertsOnly, DEFAULT_LIMIT);
+    /** {@link #schedule(UUID, LocalDate, LocalDate, boolean, int)} with the default limit. */
+    public Schedule schedule(UUID warehouseId, LocalDate from, LocalDate to, boolean alertsOnly) {
+        return schedule(warehouseId, from, to, alertsOnly, DEFAULT_LIMIT);
     }
 
     /**
@@ -146,7 +145,7 @@ public class ProductionScheduleService {
      * @throws BusinessException {@code VALIDATION_FAILED} when {@code from} is after {@code to}, or the limit is out of
      *         range
      */
-    public Schedule schedule(UUID producerId, UUID warehouseId, LocalDate from, LocalDate to, boolean alertsOnly,
+    public Schedule schedule(UUID warehouseId, LocalDate from, LocalDate to, boolean alertsOnly,
                              int limit) {
         if (from != null && to != null && from.isAfter(to)) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "from is after to");
@@ -155,7 +154,7 @@ public class ProductionScheduleService {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "limit must be between 1 and " + MAX_LIMIT);
         }
         Collection<UUID> scope = WarehouseScope.restriction().map(AssignedWarehouses::ids).orElse(null);
-        List<ScheduledProduction> open = new ArrayList<>(query.openProductionOrders(producerId, warehouseId, from, to,
+        List<ScheduledProduction> open = new ArrayList<>(query.openProductionOrders(warehouseId, from, to,
                 scope, alertsOnly, limit + 1));
         boolean truncated = open.size() > limit;
         if (truncated) {
@@ -224,7 +223,7 @@ public class ProductionScheduleService {
         if (limit < 1 || limit > MAX_LIMIT) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "limit must be between 1 and " + MAX_LIMIT);
         }
-        Schedule all = schedule(null, null, null, null, false, MAX_LIMIT);
+        Schedule all = schedule(null, null, null, false, MAX_LIMIT);
         List<ShortBatch> found = all.shortBatches();
         int waiting = (int) found.stream().filter(batch -> batch.shippingWarehouseId() == null).count();
         int held = (int) found.stream()

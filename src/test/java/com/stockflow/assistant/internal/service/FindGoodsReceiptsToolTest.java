@@ -47,7 +47,7 @@ class FindGoodsReceiptsToolTest {
     }
 
     private static GoodsReceiptSummary receipt(String number, String status) {
-        return new GoodsReceiptSummary(UUID.randomUUID(), number, "PRODUCTION", "LSX-HCM-0007", "Xưởng in Việt",
+        return new GoodsReceiptSummary(UUID.randomUUID(), number, "PRODUCTION", "LSX-HCM-0007",
                 "HCM", status, RECEIVED, "DRAFT".equals(status) ? null : RECEIVED.plusSeconds(600),
                 "CLOSED".equals(status) ? RECEIVED.plusSeconds(7_200) : null);
     }
@@ -82,7 +82,7 @@ class FindGoodsReceiptsToolTest {
     }
 
     @Test
-    @DisplayName("a row as the list shows it: number, production order, producer, warehouse, status and its three "
+    @DisplayName("a row as the list shows it: number, production order, warehouse, status and its three "
             + "moments")
     void rows() {
         listed(2, receipt("GR-20261028-0001", "IN_PUTAWAY"), receipt("GR-20261028-0002", "CLOSED"));
@@ -90,10 +90,10 @@ class FindGoodsReceiptsToolTest {
         FindGoodsReceiptsTool.Answer answer = tool.run(arguments("ANY", "", 50));
 
         assertThat(answer.receipts()).extracting(FindGoodsReceiptsTool.Row::receiptNumber,
-                        FindGoodsReceiptsTool.Row::productionOrderCode, FindGoodsReceiptsTool.Row::producerName,
+                        FindGoodsReceiptsTool.Row::productionOrderCode,
                         FindGoodsReceiptsTool.Row::warehouseCode, FindGoodsReceiptsTool.Row::status)
-                .containsExactly(tuple("GR-20261028-0001", "LSX-HCM-0007", "Xưởng in Việt", "HCM", "IN_PUTAWAY"),
-                        tuple("GR-20261028-0002", "LSX-HCM-0007", "Xưởng in Việt", "HCM", "CLOSED"));
+                .containsExactly(tuple("GR-20261028-0001", "LSX-HCM-0007", "HCM", "IN_PUTAWAY"),
+                        tuple("GR-20261028-0002", "LSX-HCM-0007", "HCM", "CLOSED"));
         assertThat(answer.receipts().get(1).closedAt()).isEqualTo(RECEIVED.plusSeconds(7_200));
         assertThat(answer.receipts().getFirst().closedAt()).isNull();
         assertThat(answer.total()).isEqualTo(2);
@@ -126,12 +126,11 @@ class FindGoodsReceiptsToolTest {
     }
 
     @Test
-    @DisplayName("fifty receipts of long producer names, every moment set, stay well under the result limit")
+    @DisplayName("fifty receipts, every moment set, stay well under the result limit")
     void fiftyRowsFit() {
-        String longName = "Công ty TNHH Sản xuất Thương mại và Dịch vụ Bao bì Giấy Kraft Miền Nam ".repeat(3);
         GoodsReceiptSummary[] rows = java.util.stream.IntStream.range(0, FindGoodsReceiptsTool.MAX_ROWS)
                 .mapToObj(i -> new GoodsReceiptSummary(UUID.randomUUID(), "GR-20261028-%04d".formatted(i),
-                        "PRODUCTION", "LSX-HCM-20261028-%04d".formatted(i), longName, "HCM", "IN_PUTAWAY", RECEIVED,
+                        "PRODUCTION", "LSX-HCM-20261028-%04d".formatted(i), "HCM", "IN_PUTAWAY", RECEIVED,
                         RECEIVED.plusSeconds(600), RECEIVED.plusSeconds(7_200)))
                 .toArray(GoodsReceiptSummary[]::new);
         listed(200, rows);
@@ -143,7 +142,7 @@ class FindGoodsReceiptsToolTest {
                 "{\"status\":\"ANY\",\"receiptNumber\":\"\",\"limit\":50}"));
 
         assertThat(execution.outcome()).isEqualTo(ToolOutcome.OK);
-        assertThat(execution.result()).contains("…").contains("+07:00");
+        assertThat(execution.result()).contains("+07:00");
         assertThat(execution.result().length())
                 .as("well under the limit above which the model gets RESULT_TOO_LARGE and no receipt at all")
                 .isLessThan(ToolExecution.MAX_RESULT_LENGTH * 9 / 10);

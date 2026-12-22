@@ -78,7 +78,7 @@ hung application is stuck: `docker run --rm --pid=container:stockflow-app-1 --us
 eclipse-temurin:21-jdk jcmd 1 Thread.dump_to_file -format=text /tmp/threads.txt`, then `docker cp` the file out (the
 runtime image has no `jcmd`; this dump also lists virtual threads, which `kill -3` does not).
 
-E-mail (SCRUM-352): every e-mail - production order messages to producers, staff notices, the portal invitation, the
+E-mail (SCRUM-352): every e-mail - staff notices, the portal invitation, the
 customer order mail (placed, handed to the carrier, delivered, delivery failed, cancelled, part closed, returns) and
 the e-invoice - goes out through Resend; there is no SMTP server on this machine any more, so the compose file fixes
 `EMAIL_PROVIDER=resend` and switches the SMTP health check off. Set in `/opt/stockflow/.env` `RESEND_API_KEY`

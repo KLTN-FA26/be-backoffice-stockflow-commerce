@@ -173,7 +173,7 @@ class ProductionOrderRepositoryAdapter implements ProductionOrderRepository, Pro
         if (!created) {
             writeStatusesPassed(order, changes);
         }
-        entity.apply(order.producerId(), order.receivingWarehouseId(), order.needByDate(), order.status(),
+        entity.apply(order.receivingWarehouseId(), order.needByDate(), order.status(),
                 order.sampleApprovalRequired(), order.sampleWaiverReason(), order.note(),
                 order.submittedAt(), order.approvedBy(), order.approvedAt(), order.returnedReason(), order.sentAt(),
                 order.sentBy(), order.productionStartedAt(), order.cancelledBy(), order.cancelledAt(),
@@ -372,13 +372,12 @@ class ProductionOrderRepositoryAdapter implements ProductionOrderRepository, Pro
     }
 
     @Override
-    public Page<ProductionOrder> search(UUID receivingWarehouseId, ProductionOrderStatus status, UUID producerId,
+    public Page<ProductionOrder> search(UUID receivingWarehouseId, ProductionOrderStatus status,
                                         UUID salesOrderId, Collection<UUID> warehouses, Collection<UUID> ids,
                                         Pageable pageable) {
         Specification<ProductionOrderJpaEntity> spec = Specification
                 .<ProductionOrderJpaEntity>where(Specs.eq("receivingWarehouseId", receivingWarehouseId))
                 .and(Specs.eq("status", status))
-                .and(Specs.eq("producerId", producerId))
                 .and(Specs.eq("salesOrderId", salesOrderId))
                 .and(warehouses == null ? null : warehouses.isEmpty()
                         ? (root, query, cb) -> cb.disjunction()
@@ -440,7 +439,7 @@ class ProductionOrderRepositoryAdapter implements ProductionOrderRepository, Pro
     private static ProductionOrder toDomain(ProductionOrderJpaEntity e, List<ProductionOrder.Line> lines,
                                             ProductionOrder.Replacement replacement) {
         return new ProductionOrder(e.getId(), e.getCode(), e.getSalesOrderId(), e.getDeliveryBatchId(),
-                e.getCustomerId(), e.getProducerId(), e.getReceivingWarehouseId(), e.getNeedByDate(), e.getStatus(),
+                e.getCustomerId(), e.getReceivingWarehouseId(), e.getNeedByDate(), e.getStatus(),
                 e.isSampleApprovalRequired(), e.isSampleRequiredByDefault(), e.getSampleWaiverReason(),
                 e.getNote(), e.getDrawnUpBy(), e.getSubmittedAt(),
                 e.getApprovedBy(), e.getApprovedAt(), e.getReturnedReason(), e.getSentAt(), e.getSentBy(),

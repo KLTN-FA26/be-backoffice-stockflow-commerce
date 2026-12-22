@@ -133,17 +133,15 @@ UPDATE ordering.customer_order o SET status = 'CONFIRMED', contract_signed_at = 
        shipping_warehouse_chosen_at = NOW(), shipping_warehouse_chosen_by = md5('demo:user:editor')::uuid
   FROM warehouse.warehouse w WHERE w.prefix = 'HCM' AND o.id = md5('qa21:order')::uuid;
 SET LOCAL session_replication_role = origin;
-INSERT INTO ordering.producer (id, code, name, channel, email)
-VALUES (md5('qa21:producer')::uuid, 'QA-XUONG', 'QA xuong in', 'EMAIL', 'don@qa-xuong.vn');
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
 
 CREATE FUNCTION pg_temp.draft(po_id UUID, warehouse_prefix TEXT, sample_default BOOLEAN, sample BOOLEAN, waiver TEXT,
                               po_code TEXT) RETURNS void LANGUAGE sql AS $$
-    INSERT INTO ordering.production_order (id, code, sales_order_id, delivery_batch_id, customer_id, producer_id,
+    INSERT INTO ordering.production_order (id, code, sales_order_id, delivery_batch_id, customer_id,
                                            receiving_warehouse_id, need_by_date, status, sample_approval_required,
                                            sample_required_by_default, sample_waiver_reason, drawn_up_by)
-    SELECT po_id, po_code, o.id, md5('qa21:b2')::uuid, o.customer_id, md5('qa21:producer')::uuid, w.id,
+    SELECT po_id, po_code, o.id, md5('qa21:b2')::uuid, o.customer_id, w.id,
            CURRENT_DATE + 44, 'DRAFT', sample, sample_default, waiver, md5('demo:user:editor')::uuid
       FROM ordering.customer_order o, warehouse.warehouse w
      WHERE o.id = md5('qa21:order')::uuid AND w.prefix = warehouse_prefix
@@ -173,10 +171,10 @@ SELECT pg_temp.expect_fail('PO4a more cartons than the batch delivers (BR-05)', 
 SELECT pg_temp.expect_fail('PO4b drawn up as anything but a draft (17 §5.3)', $q$
     SELECT pg_temp.draft(md5('qa21:po0')::uuid, 'HCM', TRUE, TRUE, NULL, 'PRD-20261109-0901');
     SELECT pg_temp.line(md5('qa21:po0')::uuid, 10, 'QA-PRD-OWN');
-    INSERT INTO ordering.production_order (id, code, sales_order_id, delivery_batch_id, customer_id, producer_id,
+    INSERT INTO ordering.production_order (id, code, sales_order_id, delivery_batch_id, customer_id,
                                            receiving_warehouse_id, need_by_date, status, submitted_at,
                                            sample_approval_required, sample_required_by_default, drawn_up_by)
-    SELECT md5('qa21:po9')::uuid, 'PRD-20261109-0909', sales_order_id, delivery_batch_id, customer_id, producer_id,
+    SELECT md5('qa21:po9')::uuid, 'PRD-20261109-0909', sales_order_id, delivery_batch_id, customer_id,
            receiving_warehouse_id, need_by_date, 'PENDING_APPROVAL', NOW(), TRUE, TRUE, drawn_up_by
       FROM ordering.production_order WHERE id = md5('qa21:po0')::uuid $q$);
 SELECT pg_temp.expect_ok('PO5 a draft for batch 2: 10 cartons of 50 at HCM, a sample wanted', $q$
@@ -263,7 +261,7 @@ SELECT pg_temp.expect_ok('PO17 accepted, its sample approved, in production, the
     UPDATE ordering.production_order SET status = 'IN_PRODUCTION', production_started_at = NOW()
      WHERE id = md5('qa21:po1')::uuid;
     UPDATE ordering.production_order SET status = 'CLOSED', closed_at = NOW(), closed_by = md5('demo:user:editor')::uuid,
-           closing_reason = 'the producer stopped before delivering anything' WHERE id = md5('qa21:po1')::uuid $q$);
+           closing_reason = 'printing stopped before delivering anything' WHERE id = md5('qa21:po1')::uuid $q$);
 SELECT pg_temp.expect_fail('PO18 a closed production order reopened', $q$
     UPDATE ordering.production_order SET status = 'IN_PRODUCTION', closed_at = NULL, closed_by = NULL,
            closing_reason = NULL WHERE id = md5('qa21:po1')::uuid $q$);

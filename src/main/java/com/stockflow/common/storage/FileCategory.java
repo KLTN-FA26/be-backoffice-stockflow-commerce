@@ -42,7 +42,7 @@ public enum FileCategory {
     /**
      * An image a customer places in a design of their own (kltn-docs 12 BR-04): a logo, a photo, a pattern - kept as
      * uploaded, at print resolution, so the size limit is a design render's. Private, never re-encoded and never shown
-     * from a CDN: the bytes are what the producer prints, and a customer's artwork is nobody else's to see. Each
+     * from a CDN: the bytes are what the printer prints, and a customer's artwork is nobody else's to see. Each
      * customization template narrows the types further; this is the widest set any template may allow.
      */
     DESIGN_ASSET("design-assets", 50 * 1024 * 1024,
@@ -104,7 +104,7 @@ public enum FileCategory {
             Set.of("image/jpeg", "image/png", "image/webp")),
 
     /**
-     * Photos and videos of a production order's print samples (4A-4, kltn-docs 17 §4.3 step 9): what the producer printed
+     * Photos and videos of a production order's print samples (4A-4, kltn-docs 17 §4.3 step 9): what the printer printed
      * to the approved file, uploaded by the Production Coordinator for the customer to approve or send back. Private,
      * shown to the coordinator, Sales and the customer who owns the order through a short link; a phone video, so the
      * size limit is a video's - uploaded straight to the store, the multipart limit being lower.
@@ -155,7 +155,7 @@ public enum FileCategory {
      * The vector original of a customer's artwork, attached to their design (design and print plan 2026-12-12, task
      * 4.3): Illustrator, PDF, EPS, SVG or CorelDRAW, kept as uploaded, at a design image's size limit. Never parsed
      * beyond its signature, never rendered, never shown inline: it is only downloaded, as an attachment from the object
-     * store's own host, by the staff and the producer who separate colours from it. That is why an SVG is allowed here
+     * store's own host, by the staff and the printer who separate colours from it. That is why an SVG is allowed here
      * and nowhere else - served as an attachment from another origin, its scripts never run in the application's page.
      * The type is the one the design module assigns to the format it recognised, not the browser's guess, which for
      * these files is unreliable ({@code application/octet-stream} for a CorelDRAW file on most machines).

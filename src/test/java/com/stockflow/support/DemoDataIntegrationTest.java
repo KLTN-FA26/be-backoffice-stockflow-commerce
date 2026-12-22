@@ -274,11 +274,12 @@ class DemoDataIntegrationTest {
                 .containsEntry("status", "CONFIRMED").containsEntry("awaits_warehouse", true);
         assertThat(jdbc.queryForObject("SELECT feasibility_confirmed_at IS NULL FROM ordering.pricing_request "
                 + "WHERE id = md5('demo:pricing:request:route')::uuid", Boolean.class)).isTrue();
-        // The demo seed's own producers, by code: the column stays nullable for producers registered without one
-        // (ProducerService.register with no address), which other tests in the same database create and keep.
-        assertThat(jdbc.queryForList("SELECT code FROM ordering.producer WHERE code IN ('INDN', 'INLX') "
-                + "AND status = 'ACTIVE' AND address IS NOT NULL ORDER BY code", String.class))
-                .as("the demo producers are active and have an address").containsExactly("INDN", "INLX");
+        // V20270422000400: the two demo warehouses print by every method that was in use when it ran.
+        assertThat(jdbc.queryForList("""
+                SELECT w.prefix FROM warehouse.warehouse w
+                 WHERE w.prefix IN ('DNI', 'HCM')
+                   AND ordering.warehouse_prints(w.id, 'SCREEN') AND ordering.warehouse_prints(w.id, 'OFFSET')
+                 ORDER BY w.prefix""", String.class)).as("the demo warehouses print").containsExactly("DNI", "HCM");
 
         for (String key : List.of("cost-cps", "cost-moq", "returned", "costed", "draft", "sent", "chain")) {
             Map<String, Object> request = row("""

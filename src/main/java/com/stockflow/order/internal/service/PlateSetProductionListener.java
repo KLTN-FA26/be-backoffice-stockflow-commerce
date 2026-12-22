@@ -45,6 +45,6 @@ class PlateSetProductionListener {
         if (production.productionStartedAt() == null) {
             return;
         }
-        plateSets.markMade(production.id(), production.producerId(), production.productionStartedAt(), change.by());
+        plateSets.markMade(production.id(), production.receivingWarehouseId(), production.productionStartedAt(), change.by());
     }
 }

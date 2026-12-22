@@ -66,8 +66,6 @@ class AssistantCustomerAndQueueToolsIntegrationTest {
     private static final String BASE = "/api/v1/assistant/conversations";
     /** Pieces in one carton of the customer's own SKU: what a price's tiers count in cartons of. */
     private static final int PER_CARTON = 24;
-    /** {@code ProductionReceivables}' producer, as it registers it. */
-    private static final String PRODUCER = "Receiving test workshop";
 
     @Autowired MockMvc mockMvc;
     @MockitoBean JwtDecoder decoder;
@@ -351,7 +349,6 @@ class AssistantCustomerAndQueueToolsIntegrationTest {
         assertThat(JsonPath.<List<String>>read(open, "$.receipts[*].receiptType")).containsOnly("PRODUCTION");
         assertThat(JsonPath.<List<String>>read(open, "$.receipts[*].productionOrderCode"))
                 .containsOnly(herePo.productionCode());
-        assertThat(JsonPath.<List<String>>read(open, "$.receipts[*].producerName")).containsOnly(PRODUCER);
         assertThat(open).doesNotContain(closed, cancelled, elsewhere, awayPrefix, clerk.toString(),
                 awayPo.productionCode());
         assertThat(JsonPath.<List<String>>read(result(asked, "toolu_putaway"), "$.receipts[*].receiptNumber"))

@@ -89,7 +89,7 @@ BEGIN
 END $$;
 
 -- Fixtures: the first customer's own SKU in cartons of 50 (and a box of 25), received complete with its logistics; an
--- order of 20 cartons shipping from HCM whose contract delivers them in one batch, signed; a producer; another
+-- order of 20 cartons shipping from HCM whose contract delivers them in one batch, signed; another
 -- warehouse.
 INSERT INTO product.products (id, code, name, status, kind, tax_class, version, created_at)
 VALUES (md5('qa22:product')::uuid, 'QAPRR', 'QA ly nhap', 'DRAFT', 'CUSTOMIZABLE', 'STANDARD', 0, NOW());
@@ -173,8 +173,6 @@ UPDATE ordering.customer_order o SET status = 'CONFIRMED', contract_signed_at = 
        shipping_warehouse_chosen_at = NOW(), shipping_warehouse_chosen_by = md5('demo:user:editor')::uuid
   FROM warehouse.warehouse w WHERE w.prefix = 'HCM' AND o.id = md5('qa22:order')::uuid;
 SET LOCAL session_replication_role = origin;
-INSERT INTO ordering.producer (id, code, name, channel, email)
-VALUES (md5('qa22:producer')::uuid, 'QA-XUONG-2', 'QA xuong in 2', 'EMAIL', 'don@qa-xuong-2.vn');
 INSERT INTO warehouse.warehouse (id, name, status, prefix, address, map_unit, map_width, map_height, version, created_at)
 VALUES (md5('qa22:wh')::uuid, 'QA other warehouse', 'ACTIVE', 'QAW', 'Somewhere', 'M', 50, 50, 0, NOW());
 SET CONSTRAINTS ALL IMMEDIATE;
@@ -183,10 +181,10 @@ SET CONSTRAINTS ALL DEFERRED;
 -- A production order of the batch at HCM, drawn up and sent by the coordinator, with a line of {cartons}.
 CREATE FUNCTION pg_temp.sent(po_id UUID, po_code TEXT, sample BOOLEAN, cartons INTEGER) RETURNS void
     LANGUAGE sql AS $$
-    INSERT INTO ordering.production_order (id, code, sales_order_id, delivery_batch_id, customer_id, producer_id,
+    INSERT INTO ordering.production_order (id, code, sales_order_id, delivery_batch_id, customer_id,
                                            receiving_warehouse_id, need_by_date, status, sample_approval_required,
                                            sample_required_by_default, sample_waiver_reason, drawn_up_by)
-    SELECT po_id, po_code, o.id, md5('qa22:b1')::uuid, o.customer_id, md5('qa22:producer')::uuid,
+    SELECT po_id, po_code, o.id, md5('qa22:b1')::uuid, o.customer_id,
            o.shipping_warehouse_id, CURRENT_DATE + 30, 'DRAFT', sample, sample,  NULL, md5('demo:user:editor')::uuid
       FROM ordering.customer_order o WHERE o.id = md5('qa22:order')::uuid;
     INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku, cartons, units_per_carton,
@@ -229,10 +227,10 @@ SET CONSTRAINTS ALL DEFERRED;
 
 \echo '--- one receipt, one production order that can receive goods, at its warehouse (03 BR-01, BR-15)'
 SELECT pg_temp.expect_fail('PR1 a receipt against a production order still a draft', $q$
-    INSERT INTO ordering.production_order (id, code, sales_order_id, delivery_batch_id, customer_id, producer_id,
+    INSERT INTO ordering.production_order (id, code, sales_order_id, delivery_batch_id, customer_id,
                                            receiving_warehouse_id, need_by_date, status, sample_approval_required,
                                            sample_required_by_default, drawn_up_by)
-    SELECT md5('qa22:po0')::uuid, 'PRD-20261109-2200', sales_order_id, delivery_batch_id, customer_id, producer_id,
+    SELECT md5('qa22:po0')::uuid, 'PRD-20261109-2200', sales_order_id, delivery_batch_id, customer_id,
            receiving_warehouse_id, need_by_date, 'DRAFT', FALSE, FALSE, drawn_up_by
       FROM ordering.production_order WHERE id = md5('qa22:po1')::uuid;
     INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku, cartons, units_per_carton,
@@ -411,7 +409,7 @@ SELECT pg_temp.expect_fail('PR43 an untraced lot naming a production order', $q$
 \echo '--- settled receipts leave the production order free (BR-10: short is closed by hand)'
 SELECT pg_temp.expect_ok('PR46 closed short once no receipt is a draft', $q$
     UPDATE ordering.production_order SET status = 'CLOSED', closed_at = NOW(), closed_by = md5('demo:user:editor')::uuid,
-           closing_reason = 'the producer will not deliver the rest' WHERE id = md5('qa22:po1')::uuid $q$);
+           closing_reason = 'the rest will not be printed' WHERE id = md5('qa22:po1')::uuid $q$);
 SELECT pg_temp.expect_fail('PR47 a new receipt against the closed production order (BR-01)', $q$
     SELECT pg_temp.receipt(md5('qa22:gr3')::uuid, 'GR-QA22-3', md5('qa22:po1')::uuid, 'HCM', TRUE) $q$);
 

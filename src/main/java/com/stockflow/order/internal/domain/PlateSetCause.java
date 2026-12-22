@@ -14,7 +14,10 @@ public enum PlateSetCause {
     REMAKE_WORN,
     /** The workshop damaged or lost the set: the company bears it. */
     REMAKE_WORKSHOP,
-    /** Made again at another producer than the one keeping the set: the company bears it. */
+    /**
+     * Made again at another warehouse than the one keeping the set: the company bears it. The name is from when a
+     * producer kept it; rows store it.
+     */
     REMAKE_PRODUCER,
     /** Written by V20270420000800 for a SKU approved before plate sets existed. */
     BACKFILL;

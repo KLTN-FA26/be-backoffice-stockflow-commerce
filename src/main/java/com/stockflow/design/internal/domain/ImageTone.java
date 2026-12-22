@@ -5,7 +5,7 @@ import java.util.Locale;
 /**
  * Whether an image prints as flat inks or as continuous tone (KE-HOACH §4.2, §4.4): the same three words the studio
  * writes on an image element ({@code tone: flat | continuous | unsure}) and the server measures. A flat image is a set
- * of spot inks the producer can count; a continuous one (a photo, a gradient) only prints by process colour, so a spot
+ * of spot inks the printer can count; a continuous one (a photo, a gradient) only prints by process colour, so a spot
  * method with only solid inks cannot take it. {@link #UNSURE} is an honest answer, not an error: a logo with a drop
  * shadow or heavy JPEG compression sits between the two, and a person looks at it (§4.3, "Cần soát").
  */

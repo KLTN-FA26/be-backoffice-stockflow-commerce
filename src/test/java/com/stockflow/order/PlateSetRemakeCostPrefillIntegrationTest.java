@@ -45,14 +45,14 @@ class PlateSetRemakeCostPrefillIntegrationTest {
         UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
         String sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 10).sku();
         UUID set = tx.execute(s -> PlateSetRows.notMade(jdbc, sku));
-        UUID producer = jdbc.queryForObject("SELECT id FROM ordering.producer WHERE code = 'INDN'", UUID.class);
+        UUID warehouse = jdbc.queryForObject("SELECT id FROM warehouse.warehouse WHERE prefix = 'DNI'", UUID.class);
         tx.executeWithoutResult(s -> {
             jdbc.update("""
                     INSERT INTO ordering.plate_set_change (id, plate_set_id, action, holder_after, changed_by,
                                                            changed_at)
-                    VALUES (gen_random_uuid(), ?, 'MADE', ?, ?, NOW())""", set, producer, coordinator);
-            jdbc.update("UPDATE ordering.plate_set SET status = 'IN_USE', holder_producer_id = ?, made_on = ? "
-                    + "WHERE id = ?", producer, LocalDate.now().minusMonths(1), set);
+                    VALUES (gen_random_uuid(), ?, 'MADE', ?, ?, NOW())""", set, warehouse, coordinator);
+            jdbc.update("UPDATE ordering.plate_set SET status = 'IN_USE', holder_warehouse_id = ?, made_on = ? "
+                    + "WHERE id = ?", warehouse, LocalDate.now().minusMonths(1), set);
         });
         assertThat(plateSets.get(set).remakeCostPrefill()).as("in use, not expired").isNull();
 

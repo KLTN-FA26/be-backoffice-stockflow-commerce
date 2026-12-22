@@ -18,11 +18,11 @@ public record ProductionFollowUpsResponse(
     @JsonInclude(JsonInclude.Include.ALWAYS)
     public record Item(
             UUID productionOrderId, String code,
-            @Schema(description = "Who prints it; null without production-dispatch:READ (G-2, B6)") String producer,
+            @Schema(description = "The warehouse that prints it") String warehouseCode,
             String status,
-            @Schema(allowableValues = {"LATE", "PRODUCER_OVERDUE", "AT_RISK", "DUE_SOON"}) String reason,
+            @Schema(allowableValues = {"LATE", "PRINTING_OVERDUE", "AT_RISK", "DUE_SOON"}) String reason,
             LocalDate expectedCompletion, LocalDate neededBy,
-            @Schema(description = "Days past the need-by day (LATE) or the producer's day (PRODUCER_OVERDUE)")
+            @Schema(description = "Days past the need-by day (LATE) or the expected day (PRINTING_OVERDUE)")
             Integer daysLate,
             int cartons, int receivedCartons,
             @Schema(description = "The delivery batch it holds up: one production order per batch")

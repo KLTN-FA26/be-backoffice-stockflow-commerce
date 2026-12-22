@@ -52,7 +52,7 @@ import java.util.stream.Collectors;
  * print areas are a table: a template may have many, and a table carries on over pages where the single page this
  * sheet once was let them run off the paper.</p>
  *
- * <p>Vietnamese, as the producer reads it; the words are the {@code design.instruction.*} keys of the bundle, the
+ * <p>Vietnamese, as the printer reads it; the words are the {@code design.instruction.*} keys of the bundle, the
  * layout the kit's ({@link BusinessDocument}) with its embedded serif, which draws every Vietnamese letter.</p>
  */
 @Component

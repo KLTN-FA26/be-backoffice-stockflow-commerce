@@ -171,7 +171,7 @@ class GoodsReceiptServiceImpl implements GoodsReceipts {
      * <p>BR-02 counts the cartons of every other receipt of the production order line that is not cancelled - drafts
      * included, as the documents say - under the production order's lock, so two counts cannot each see room the
      * other takes; {@code tg_goods_receipt_lines_production_cartons} counts the same again at the save. Every carton
-     * holds the line's standard count (BR-13): a carton of another count is not listed, it goes back to the producer.
+     * holds the line's standard count (BR-13): a carton of another count is not listed, it goes back to be repacked.
      * A line keeps its id across counts: stock packages labelled during receiving point at their receipt line
      * ({@code inventory.stock_package.goods_receipt_line_id}, V20261020000100) with a restricting foreign key, so a
      * fresh id on every recount would make a draft with labelled cartons impossible to correct. Only once the count is
@@ -693,7 +693,6 @@ class GoodsReceiptServiceImpl implements GoodsReceipts {
                     r.receivedBy(), names.get(r.receivedBy()), r.confirmedAt(), r.confirmedBy(),
                     names.get(r.confirmedBy()), r.closedAt(), r.receiptType(), r.productionOrderId(),
                     production == null ? null : production.code(),
-                    production == null ? null : production.producerName(),
                     linesOf.getOrDefault(r.id(), List.of()).stream().mapToInt(id -> cartonsOf.getOrDefault(id, 0))
                             .sum());
         }));
@@ -816,8 +815,7 @@ class GoodsReceiptServiceImpl implements GoodsReceipts {
                 names.get(receipt.receivedBy()), receipt.confirmedAt(), receipt.confirmedBy(),
                 names.get(receipt.confirmedBy()), receipt.closedAt(), lines, GoodsReceiptType.PRODUCTION,
                 receipt.productionOrderId(), production == null ? null : production.code(),
-                production == null ? null : production.status(), production == null ? null : production.producerId(),
-                production == null ? null : production.producerName());
+                production == null ? null : production.status());
     }
 
     /**

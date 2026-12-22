@@ -132,7 +132,7 @@ class SampleRoundRepositoryAdapter implements SampleRoundRepository {
             "GREATEST(COALESCE(p.last_modified_at, p.created_at), l.opened_at, l.answered_at, l.media_at)";
 
     @Override
-    public IdPage queue(String state, UUID producerId, UUID customerId, Collection<UUID> warehouseIds, int page,
+    public IdPage queue(String state, UUID customerId, Collection<UUID> warehouseIds, int page,
                         int size) {
         StringBuilder where = new StringBuilder("""
                  WHERE p.sample_approval_required
@@ -147,9 +147,6 @@ class SampleRoundRepositoryAdapter implements SampleRoundRepository {
                 case "REPRINT_REQUESTED" -> " AND l.result = 'REPRINT_REQUESTED'";
                 default -> throw new IllegalArgumentException("No such queue state " + state);
             });
-        }
-        if (producerId != null) {
-            where.append(" AND p.producer_id = :producer");
         }
         if (customerId != null) {
             where.append(" AND p.customer_id = :customer");
@@ -173,9 +170,6 @@ class SampleRoundRepositoryAdapter implements SampleRoundRepository {
                 + " ORDER BY " + LAST_TOUCHED + " DESC, p.id DESC LIMIT :size OFFSET :offset");
         var count = entityManager.createNativeQuery("SELECT count(*)\n" + from + "\n" + where);
         for (var query : List.of(ids, count)) {
-            if (producerId != null) {
-                query.setParameter("producer", producerId);
-            }
             if (customerId != null) {
                 query.setParameter("customer", customerId);
             }

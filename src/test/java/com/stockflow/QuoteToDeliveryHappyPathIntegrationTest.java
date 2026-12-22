@@ -71,7 +71,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
  *   <li>Sales (demo.sales) forward it; the Production Coordinator (demo.dieuphoi) approves it with a new customer SKU
  *       and new kept plates (a first making, 1,200,000 đ).</li>
  *   <li>Sales confirm a pricing request from it (ADR-0022); the coordinator confirms the delivery schedule can be met
- *       (owner 20/12: no producer, no warehouse) and the Accountant (demo.ketoan), reading every active producer that
+ *       (owner 20/12: no warehouse chosen) and the Accountant (demo.ketoan), reading every active warehouse that
  *       prints the line and every active warehouse, enters one base unit cost, freight included.</li>
  *   <li>Sales draw the quote up from the costed request: the suggested price prefilled, the plate fee line of the
  *       first making prefilled at the plates' cost and recorded as the making it charges; the price in band, the quote
@@ -79,8 +79,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
  *   <li>The customer accepts; Sales convert (the order carries the plates' fee), draw the contract (half on signing,
  *       half after delivery), send it and record it signed; the Accountant records the money on signing: the order
  *       is CONFIRMED. The coordinator chooses the warehouse it ships from (Kho Đồng Nai) - Sales may not.</li>
- *   <li>The coordinator draws the production order up for the Đồng Nai printer, sends it, records the producer's acceptance and the start of
- *       printing, which makes the plates at the producer; the warehouse (demo.kho.dn) receives the cartons and puts
+ *   <li>The coordinator draws the production order up at Đồng Nai, sends it, records its acceptance and the start of
+ *       printing, which makes the plates at the warehouse; the warehouse (demo.kho.dn) receives the cartons and puts
  *       them away; the stock is held for the order.</li>
  *   <li>The warehouse manager (demo.quanly.dn) releases the order and gives demo.kho.dn the pick task; every carton is
  *       picked by its LPN, labelled and checked; the manager plans a truck, gives it a demo vehicle and driver, prints
@@ -159,7 +159,7 @@ class QuoteToDeliveryHappyPathIntegrationTest {
     @Test
     @DisplayName("Demo happy path: design -> approval with a new SKU -> pricing request confirmed feasible and costed "
             + "-> quote in band sent without review -> accepted -> converted -> contract signed -> paid on signing -> "
-            + "CONFIRMED -> coordinator chooses the warehouse -> production order with its producer -> "
+            + "CONFIRMED -> coordinator chooses the warehouse -> production order there -> "
             + "receipt -> putaway -> release -> pick by LPN -> carton check -> truck planned, assigned, handed over -> "
             + "delivered -> e-invoice drawn")
     void aNewDesignGoesAllTheWayToADeliveredOrder() throws Exception {
@@ -302,17 +302,15 @@ class QuoteToDeliveryHappyPathIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT shipping_warehouse_id FROM ordering.customer_order WHERE id = ?",
                 UUID.class, order)).isEqualTo(warehouseDni);
 
-        // 6. Production order - the coordinator names its producer, the Đồng Nai printer - receipt, putaway.
-        UUID producer = jdbc.queryForObject("SELECT id FROM ordering.producer WHERE code = 'INDN'", UUID.class);
+        // 6. Production order - printed at the Đồng Nai warehouse - receipt, putaway.
         JsonNode production = ok(send(coordinator, body(post("/api/v1/production-orders"), "{\"salesOrderId\":\""
-                + order + "\",\"deliveryBatchSeq\":1,\"producerId\":\"" + producer + "\"}")));
+                + order + "\",\"deliveryBatchSeq\":1}")));
         UUID productionId = UUID.fromString(production.path("id").asText());
         assertThat(production.path("status").asText()).isEqualTo("DRAFT");
-        assertThat(production.path("producerId").asText()).isEqualTo(producer.toString());
         assertThat(production.path("lines").get(0).path("cartons").asInt()).isEqualTo(CARTONS);
         if (production.path("sampleApprovalRequired").asBoolean()) {
             production = ok(send(coordinator, body(put("/api/v1/production-orders/" + productionId), "{\"version\":"
-                    + production.path("version").asLong() + ",\"producerId\":\"" + producer + "\",\"needByDate\":\""
+                    + production.path("version").asLong() + ",\"needByDate\":\""
                     + production.path("needByDate").asText() + "\",\"sampleApprovalRequired\":false,"
                     + "\"sampleWaiverReason\":\"Khách đã duyệt bản in trên file thiết kế\"}")));
         }
@@ -327,9 +325,9 @@ class QuoteToDeliveryHappyPathIntegrationTest {
         production = ok(send(coordinator, body(post("/api/v1/production-orders/" + productionId + "/production-start"),
                 version(production.path("version").asLong()))));
         assertThat(production.path("status").asText()).isEqualTo("IN_PRODUCTION");
-        assertThat(jdbc.queryForMap("SELECT status, holder_producer_id, fee_state FROM ordering.plate_set WHERE id = ?",
-                plates)).as("the plates made at the producer, still carried by the order")
-                .containsEntry("status", "IN_USE").containsEntry("holder_producer_id", producer)
+        assertThat(jdbc.queryForMap("SELECT status, holder_warehouse_id, fee_state FROM ordering.plate_set WHERE id = ?",
+                plates)).as("the plates made at the warehouse, still carried by the order")
+                .containsEntry("status", "IN_USE").containsEntry("holder_warehouse_id", warehouseDni)
                 .containsEntry("fee_state", "CARRIED");
 
         UUID receipt = UUID.fromString(ok(send(clerk, body(post("/api/v1/goods-receipts/production"),
@@ -592,7 +590,7 @@ class QuoteToDeliveryHappyPathIntegrationTest {
 
     /**
      * The coordinator confirms the delivery schedule can be met and, unless the costs of an identical request are
-     * reused, the Accountant - reading the costing facts: every active producer printing each line, every active
+     * reused, the Accountant - reading the costing facts: every active warehouse printing each line, every active
      * warehouse - enters {@code unitCost} a piece for every line: COSTED.
      */
     private UUID confirmAndCost(JsonNode request, long unitCost) throws Exception {
@@ -603,10 +601,9 @@ class QuoteToDeliveryHappyPathIntegrationTest {
         assertThat(locked.path("feasibility").path("note").asText()).isEqualTo("Xưởng in Đồng Nai kịp lịch giao");
         JsonNode facts = ok(send(accountant, get("/api/v1/pricing-requests/" + id + "/costing-facts")));
         assertThat(facts.path("warehouses").findValuesAsText("id")).contains(warehouseDni.toString());
-        assertThat(facts.path("lines").get(0).path("producers")).as("the active producers printing the line")
+        assertThat(facts.path("lines").get(0).path("warehouses")).as("the active warehouses printing the line")
                 .isNotEmpty();
-        assertThat(okNoCost(send(sales, get("/api/v1/pricing-requests/" + id))).toString())
-                .as("Sales never read a producer").doesNotContain("\"producers\"");
+        okNoCost(send(sales, get("/api/v1/pricing-requests/" + id)));
         if ("AWAITING_COST".equals(locked.path("status").asText())) {
             ObjectNode costs = json.createObjectNode();
             costs.put("version", locked.path("version").asLong());

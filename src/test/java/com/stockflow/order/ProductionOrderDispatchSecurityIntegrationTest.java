@@ -41,7 +41,7 @@ class ProductionOrderDispatchSecurityIntegrationTest extends ProductionOrderDisp
     @Test
     @DisplayName("2026-12-22: the slip needs a token, and so does every route that once opened by a signed link")
     void noFileOpensWithoutAToken() throws Exception {
-        ProductionOrder sent = sent(producer);
+        ProductionOrder sent = sent();
 
         mvc.perform(get("/api/v1/production-orders/" + sent.id() + "/slip")).andExpect(status().isUnauthorized());
         mvc.perform(get("/api/v1/production-order-files/" + sent.id() + "/slip").param("expires", "1")
@@ -53,7 +53,7 @@ class ProductionOrderDispatchSecurityIntegrationTest extends ProductionOrderDisp
             + "gone (404), and a Sales Manager cannot send (403)")
     void theCoordinatorSendsAndTheApprovalRoutesAreGone() throws Exception {
         SecuredMvc http = new SecuredMvc(mvc, decoder);
-        ProductionOrder draft = drafted(producer);
+        ProductionOrder draft = drafted();
         String base = "/api/v1/production-orders/" + draft.id();
         String version = "{\"version\": " + draft.version() + "}";
         java.util.UUID manager = tx.execute(s -> com.stockflow.support.ReferenceRows.user(entityManager));
@@ -84,7 +84,7 @@ class ProductionOrderDispatchSecurityIntegrationTest extends ProductionOrderDisp
     @DisplayName("17 §4.3 step 8: the acceptance note is stored with the acceptance and returned with the order")
     void theAcceptanceNoteIsReturnedWithTheOrder() throws Exception {
         SecuredMvc http = new SecuredMvc(mvc, decoder);
-        ProductionOrder sent = sent(producer);
+        ProductionOrder sent = sent();
         String base = "/api/v1/production-orders/" + sent.id();
         String day = java.time.LocalDate.now().plusDays(10).toString();
 
@@ -104,7 +104,7 @@ class ProductionOrderDispatchSecurityIntegrationTest extends ProductionOrderDisp
     @DisplayName("an acceptance note over 500 characters is 400, nothing accepted")
     void anOverlongAcceptanceNoteIsRefused() throws Exception {
         SecuredMvc http = new SecuredMvc(mvc, decoder);
-        ProductionOrder sent = sent(producer);
+        ProductionOrder sent = sent();
         String day = java.time.LocalDate.now().plusDays(10).toString();
 
         http.asRole(Role.PRODUCTION_COORDINATOR, coordinator, post("/api/v1/production-orders/" + sent.id()

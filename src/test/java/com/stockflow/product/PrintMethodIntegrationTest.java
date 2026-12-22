@@ -109,7 +109,7 @@ class PrintMethodIntegrationTest {
         assertThat(paperCup.path("effectiveMaxColours").asInt()).isEqualTo(3);
         assertThat(screen.path("usage").path("variants").asLong()).as("the demo cup offers it").isPositive();
         // Unknown (left out, as every null) while no module implements the count; a number once one does.
-        for (String count : List.of("designs", "pendingReviews", "producers")) {
+        for (String count : List.of("designs", "pendingReviews", "warehouses")) {
             JsonNode value = screen.path("usage").path(count);
             assertThat(value.isMissingNode() || value.canConvertToLong()).as(count).isTrue();
         }

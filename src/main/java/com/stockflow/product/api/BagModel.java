@@ -3,7 +3,7 @@ package com.stockflow.product.api;
 /**
  * A paper bag printed on its four sides: front and back as wide as the bag, the two gussets as deep as it, all as tall
  * as the bag less the unprinted bands - the top fold that turns inward and the band along the base. Each side is
- * designed on its own; the flat sheet the workshop die-cuts, glues and folds is the producer's to build (kltn-docs 01
+ * designed on its own; the flat sheet the workshop die-cuts, glues and folds is the printer's to build (kltn-docs 01
  * §4.10, owner decision 2026-12-01).
  *
  * <p>Every figure is measured on the {@code .glb}, as a cup's are: the two bands are the bag's body above and below the

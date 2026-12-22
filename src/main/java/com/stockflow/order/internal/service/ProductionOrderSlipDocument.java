@@ -31,22 +31,19 @@ import java.util.ResourceBundle;
 import java.util.UUID;
 
 /**
- * Draws a production order slip (4A-3, kltn-docs 17 §4.3 steps 6-7): the paper a producer makes the goods from and the
- * warehouse receives them against. It may go to the company's own workshop or to a partner, to whoever is at the
- * machine, so it says only what making and delivering the goods needs - what, how many cartons of how many units, from
- * which print files (each with its whole SHA-256, so a print shop can tell it holds the approved files), by when, to
+ * Draws a production order slip (4A-3, kltn-docs 17 §4.3 steps 6-7): the paper the goods are printed from at the
+ * warehouse and received there against. It goes to whoever is at the machine, so it says only what making and delivering the goods needs - what, how many cartons of how many units, from
+ * which print files (each with its whole SHA-256, so they can tell they hold the approved files), by when, at
  * which warehouse, whether a print sample comes first - with the need-by date, the address and the sample at a glance.
  *
- * <p>No money, no sales order or customer, no signatures (owner, 2026-11-19): prices and partner terms are other
- * departments' business outside the system; who sent it (BR-23) and the producer's acceptance are recorded in the
- * system, not on paper. No totals row either: units of different products do not add up, and the warehouse counts
+ * <p>No money, no sales order or customer, no signatures (owner, 2026-11-19): prices are other departments'
+ * business; who sent it (BR-23) and its acceptance are recorded in the system, not on paper. No totals row either: units of different products do not add up, and the warehouse counts
  * line by line against the production order (03 §4.1). The coordinator who drew it up is named for questions.</p>
  *
  * <p>The code is printed as a barcode and a QR code: it is the lot the goods are received under (03 BR-03), and the
- * receiving scanner reads it from the slip the producer sends back with the goods.</p>
+ * receiving scanner reads it from the slip that comes with the goods.</p>
  *
- * <p>A commercial paper of the company, so it opens with the company's head as a quotation does - a partner's print
- * shop should see at once whose order it holds - and is laid out by the kit every other paper uses
+ * <p>A commercial paper of the company, so it opens with the company's head as a quotation does, and is laid out by the kit every other paper uses
  * ({@link BusinessDocument}), in the Vietnamese bundle's words. What it shows is given; beside the letterhead nothing
  * is looked up here.</p>
  */
@@ -57,8 +54,7 @@ class ProductionOrderSlipDocument {
      * Everything the slip says. Text a person typed (note, packing requirements) is printed as written; any optional
      * part that is null or blank is left out.
      */
-    record Facts(String code, Instant sentAt, String companyName, String producerCode, String producerName,
-                 String producerContact, String warehouseName, String warehouseAddress, LocalDate needByDate,
+    record Facts(String code, Instant sentAt, String companyName, String warehouseName, String warehouseAddress, LocalDate needByDate,
                  boolean sampleApprovalRequired, String note, String drawnUpByName, String drawnUpByEmail,
                  List<SlipLine> lines) {
     }
@@ -110,11 +106,6 @@ class ProductionOrderSlipDocument {
         blocks.add(BusinessDocument.codes(f.code()));
 
         List<Field> facts = new ArrayList<>();
-        facts.add(field(t, "production-order.pdf.producer",
-                t.getString("production-order.pdf.producerName").formatted(f.producerName(), f.producerCode())));
-        if (present(f.producerContact())) {
-            facts.add(field(t, "production-order.pdf.contact", f.producerContact()));
-        }
         facts.add(field(t, "production-order.pdf.needBy", DocumentFormats.date(f.needByDate())));
         facts.add(field(t, "production-order.pdf.deliverTo", present(f.warehouseAddress())
                 ? f.warehouseName() + " - " + f.warehouseAddress() : f.warehouseName()));

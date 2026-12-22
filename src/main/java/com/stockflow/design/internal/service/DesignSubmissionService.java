@@ -205,7 +205,7 @@ public class DesignSubmissionService {
         List<LayoutPreflight.Issue> fileIssues = new ArrayList<>();
         DesignArtifactJpaEntity print = outdated.isEmpty() ? files.get(DesignArtifactRole.PRINT_READY) : null;
         if (outdated.isEmpty()) {
-            // The press reads the print file, the producer the technical spec: both are documents, never a picture.
+            // The press reads the print file, the printer the technical spec: both are documents, never a picture.
             for (DesignArtifactRole role : List.of(DesignArtifactRole.PRINT_READY, DesignArtifactRole.TECHNICAL_SPEC)) {
                 if (!"application/pdf".equals(files.get(role).storedFile().contentType())) {
                     fileIssues.add(new LayoutPreflight.Issue("PRINT_FILE_INVALID", null, null,

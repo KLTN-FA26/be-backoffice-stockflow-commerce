@@ -103,7 +103,7 @@ public final class Order extends AggregateRoot {
     private com.stockflow.order.api.CancellationFeeBearer lastClosureFeeBearer;
     /**
      * When printing started for the order (audit of #109, decision 2026-10-17; 17 BR-11). Before it a cancellation is
-     * refunded in full; from it Sales may keep an agreed fee. Printing is done by a producer outside the system
+     * refunded in full; from it Sales may keep an agreed fee. Printing is done by the warehouse
      * (kltn-docs 07/11): it is set once, when the first production order of the order enters In Production, whatever
      * moved it there ({@link #recordPrintingStarted}).
      */
@@ -126,7 +126,7 @@ public final class Order extends AggregateRoot {
     private UUID shippingWarehouseId;
     /**
      * Quote rework 18/12 (D6): the pricing request its quote came from, written once
-     * ({@code tg_customer_order_pricing_request_once}); its current route is the order's warehouse and producers, read
+     * ({@code tg_customer_order_pricing_request_once}); its current route is the order's warehouse, read
      * live from the request, never copied. Null for an order of before (D7).
      */
     private UUID pricingRequestId;
@@ -3483,7 +3483,7 @@ public final class Order extends AggregateRoot {
 
     /**
      * 4A-6 (kltn-docs 17 §4.2 step 5, §4.3 step 7, BR-04): its next delivery batch is short at its shipping warehouse and
-     * a production order for that batch was sent to a producer - CONFIRMED → AWAITING_STOCK. The caller decides those two
+     * a production order for that batch was sent - CONFIRMED → AWAITING_STOCK. The caller decides those two
      * facts; the order checks it is one of a contract. An order already waiting, or past it, is left as it is. An order
      * on hold from CONFIRMED goes back to AWAITING_STOCK when the hold is resolved (17 §4.9 step 36: back where it was,
      * then on with what happened meanwhile); a credit hold has no status to go back to and is left as it is.

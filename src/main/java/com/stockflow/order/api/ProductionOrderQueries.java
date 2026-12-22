@@ -12,10 +12,10 @@ import java.util.UUID;
  * Production orders for another module to show, as the production orders screen lists them
  * ({@code GET /api/v1/production-orders}, 4A-2, kltn-docs 17 §4.3, §5.3), named instead of by id.
  *
- * <p>The screen names a production order's sales order, delivery batch, producer and warehouse by id, which nobody
- * outside it can read; the back-office assistant (ADR-0014) is asked "LSX của đơn SO-… tới đâu rồi?" and "nhà sản xuất
- * nào đang trễ?". These are the same rows, with the order number, the batch's number, the producer's name and lead
- * time and the warehouse's code read beside them, and what the print sample rounds and the receipts have done so
+ * <p>The screen names a production order's sales order, delivery batch and warehouse by id, which nobody
+ * outside it can read; the back-office assistant (ADR-0014) is asked "LSX của đơn SO-… tới đâu rồi?" and "lệnh
+ * nào đang trễ?". These are the same rows, with the order number, the batch's number and the
+ * warehouse's code read beside them, and what the print sample rounds and the receipts have done so
  * far.</p>
  *
  * <p><b>Scope.</b> The screen's rule: a warehouse-bound caller sees only the production orders received at their
@@ -32,7 +32,7 @@ public interface ProductionOrderQueries {
 
     /**
      * Every status, in the order a production order moves through them (17 §5.3, {@code ck_production_order_status}):
-     * drawn up, waiting for the Sales Manager's approval, sent to the producer, accepted by it, its print sample
+     * drawn up, waiting for the Sales Manager's approval, sent, accepted, its print sample
      * waiting for the customer, mass printing, part of it received, all of it received; or cancelled before mass
      * printing, closed after it.
      */
@@ -65,20 +65,19 @@ public interface ProductionOrderQueries {
     List<ProductionOrderRow> ofSalesOrder(UUID salesOrderId);
 
     /**
-     * The statuses in which a production order is with its producer and still owes goods (17 §4.12: "Sent →
+     * The statuses in which a production order is in printing and still owes goods (17 §4.12: "Sent →
      * Partially Received", {@code DelayAlertEvaluator.LATE_STATUSES}): the only ones a coordinator can chase.
      */
-    List<String> WITH_PRODUCER_STATUSES = List.of("SENT", "ACCEPTED", "SAMPLE_PENDING", "IN_PRODUCTION",
+    List<String> IN_PRINTING_STATUSES = List.of("SENT", "ACCEPTED", "SAMPLE_PENDING", "IN_PRODUCTION",
             "PARTIALLY_RECEIVED");
 
     /**
      * The production orders the Production Coordinator should chase today (the assistant's follow-up list, its work
-     * queue's late section): with the producer ({@link #WITH_PRODUCER_STATUSES}) and late, at risk, or - when
+     * queue's late section): in printing ({@link #IN_PRINTING_STATUSES}) and late, at risk, or - when
      * {@code dueWithinDays} is given - due within that many days. The most urgent first: late by need-by day, then the
-     * producer's own day passed, then at risk, then due soon; within each, the earliest need-by day. Under the
-     * screen's warehouse rule, as {@link #productionOrders}. Exists because the producers are outside the system:
-     * chasing them is a phone call or a Zalo message, and the coordinator needs the list of whom to call, worked out
-     * by the same rules as the delay alerts ({@code DelayAlertEvaluator}) but on today's dates rather than on alerts
+     * day the goods were expected done passed, then at risk, then due soon; within each, the earliest need-by day. Under the
+     * screen's warehouse rule, as {@link #productionOrders}. The coordinator
+     * needs the list of what to chase, worked out by the same rules as the delay alerts ({@code DelayAlertEvaluator}) but on today's dates rather than on alerts
      * last recomputed overnight.
      *
      * @param today         the business day the rules are read on
@@ -95,11 +94,11 @@ public interface ProductionOrderQueries {
     /**
      * Why a production order is on the follow-up list, the most urgent reason first.
      * {@code LATE}: its need-by day (the first day of its batch's window) has passed and it is not received in full
-     * (the PRODUCTION_LATE alert). {@code PRODUCER_OVERDUE}: the day the producer gave has passed, its need-by day not
-     * yet. {@code AT_RISK}: the producer's day is after the need-by day (the AT_RISK alert). {@code DUE_SOON}: due
+     * (the PRODUCTION_LATE alert). {@code PRINTING_OVERDUE}: the day the goods were expected done has passed, its need-by day not
+     * yet. {@code AT_RISK}: that day is after the need-by day (the AT_RISK alert). {@code DUE_SOON}: due
      * within the days asked. {@code NONE}: none of these (a single read of one that is not on the list).
      */
-    enum FollowUpReason { LATE, PRODUCER_OVERDUE, AT_RISK, DUE_SOON, NONE }
+    enum FollowUpReason { LATE, PRINTING_OVERDUE, AT_RISK, DUE_SOON, NONE }
 
     /**
      * A production order to chase, with what it holds up: one production order is drawn up per delivery batch (17
@@ -111,7 +110,7 @@ public interface ProductionOrderQueries {
      *                         longer in the schedule
      * @param batchWindowEnd   its last day; null with {@code batchWindowStart}
      * @param reason           why it is on the list
-     * @param daysLate         days past its need-by day for LATE, past the producer's day for PRODUCER_OVERDUE; null
+     * @param daysLate         days past its need-by day for LATE, past the expected day for PRINTING_OVERDUE; null
      *                         otherwise
      */
     record FollowUp(ProductionOrderRow order, UUID customerId, LocalDate batchWindowStart, LocalDate batchWindowEnd,
@@ -125,11 +124,10 @@ public interface ProductionOrderQueries {
      * @param salesOrderNumber       the sales order it makes goods for
      * @param deliveryBatchSeq       the number of the delivery batch it is drawn up for (one production order per
      *                               batch, 17 §4.3 step 6); null when the batch is no longer in the schedule
-     * @param producerLeadDays       the producer's standard lead time in days, from sending to goods at the warehouse
-     * @param receivingWarehouseCode where its goods are received; null when the warehouse is gone
+     * @param receivingWarehouseCode where its goods are printed and received; null when the warehouse is gone
      * @param needByDate             the first day of its batch's window (BR-26): when the goods are needed
-     * @param expectedCompletionDate the day the producer expects the goods done, from its acceptance on; null before
-     * @param sentAt                 when it was sent to the producer, on approval; null before
+     * @param expectedCompletionDate the day the goods are expected done, from its acceptance on; null before
+     * @param sentAt                 when it was sent; null before
      * @param productionStartedAt    when mass printing started; null before
      * @param sampleApprovalRequired a print sample must be approved by the customer before mass printing (BR-24)
      * @param sampleRounds           how many print sample rounds were opened
@@ -137,8 +135,7 @@ public interface ProductionOrderQueries {
      * @param lines                  what it orders, per SKU, and what receipts confirmed so far
      */
     record ProductionOrderRow(UUID id, String code, String status, UUID salesOrderId, String salesOrderNumber,
-                              Integer deliveryBatchSeq, String producerName, int producerLeadDays,
-                              String receivingWarehouseCode, LocalDate needByDate, LocalDate expectedCompletionDate,
+                              Integer deliveryBatchSeq, String receivingWarehouseCode, LocalDate needByDate, LocalDate expectedCompletionDate,
                               Instant sentAt, Instant productionStartedAt, boolean sampleApprovalRequired,
                               int sampleRounds, SampleRound latestSampleRound, List<Line> lines) {
 

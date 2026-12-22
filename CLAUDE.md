@@ -2,9 +2,11 @@
 
 FPT University capstone **FA26SE029**, group **GFA26SE03**, 5 members, supervisor Nguyễn Minh Sang.
 A finished-goods warehouse and B2B sales platform for a Vietnamese business whose cups and packaging
-are printed to its wholesale customers' designs (decided 2026-10-06: B2B only). Since 2026-11-07 the
-printing is done by producers outside the system: goods arrive printed, in cartons, and are picked from
-stock like any other; the in-house production module is gone (`V20261108000100`). Stock never changes
+are printed to its wholesale customers' designs (decided 2026-10-06: B2B only). Since 2026-12-22
+the warehouse prints (ADR-0023, `V20270422000400`): the Production Coordinator chooses one warehouse for an order, it
+prints what the order lacks and ships it; there is no producer and no workshop record. The printed cartons are received
+into that warehouse and picked from stock like any other; the in-house production module of before is gone
+(`V20261108000100`). Stock never changes
 warehouse: transfer orders between warehouses are gone too (`V20261108000300`). Every order ships as a full
 truckload through a load plan and nothing is collected on delivery: parcel shipping, the delivery-mode choice and
 COD are gone (`V20261108000400`). Printed goods arrive carrying the customer's design, so packing checks only the SKU
@@ -91,7 +93,7 @@ reshaped by the rescope (ADR-0010).
 |---|---|
 | `inventory` | stock only as whole LPN cartons, holds and allocations, FIFO, putaway, counts and adjustments, quarantine, ledger |
 | `warehouse` | warehouses, zones, bins (capacity in m³, `STAGING`, `QUARANTINE`, `OVERFLOW`), putaway tasks |
-| `order` | quotes, sales contracts, orders, delivery batches, shipping-warehouse choice and release, production orders and producers, cancellations, return requests |
+| `order` | quotes, sales contracts, orders, delivery batches, shipping-warehouse choice and release, production orders and what each warehouse prints, cancellations, return requests |
 | `payment` | installments of signed contracts, payment receipts, credit position, settlements, refund records (no money ledger), credit requests (the accountant approves; approving writes the customer's credit through `customer :: api`) |
 | `invoicing` | VAT e-invoices drawn up per delivery and issued through an e-invoice provider (kltn-docs 21) |
 | `fulfillment` | pick lists, staging, carton check and labelling, shipments, load plans, dispatch (vehicles booked by hand, no carrier), tracking milestones, proof of delivery |
@@ -192,11 +194,12 @@ There is no cart and no checkout (team plan 5-2, 4B-10). A quote is drawn only f
 (ADR-0022, decided 2026-12-18): Sales confirm the request (SKUs, cartons, address, batches - frozen from
 then on; a line below its SKU's MOQ - the first break of its variant's standard price - is let through only with
 `below_moq_note` saying why, owner 18/12/2026), the Production Coordinator confirms the delivery schedule can be met
-or returns it (owner 20/12: no route - nothing chosen or stored; refused while a line's print method is printed by no
-ACTIVE producer, `PRICING_REQUEST_NO_PRODUCER`), and the Accountant types one base unit cost per line, freight
-included, from facts listing every ACTIVE producer able to print each line and every ACTIVE warehouse
+or returns it (owner 20/12: no route - nothing chosen or stored; refused unless one ACTIVE
+warehouse prints every line, `PRICING_REQUEST_NO_WAREHOUSE`), and the Accountant types one base unit cost per line, freight
+included, from facts listing every ACTIVE warehouse able to print each line and every ACTIVE warehouse
 (`PricingRequestService`, `PricingFeasibilityService`, `PricingCostService`). After the order is CONFIRMED the
-coordinator chooses its shipping warehouse and each production order's producer freely; a confirmed order with no
+coordinator chooses its warehouse, which both prints and ships it, among those printing every line of it, lines in stock
+included (`WarehousePrintCapability`, 409 `WAREHOUSE_CANNOT_PRINT`, ADR-0023); a confirmed order with no
 shipping warehouse is reported to the holders of `sales-order-shipping-warehouses:UPDATE` (FLOW-2, at confirmation and
 hourly, `SalesFollowUpService`, owner 21/12), no longer to its salesperson, and the L6 notice asking Sales to choose it
 is gone. `QuoteFromPricingRequestService.draw` copies the request's lines and
@@ -315,8 +318,9 @@ stands in a quarantine area.
 
 Stock the business does not have is not bought: **production orders** the Production Coordinator draws up and sends
 (`ProductionOrderService`, `order/internal/service/`; DRAFT → SENT, no approval step since 2026-11-20, kltn-docs 17
-BR-23; `PENDING_APPROVAL` and `approved_*` are history) go to producers outside the system, one per delivery batch, for
-what the batch lacks after the stock held for it. The Sales Manager is told of each one sent
+BR-23; `PENDING_APPROVAL` and `approved_*` are history) are printed by the order's own warehouse (`receiving_warehouse_id`, ADR-0023), one per
+delivery batch, for what the batch lacks after the stock held for it. Sending checks again that the warehouse prints
+every line (`tg_production_order_printable`); nothing leaves the system, no e-mail and no public file link. The Sales Manager is told of each one sent
 (`production-order-sends:READ`). The order waits `AWAITING_STOCK` / `IN_PRODUCTION`. The print sample rounds
 (`ProductionSampleService`), the schedule and the delay alerts are in the same module. Every write locks the sales
 order first and the production order after it. Sending one (`ProductionOrderService.send`: print files checked and the
@@ -884,8 +888,9 @@ pinned), then one short transaction locks the project, then each design in id or
 (`design_decision.suggested_print_method_code`). A rendered file stores the rule's fingerprint
 (`design_artifact.print_rule_fingerprint`), never a rules version. The approved snapshot freezes method, layout,
 confirmed colours and plates and the rule (`design_snapshot.print_rule`); every reader takes the facts from there
-(`design :: api DesignPrints`, `SkuDesign.print`) and shows them descriptive only - no price reads them. Producers
-declare the methods they print and a production order takes only the lines its producer can print (`LinePrintMethods`).
+(`design :: api DesignPrints`, `SkuDesign.print`) and shows them descriptive only - no price reads them. A warehouse
+prints only the methods it declares (`/warehouse-print-profiles`, `WarehousePrintProfile`; none declared prints nothing),
+each with a minimum quantity and lead time that are shown and refuse nothing. A plate set is kept by a warehouse.
 
 ---
 
@@ -989,6 +994,7 @@ more than the list: in this stack, the dangerous failures are silent.
 | `docs/adding-a-module.md` | the checklist for a new module: shape, naming, step by step |
 | `docs/adr/0005-modular-monolith.md` | why this is not microservices; ADRs 0001–0003 are what it replaced |
 | `docs/adr/0010-rescope-b2b-printed-goods.md` | the 2026-11 rescope: what was removed, what replaced it, why the in-transaction design still holds |
+| `docs/adr/0023-the-warehouse-prints-no-producer.md` | one warehouse prints and ships an order; what the producer was replaced by |
 | `docs/adr/0011-stock-is-cartons-not-units.md` | inventory records cartons, not units: the target schema, the steps, which are done |
 | kltn-docs repository (`docs/`) | **the business analysis, source of truth**: flows, state machines, business rules, open questions. The `business-docs` skill maps its sections to modules and says where a new decision goes |
 | `docs/superpowers/plans/2026-11-07-rescope/` | the rescope plans and team plan (Vietnamese), package ids (4A-2, 4C-4, …) used in comments |

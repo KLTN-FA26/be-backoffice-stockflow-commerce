@@ -42,7 +42,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * {@link OrderShippingWarehouseChanged} once, the first choice and the same warehouse again nothing.
  *
  * <p>Annotated as {@code ProductionOrderDispatchSecurityIntegrationTest} is, so the two share one application context;
- * the orders, producer and production orders are {@link ProductionOrderDispatchFixtures}'.</p>
+ * the orders and production orders are {@link ProductionOrderDispatchFixtures}'.</p>
  */
 @IntegrationTest
 @AutoConfigureMockMvc
@@ -108,10 +108,10 @@ class ShippingWarehouseOptionsIntegrationTest extends ProductionOrderDispatchFix
     }
 
     @Test
-    @DisplayName("W-1 changeLock PRODUCTION_ORDER_SENT: a production order of the order sent to its producer locks the "
+    @DisplayName("W-1 changeLock PRODUCTION_ORDER_SENT: a production order of the order sent locks the "
             + "warehouse it delivers to")
     void changeLockProductionOrderSent() throws Exception {
-        UUID orderId = sent(producer).salesOrderId();
+        UUID orderId = sent().salesOrderId();
         assertThat(options(Role.SALES_STAFF, new SalesOwners(context).salesperson(), orderId).path("changeLock")
                 .asText()).isEqualTo("PRODUCTION_ORDER_SENT");
     }

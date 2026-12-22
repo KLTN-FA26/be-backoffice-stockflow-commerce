@@ -1,6 +1,7 @@
 # ADR-0020: Print methods, and the print rules a design is checked against
 
-Status: accepted (2026-12-14, owner decisions of 2026-12-13 and 2026-12-14). Built on branch
+Status: accepted (2026-12-14, owner decisions of 2026-12-13 and 2026-12-14); decision 9 replaced by ADR-0023 (2026-12-22:
+a warehouse, not a producer, declares what it prints). Built on branch
 `feat/design-print-methods`. Plan: rescope-handoff `plans/design-3d-print-2026-12-12/` (`KE-HOACH.md` §3, §4, §10, §11;
 `THIET-KE-DU-LIEU.md`). Reverses the decision of 2026-12-02 that removed "maximum colours" and "colour system"
 (`V20270206000100`) and the "print technique is later scope" line of kltn-docs 01 and 12. Builds on ADR-0010 (printing

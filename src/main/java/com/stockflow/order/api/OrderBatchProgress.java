@@ -106,23 +106,23 @@ public interface OrderBatchProgress {
 
     /**
      * The production orders made for the batch (standard and replacement; not a shortfall's make-up, which follows its
-     * card), cancelled ones left out, counted by where each stands. A batch may have several: a producer takes only the
-     * lines it prints (task 3.5), and one closed short is followed by another (17 §4.4 step 16).
+     * card), cancelled ones left out, counted by where each stands. A batch may have several: one
+     * closed short is followed by another (17 §4.4 step 16).
      *
      * @param productionOrders       how many; 0 when none was made
      * @param drafts                 not sent yet: the coordinator's
-     * @param atProducer             sent and still being made, no goods at the dock (one received in part and still
+     * @param inPrinting             sent and still being made, no goods at the dock (one received in part and still
      *                               owing the rest counts here)
      * @param atDock                 open with a receipt being counted: the warehouse's
      * @param finished               received in full, or closed
      * @param closedShort            closed with fewer cartons received than ordered
-     * @param sentAt                 when the earliest of those at their producer was sent (else the earliest sent)
-     * @param expectedCompletionDate the latest day a producer expects to finish one still at its producer
-     * @param arrivedAt              once none is a draft or at its producer: when the last goods came to the dock
+     * @param sentAt                 when the earliest of those in printing was sent (else the earliest sent)
+     * @param expectedCompletionDate the latest day one still in printing is expected done
+     * @param arrivedAt              once none is a draft or in printing: when the last goods came to the dock
      * @param dockSince              when the earliest receipt still being counted was opened; null when none is
      * @param receivedInFullAt       once every one is finished: when the last was received in full or closed
      */
-    record Production(int productionOrders, int drafts, int atProducer, int atDock, int finished, int closedShort,
+    record Production(int productionOrders, int drafts, int inPrinting, int atDock, int finished, int closedShort,
                       String latestCode, Instant sentAt, LocalDate needByDate, LocalDate expectedCompletionDate,
                       int cartons, int receivedCartons, Instant arrivedAt, Instant dockSince,
                       Instant receivedInFullAt) {

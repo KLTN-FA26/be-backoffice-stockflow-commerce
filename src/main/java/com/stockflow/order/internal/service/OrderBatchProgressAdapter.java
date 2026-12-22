@@ -162,9 +162,9 @@ class OrderBatchProgressAdapter implements OrderBatchProgress {
 
     /**
      * The batch's production orders counted by where each stands (SOAT-CODE-4 #2, #3): a draft is the coordinator's,
-     * one sent with no goods at the dock is its producer's - also one received in part, which still owes the rest -,
+     * one sent with no goods at the dock is in printing - also one received in part, which still owes the rest -,
      * one with a receipt being counted is the warehouse's, one received in full or closed is finished. Never a minimum
-     * over all of them: one order received says nothing of another still at its producer.
+     * over all of them: one order received says nothing of another still in printing.
      */
     static Production production(List<ProductionRow> rows) {
         if (rows.isEmpty()) {
@@ -173,8 +173,8 @@ class OrderBatchProgressAdapter implements OrderBatchProgress {
         Predicate<ProductionRow> draft = p -> DRAFT_STATUSES.contains(p.status());
         Predicate<ProductionRow> finished = p -> FINISHED_STATUSES.contains(p.status());
         Predicate<ProductionRow> atDock = p -> !draft.test(p) && !finished.test(p) && p.openReceiptAt() != null;
-        Predicate<ProductionRow> atProducer = p -> !draft.test(p) && !finished.test(p) && p.openReceiptAt() == null;
-        List<ProductionRow> producing = rows.stream().filter(atProducer).toList();
+        Predicate<ProductionRow> inPrinting = p -> !draft.test(p) && !finished.test(p) && p.openReceiptAt() == null;
+        List<ProductionRow> producing = rows.stream().filter(inPrinting).toList();
         int drafts = count(rows, draft);
         int finishedCount = count(rows, finished);
         ProductionRow latest = rows.stream().max(Comparator.comparing(ProductionRow::createdAt)).orElseThrow();

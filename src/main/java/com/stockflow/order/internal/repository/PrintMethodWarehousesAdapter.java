@@ -1,6 +1,6 @@
 package com.stockflow.order.internal.repository;
 
-import com.stockflow.product.spi.PrintMethodProducers;
+import com.stockflow.product.spi.PrintMethodWarehouses;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -10,17 +10,16 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * The order module's answer to {@link PrintMethodProducers} (design-3d-print plan §10 V11, task 3.5): the print methods
- * screen shows, beside a method, how many producers declare it. Counted over {@code ordering.producer_print_method},
- * whatever the producer's status: an INACTIVE producer still declares what it prints, and nothing is refused on the
- * number.
+ * The order module's answer to {@link PrintMethodWarehouses} (design-3d-print plan §10 V11, task 3.5): the print methods
+ * screen shows, beside a method, how many warehouses print it. Counted over {@code ordering.warehouse_print_method},
+ * whatever the warehouse's status: nothing is refused on the number.
  */
 @Component
-class PrintMethodProducersAdapter implements PrintMethodProducers {
+class PrintMethodWarehousesAdapter implements PrintMethodWarehouses {
 
-    private final ProducerJpaRepository jpa;
+    private final WarehousePrintProfileJpaRepository jpa;
 
-    PrintMethodProducersAdapter(ProducerJpaRepository jpa) {
+    PrintMethodWarehousesAdapter(WarehousePrintProfileJpaRepository jpa) {
         this.jpa = jpa;
     }
 

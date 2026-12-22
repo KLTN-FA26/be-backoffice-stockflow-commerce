@@ -16,8 +16,8 @@ import java.util.UUID;
  * is voided (SCRUM-473).
  *
  * <p>No count of pieces, neither the line's nor a carton's: every carton holds the SKU's standard count, which the
- * system assigns (kltn-docs 03 §3, BR-13), and a carton of another count is not listed at all - it goes back to the
- * producer. The warehouse counts cartons; the line's pieces are its cartons times the standard count.</p>
+ * system assigns (kltn-docs 03 §3, BR-13), and a carton of another count is not listed at all - it goes back to
+ * be repacked. The warehouse counts cartons; the line's pieces are its cartons times the standard count.</p>
  *
  * <p>{@code lotNumber} is refused on its field when given: the lot is the production order's code (BR-03). There is no
  * expiry date (BR-06; team plan 5-1). {@code sku}, when given, must be the production order

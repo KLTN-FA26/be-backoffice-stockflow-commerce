@@ -205,7 +205,7 @@ class Round5ReadModelsIntegrationTest {
     private static void assertPrinted(JsonNode line) {
         JsonNode print = assertPrintFacts(line);
         // Screen printing's seeded minimum is 1000 pieces; the line's few cartons of 10 are fewer: flagged, not
-        // refused, and priced as any other line. No lead time on a quote or an order line (a producer's term).
+        // refused, and priced as any other line. No lead time on a quote or an order line (a warehouse's term).
         assertThat(print.path("minOrderQuantity").asInt()).isEqualTo(1000);
         assertThat(print.path("belowMinimum").asBoolean()).isTrue();
         assertThat(print.has("leadTimeDays")).isFalse();

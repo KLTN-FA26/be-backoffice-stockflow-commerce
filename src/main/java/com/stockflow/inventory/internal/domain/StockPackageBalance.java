@@ -108,7 +108,7 @@ public record StockPackageBalance(UUID id, String lpn, String sku, String unitOf
     }
 
     /**
-     * Where a carton came from (#454). {@code GOODS_RECEIPT}: labelled on a goods receipt line - goods from a producer
+     * Where a carton came from (#454). {@code GOODS_RECEIPT}: labelled on a goods receipt line - printed goods
      * against a production order, the only receipts there are (kltn-docs 03). {@code RETURN}: it last came back on a
      * return receipt (4D-2). {@code PRODUCTION}: made by the in-house production that was removed (V20261108000100);
      * history only. {@code IN_WAREHOUSE}: boxed in the warehouse, on no receipt (V20261111000110).

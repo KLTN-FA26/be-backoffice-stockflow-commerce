@@ -146,25 +146,24 @@ class DelayAlertRepositoryAdapter implements DelayAlertRepository, ProductionSch
             """;
 
     @Override
-    public List<ScheduledProduction> openProductionOrders(UUID producerId, UUID warehouseId, LocalDate from,
+    public List<ScheduledProduction> openProductionOrders(UUID warehouseId, LocalDate from,
                                                           LocalDate to, Collection<UUID> warehouses,
                                                           boolean alertsOnly, int limit) {
         if (warehouses != null && warehouses.isEmpty()) {
             return List.of();
         }
         MapSqlParameterSource params = new MapSqlParameterSource()
-                .addValue("producer", producerId).addValue("warehouse", warehouseId)
+                .addValue("warehouse", warehouseId)
                 .addValue("from", from == null ? null : Date.valueOf(from))
                 .addValue("to", to == null ? null : Date.valueOf(to))
                 .addValue("warehouses", warehouses).addValue("limit", limit);
         String sql = """
-                SELECT p.id, p.code, p.status, p.producer_id, pr.code AS producer_code, pr.name AS producer_name,
+                SELECT p.id, p.code, p.status,
                        p.sales_order_id, o.order_number, p.customer_id, p.delivery_batch_id, b.seq, w.w_start,
                        w.w_end, p.receiving_warehouse_id, p.need_by_date, p.expected_completion_date,
                        COALESCE(l.cartons, 0) AS cartons, COALESCE(l.received, 0) AS received,
                        p.sample_approval_required, p.kind
                   FROM ordering.production_order p
-                  JOIN ordering.producer pr ON pr.id = p.producer_id
                   JOIN ordering.customer_order o ON o.id = p.sales_order_id
                   JOIN ordering.delivery_batch b ON b.id = p.delivery_batch_id
                 """ + WINDOW_IN_FORCE + """
@@ -173,7 +172,6 @@ class DelayAlertRepositoryAdapter implements DelayAlertRepository, ProductionSch
                     ON l.production_order_id = p.id
                  WHERE p.status IN """ + OPEN_STATUSES + """
 
-                   AND (CAST(:producer AS uuid) IS NULL OR p.producer_id = :producer)
                    AND (CAST(:warehouse AS uuid) IS NULL OR p.receiving_warehouse_id = :warehouse)
                    AND (CAST(:from AS date) IS NULL OR p.need_by_date >= :from)
                    AND (CAST(:to AS date) IS NULL OR p.need_by_date <= :to)
@@ -187,7 +185,6 @@ class DelayAlertRepositoryAdapter implements DelayAlertRepository, ProductionSch
                  LIMIT :limit""";
         return named.query(sql, params, (rs, row) -> new ScheduledProduction(rs.getObject("id", UUID.class),
                 rs.getString("code"), ProductionOrderStatus.valueOf(rs.getString("status")),
-                rs.getObject("producer_id", UUID.class), rs.getString("producer_code"), rs.getString("producer_name"),
                 rs.getObject("sales_order_id", UUID.class), rs.getString("order_number"),
                 rs.getObject("customer_id", UUID.class), rs.getObject("delivery_batch_id", UUID.class),
                 rs.getInt("seq"), date(rs, "w_start"), date(rs, "w_end"),

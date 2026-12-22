@@ -31,7 +31,7 @@ import java.util.UUID;
  * ({@link MissingCost#BELOW_LOWEST_BREAK}), never an extrapolation.</p>
  *
  * <p><b>A pricing request's sheet</b> (quote rework 18/12, D3; V20270421000300): since the rework the Accountant costs
- * one line of a {@link PricingRequest}, freight included and tied to no producer or warehouse (owner 20/12) - one unit
+ * one line of a {@link PricingRequest}, freight included and tied to no warehouse (owner 20/12) - one unit
  * cost, so the sheet has exactly one break, at 1 carton ({@link #enterForRequest}), and names the request.
  * At most one sheet is ACTIVE per SKU <i>and request</i> ({@code uk_sku_cost_sheet_active_per_request}); the SKU-level
  * sheets of before (no request) count as one more "request" until they are CLOSED. A request with the same fingerprint

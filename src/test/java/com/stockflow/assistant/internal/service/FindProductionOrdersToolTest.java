@@ -45,7 +45,7 @@ import static org.mockito.Mockito.when;
 
 /**
  * findProductionOrders: the production orders screen as a list - the screen's permission and warehouse rule, the
- * filters it is asked with, and rows that say how late a producer is without the model comparing dates.
+ * filters it is asked with, and rows that say how late the printing is without the model comparing dates.
  */
 class FindProductionOrdersToolTest {
 
@@ -118,7 +118,7 @@ class FindProductionOrdersToolTest {
     }
 
     @Test
-    @DisplayName("a row: the producer, cartons received of those ordered, the latest sample round, and overdue and "
+    @DisplayName("a row: cartons received of those ordered, the latest sample round, and overdue and "
             + "atRisk worked out from its own dates in Vietnam")
     void rows() {
         as(DISPATCHER);
@@ -138,8 +138,6 @@ class FindProductionOrdersToolTest {
         assertThat(late.cartons()).isEqualTo(30);
         assertThat(late.receivedCartons()).isEqualTo(12);
         assertThat(late.skus()).isEqualTo("CUP-12OZ, LID-90");
-        assertThat(late.producerName()).isEqualTo("Xưởng in Việt");
-        assertThat(late.producerLeadDays()).isEqualTo(14);
         assertThat(late.warehouseCode()).isEqualTo("HCM");
         assertThat(late.deliveryBatchSeq()).isEqualTo(2);
         assertThat(late.sampleStatus()).isNull();
@@ -175,26 +173,6 @@ class FindProductionOrdersToolTest {
     }
 
     @Test
-    @DisplayName("who prints - the producer's name and its standard lead time - goes only to a caller with "
-            + "production-dispatch:READ, as the production order screens send it (G-2, QUYET-DINH B6); Sales get "
-            + "neither")
-    void producerOnlyForWhoSeesTheDispatch() throws Exception {
-        listed(1, row("PRD-20261102-0001", "IN_PRODUCTION", LocalDate.parse("2026-11-20"), null, null));
-
-        as(SALES);
-        FindProductionOrdersTool.Row forSales = tool.run(arguments("ANY", "", "", 5)).productionOrders().getFirst();
-        assertThat(forSales.producerName()).isNull();
-        assertThat(forSales.producerLeadDays()).isNull();
-        assertThat(JSON.writeValueAsString(tool.run(arguments("ANY", "", "", 5)))).doesNotContain("Xưởng in Việt");
-
-        as(DISPATCHER);
-        FindProductionOrdersTool.Row forTheCoordinator = tool.run(arguments("ANY", "", "", 5)).productionOrders()
-                .getFirst();
-        assertThat(forTheCoordinator.producerName()).isEqualTo("Xưởng in Việt");
-        assertThat(forTheCoordinator.producerLeadDays()).isEqualTo(14);
-    }
-
-    @Test
     @DisplayName("more production orders than returned is said: total counts them all")
     void truncated() {
         as(SALES);
@@ -220,19 +198,17 @@ class FindProductionOrdersToolTest {
     }
 
     @Test
-    @DisplayName("the most production orders one call returns, of long producer names and many SKUs, stay well "
+    @DisplayName("the most production orders one call returns, of many SKUs, stay well "
             + "under the result limit; more than that is refused before a lookup")
     void fiftyRowsFit() {
-        // The longest rows: a caller who is sent the producer's name.
         as(DISPATCHER);
-        String longName = "Công ty TNHH Sản xuất Thương mại và Dịch vụ Bao bì Giấy Kraft Miền Nam ".repeat(3);
         List<ProductionOrderQueries.Line> lines = IntStream.range(0, 12)
                 .mapToObj(i -> new ProductionOrderQueries.Line("CUSTOM-PRINTED-CUP-%02d".formatted(i), 100, 50, 20))
                 .toList();
         ProductionOrderQueries.ProductionOrderRow[] rows = IntStream.range(0, FindProductionOrdersTool.MAX_ROWS)
                 .mapToObj(i -> new ProductionOrderQueries.ProductionOrderRow(UUID.randomUUID(),
                         "PRD-20261102-%04d".formatted(i), "IN_PRODUCTION", UUID.randomUUID(),
-                        "SO-20261020-%06d".formatted(i), 3, longName, 14, "HCM", LocalDate.parse("2026-11-20"),
+                        "SO-20261020-%06d".formatted(i), 3, "HCM", LocalDate.parse("2026-11-20"),
                         LocalDate.parse("2026-11-25"), SENT, SENT, true, 3,
                         new ProductionOrderQueries.SampleRound(3, "APPROVED", SENT, SENT), lines))
                 .toArray(ProductionOrderQueries.ProductionOrderRow[]::new);
@@ -278,7 +254,7 @@ class FindProductionOrdersToolTest {
                                                                  LocalDate expected,
                                                                  ProductionOrderQueries.SampleRound latest) {
         return new ProductionOrderQueries.ProductionOrderRow(UUID.randomUUID(), code, status, UUID.randomUUID(),
-                "SO-20261020-000042", 2, "Xưởng in Việt", 14, "HCM", needBy, expected, SENT, null, latest != null,
+                "SO-20261020-000042", 2, "HCM", needBy, expected, SENT, null, latest != null,
                 latest == null ? 0 : latest.roundNo(), latest,
                 List.of(new ProductionOrderQueries.Line("CUP-12OZ", 20, 50, 12),
                         new ProductionOrderQueries.Line("LID-90", 10, 100, 0)));

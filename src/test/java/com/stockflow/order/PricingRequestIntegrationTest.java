@@ -55,9 +55,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /**
  * A pricing request over HTTP with security on (quote rework 18/12, HOP-DONG-API §2 - §4): Sales confirm it from a
  * customer's design request, the coordinator confirms the delivery schedule can be met (owner 20/12), the Accountant
- * reads the facts - every active producer printing each line and every active warehouse - and costs it: COSTED; a
+ * reads the facts - every active warehouse, and those printing each line - and costs it: COSTED; a
  * return from each step, a revision, a cancellation; the costs of an identical earlier request reused at the
- * confirmation; and what each role may not do or read - Sales read no cost and no producer.
+ * confirmation; and what each role may not do or read - Sales read no cost.
  */
 @IntegrationTest
 @Import({PostgresContainer.class, RedisContainer.class})
@@ -86,7 +86,7 @@ class PricingRequestIntegrationTest {
     private UUID account;
     private UUID customer;
     private UUID address;
-    private UUID producer;
+    private UUID warehouse;
 
     @BeforeEach
     void setUp() {
@@ -100,12 +100,12 @@ class PricingRequestIntegrationTest {
         tx.executeWithoutResult(s -> jdbc.update("UPDATE customer.customer SET user_id = ? WHERE id = ?", account,
                 customer));
         address = shippingAddress(customer);
-        producer = new PricingRequests(pricingRequests, sheets, tx, jdbc, entityManager).producer();
+        warehouse = new PricingRequests(pricingRequests, sheets, tx, jdbc, entityManager).printingWarehouse();
     }
 
     @Test
     @DisplayName("from a design request: confirmed (the same key twice, one request), confirmed feasible, costed - "
-            + "COSTED; the design request is closed and answered; Sales read no cost and no producer")
+            + "COSTED; the design request is closed and answered; Sales read no cost")
     void confirmFeasibilityCost() throws Exception {
         CustomerSkuRows.Issued issued = CustomerSkuRows.issueApproved(jdbc, tx, entityManager, customer, 50);
         UUID project = ReferenceRows.designProject(jdbc, customer);
@@ -153,8 +153,8 @@ class PricingRequestIntegrationTest {
                 .andExpect(status().isOk()));
         assertThat(facts.path("copyText").asText()).contains(issued.sku(), "Xuong kip lich giao");
         assertThat(facts.path("feasibilityNote").asText()).isEqualTo("Xuong kip lich giao");
-        assertThat(facts.path("lines").get(0).path("producers").findValuesAsText("id")).as("every active producer "
-                + "printing the line, this fixture's among them").contains(producer.toString());
+        assertThat(facts.path("lines").get(0).path("warehouses").findValuesAsText("id")).as("every active "
+                + "warehouse printing the line").contains(warehouse.toString());
         assertThat(facts.path("warehouses").findValuesAsText("id")).as("every active warehouse")
                 .contains(DemoData.WAREHOUSE_HCM.toString());
         assertThat(facts.path("warehouses").findValuesAsText("id")).hasSize(jdbc.queryForObject(
@@ -168,7 +168,6 @@ class PricingRequestIntegrationTest {
         JsonNode seenBySales = data(http.asRole(Role.SALES_STAFF, sales, get(REQUESTS + "/" + id))
                 .andExpect(status().isOk()));
         assertThat(seenBySales.path("status").asText()).isEqualTo("COSTED");
-        assertThat(seenBySales.toString()).as("no producer for Sales").doesNotContain(producer.toString());
         assertThat(seenBySales.path("lines").get(0).path("sku").asText()).isEqualTo(issued.sku());
         assertThat(seenBySales.path("actions").toString()).contains("DRAW_QUOTE");
         assertThat(seenBySales.toString()).doesNotContain("1500");

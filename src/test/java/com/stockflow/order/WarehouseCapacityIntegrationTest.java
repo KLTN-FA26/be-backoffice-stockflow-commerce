@@ -17,6 +17,7 @@ import com.stockflow.support.CartonRows;
 import com.stockflow.support.DemoData;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
+import com.stockflow.support.WarehousePrints;
 import com.stockflow.support.WithCurrentUser;
 import com.stockflow.warehouse.api.CapacityGroup;
 import org.junit.jupiter.api.DisplayName;
@@ -84,6 +85,7 @@ class WarehouseCapacityIntegrationTest extends ProductionOrderDispatchFixtures {
                     INSERT INTO warehouse.warehouse (id, name, status, prefix, address, map_unit, map_width, map_height,
                                                      version, created_at)
                     VALUES (?, ?, 'ACTIVE', ?, '9 Kho Street', 'M', 50, 50, 0, NOW())""", id, "Warehouse " + code, code);
+            WarehousePrints.everyMethod(jdbc, id);
             jdbc.update("INSERT INTO warehouse.zone (id, warehouse_id, name, color) VALUES (?, ?, 'Zone Z', '#4F81BD')",
                     zone, id);
             shelf(shelfA, id, zone, "A01", 5, 5, 10, 1.2);
@@ -150,7 +152,7 @@ class WarehouseCapacityIntegrationTest extends ProductionOrderDispatchFixtures {
     }
 
     private ProductionOrder drawn(UUID orderId, int batch) {
-        return productionOrders.drawUp(orderId, batch, producer.id(), coordinator);
+        return productionOrders.drawUp(orderId, batch, coordinator);
     }
 
     private ProductionOrder sent(ProductionOrder drawn) {

@@ -46,7 +46,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /**
  * ADR-0022 over HTTP, security on: a quote is drawn from a COSTED pricing request (201, then 200 with the same quote),
  * Sales change one price per line and nothing the request fixed, a newer costed revision is taken by a rebase - the
- * quote is refused at sending while its request is SUPERSEDED - and Sales read neither the cost nor the producer.
+ * quote is refused at sending while its request is SUPERSEDED - and Sales do not read the cost.
  */
 @SecuredIntegrationTest
 class QuoteFromPricingRequestIntegrationTest {
@@ -191,20 +191,18 @@ class QuoteFromPricingRequestIntegrationTest {
     }
 
     @Test
-    @DisplayName("D10, BR-Q10: Sales read the request and the quote drawn from it with no cost and no producer; the "
+    @DisplayName("D10, BR-Q10: Sales read the request and the quote drawn from it with no cost; the "
             + "request's costs are refused them")
-    void salesReadNoCostNorProducer() throws Exception {
+    void salesReadNoCost() throws Exception {
         PricingRequest costed = costed(10);
         JsonNode drawn = data(draw(costed.id()).andExpect(status().isCreated()));
-        // Every active producer printing the line is in the Accountant's facts; the fixture registers one by this name.
-        String producerName = "Xuong in thu";
 
         String request = body(http.asRole(Role.SALES_STAFF, salesId, get("/api/v1/pricing-requests/" + costed.id()))
                 .andExpect(status().isOk()));
         String quote = body(http.asRole(Role.SALES_STAFF, salesId, get("/api/v1/quotes/" + drawn.path("id").asText()))
                 .andExpect(status().isOk()));
         for (String read : List.of(request, quote)) {
-            assertThat(read).doesNotContain(producerName, "unitCost", "markup", "marginAmount");
+            assertThat(read).doesNotContain("unitCost", "markup", "marginAmount");
         }
         http.asRole(Role.SALES_STAFF, salesId, get("/api/v1/pricing-requests/" + costed.id() + "/costs"))
                 .andExpect(status().isForbidden());

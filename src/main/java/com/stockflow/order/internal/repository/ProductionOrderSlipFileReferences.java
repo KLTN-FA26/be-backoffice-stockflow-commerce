@@ -10,7 +10,7 @@ import java.util.Set;
 
 /**
  * The slips production orders were sent with (4A-3), for the orphaned-file sweep: without this the sweep would take a
- * slip for a file nobody names and delete what a producer was sent. The {@code documents} category is shared with what
+ * slip for a file nobody names and delete what was sent. The {@code documents} category is shared with what
  * other modules keep; the sweep asks every owner of a category, so a file is kept while any of them names it.
  */
 @Component

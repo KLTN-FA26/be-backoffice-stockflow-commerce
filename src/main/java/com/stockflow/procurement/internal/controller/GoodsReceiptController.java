@@ -116,7 +116,7 @@ class GoodsReceiptController {
                     RECEIVING `locationCode` and at least one carton in `packages`. An entry with an `lpn` recounts \
                     that carton, one without labels a new one, a carton of the line left out is voided. No count of \
                     pieces: every carton holds the SKU's standard count, which the system assigns, and a carton of \
-                    another count is not listed - it goes back to the producer (BR-13). No \
+                    another count is not listed - it goes back to be repacked (BR-13). No \
                     `lotNumber`: the lot is the production order's code. `unitOfMeasure` names the \
                     SKU's carton of that count when it has several. The response gives each line's `packages` with \
                     their LPNs, to print the labels from.

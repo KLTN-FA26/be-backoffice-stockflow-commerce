@@ -11,7 +11,7 @@ import java.util.UUID;
  *
  * <p>4A-5: {@code receiptType} is {@code PRODUCTION} - the receipt names its production order
  * ({@code productionOrderId}, {@code productionOrderCode} - also the lot of every line - its
- * {@code productionOrderStatus}, {@code producerId}, {@code producerName}), and each line names its
+ * {@code productionOrderStatus}), and each line names its
  * {@code productionOrderLineId} and carries {@code production}, the line against what it orders.</p>
  */
 public record GoodsReceiptResponse(UUID id, String number, UUID warehouseId, String warehouseCode,
@@ -19,8 +19,7 @@ public record GoodsReceiptResponse(UUID id, String number, UUID warehouseId, Str
                                    Instant receivedAt, UUID receivedBy, String receivedByName, Instant confirmedAt,
                                    UUID confirmedBy, String confirmedByName, Instant closedAt, List<Line> lines,
                                    String receiptType, UUID productionOrderId,
-                                   String productionOrderCode, String productionOrderStatus, UUID producerId,
-                                   String producerName) {
+                                   String productionOrderCode, String productionOrderStatus) {
 
     /**
      * No expiry: there is none (03 BR-06, team plan 5-1). {@code unitOfMeasure}: the packing unit of

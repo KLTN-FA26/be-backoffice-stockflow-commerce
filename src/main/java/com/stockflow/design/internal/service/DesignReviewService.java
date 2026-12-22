@@ -398,7 +398,7 @@ public class DesignReviewService {
         bundle.add(artifacts.findById(approval.files().get(DesignArtifactRole.TECHNICAL_SPEC)).orElseThrow());
         bundle.add(sheetFile);
         List<DesignSnapshotAsset> placed = placedImages(id, layout.getDocument());
-        // Every source file of the design, placed or not: the producer separates colours from the originals (4.3).
+        // Every source file of the design, placed or not: the printer separates colours from the originals (4.3).
         List<DesignSnapshotSourceFile> originals = sourceFiles.frozen(id);
         UUID snapshotId = Identifiers.newId();
         DesignSnapshotJpaEntity snapshot = snapshots.saveAndFlush(DesignSnapshotJpaEntity.approved(snapshotId, draft,

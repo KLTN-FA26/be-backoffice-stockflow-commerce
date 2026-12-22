@@ -29,7 +29,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-/** The Production Coordinator's follow-ups and the draft to the producer (contract 3.3). */
+/** The Production Coordinator's follow-ups (contract 3.3). */
 class ProductionFollowUpsTest {
 
     private static final Instant NOW = Instant.parse("2026-11-27T02:00:00Z");
@@ -52,7 +52,7 @@ class ProductionFollowUpsTest {
 
     private static ProductionOrderQueries.FollowUp followUp(String status, FollowUpReason reason) {
         ProductionOrderQueries.ProductionOrderRow row = new ProductionOrderQueries.ProductionOrderRow(PO,
-                "PRD-20261110-0001", status, UUID.randomUUID(), "SO-20261101-000042", 2, "Xưởng in Việt", 10, "HCM",
+                "PRD-20261110-0001", status, UUID.randomUUID(), "SO-20261101-000042", 2, "HCM",
                 TODAY.minusDays(2), TODAY.plusDays(1), NOW, null, false, 0, null,
                 List.of(new ProductionOrderQueries.Line("CUP-12OZ-KH", 40, 50, 15)));
         return new ProductionOrderQueries.FollowUp(row, CUSTOMER, TODAY.minusDays(2), TODAY.plusDays(3), reason,

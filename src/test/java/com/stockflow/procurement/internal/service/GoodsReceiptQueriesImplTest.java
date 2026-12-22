@@ -41,7 +41,7 @@ class GoodsReceiptQueriesImplTest {
         return new GoodsReceipts.Row(UUID.randomUUID(), "GR-20261028-0001", UUID.randomUUID(), "HCM",
                 "Kho Hồ Chí Minh", status, "PGH-778", received, UUID.randomUUID(), "Trần Thị Nhận",
                 received.plusSeconds(600), UUID.randomUUID(), "Lê Văn Xác Nhận", null, GoodsReceiptType.PRODUCTION,
-                UUID.randomUUID(), "LSX-HCM-0007", "Xưởng in Việt", 12);
+                UUID.randomUUID(), "LSX-HCM-0007", 12);
     }
 
     @Test
@@ -71,7 +71,6 @@ class GoodsReceiptQueriesImplTest {
         assertThat(summary.number()).isEqualTo("GR-20261028-0001");
         assertThat(summary.receiptType()).isEqualTo("PRODUCTION");
         assertThat(summary.productionOrderCode()).isEqualTo("LSX-HCM-0007");
-        assertThat(summary.producerName()).isEqualTo("Xưởng in Việt");
         assertThat(summary.warehouseCode()).isEqualTo("HCM");
         assertThat(summary.status()).isEqualTo("IN_PUTAWAY");
         assertThat(summary.receivedAt()).isEqualTo(row.receivedAt());

@@ -271,11 +271,11 @@ SELECT pg_temp.expect_fail_by('K28b3 a held carton is still not moved by hand: t
 -- against it (procurement.check_goods_receipt). Its own rows are written with the row triggers off - the production
 -- order's rules are 21_production_orders.sql's - and its receipt is registered with it as 22_production_receipts.sql does.
 SET LOCAL session_replication_role = replica;
-INSERT INTO ordering.production_order (id, code, sales_order_id, delivery_batch_id, customer_id, producer_id,
+INSERT INTO ordering.production_order (id, code, sales_order_id, delivery_batch_id, customer_id,
                                        receiving_warehouse_id, need_by_date, status, sample_approval_required,
                                        sample_required_by_default, drawn_up_by, sent_by, sent_at)
 VALUES (md5('qa:pk:prod')::uuid, 'PRD-20261109-9015', md5('qa:pk:so')::uuid, md5('qa:pk:batch')::uuid,
-        md5('qa:pk:cust')::uuid, md5('qa:pk:producer')::uuid, md5('demo:wh:HCM')::uuid, CURRENT_DATE + 30, 'SENT', FALSE,
+        md5('qa:pk:cust')::uuid, md5('demo:wh:HCM')::uuid, CURRENT_DATE + 30, 'SENT', FALSE,
         FALSE, md5('demo:user:editor')::uuid, md5('demo:user:editor')::uuid, NOW());
 INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku, cartons, units_per_carton,
                                             design_snapshot_id, print_file_checksum, plate_set_id)

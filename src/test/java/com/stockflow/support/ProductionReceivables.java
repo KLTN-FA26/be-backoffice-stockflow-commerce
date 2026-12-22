@@ -21,9 +21,7 @@ import com.stockflow.order.internal.domain.Order;
 import com.stockflow.order.internal.domain.OrderLine;
 import com.stockflow.order.internal.domain.OrderNumber;
 import com.stockflow.order.internal.domain.OrderRepository;
-import com.stockflow.order.internal.domain.Producer;
 import com.stockflow.order.internal.domain.ProductionOrder;
-import com.stockflow.order.internal.service.ProducerService;
 import com.stockflow.order.internal.service.ProductionOrderService;
 import com.stockflow.order.internal.service.SalesContracts;
 import com.stockflow.order.internal.service.ShippingWarehouseService;
@@ -51,7 +49,7 @@ import java.util.function.Supplier;
 import java.util.stream.IntStream;
 
 /**
- * Finished goods waiting to be received, as 4A-5 leaves them: a production order SENT to a producer for customer
+ * Finished goods waiting to be received, as 4A-5 leaves them: a production order SENT for customer
  * SKUs of their own, on a confirmed contract, delivering to a warehouse the test names. The tests of putaway, cartons,
  * lots and stock lookups need a goods receipt to start from; since purchasing went (4A-8) there is no purchase order
  * to write into the tables, and a goods receipt is only ever against a production order, so they get one here - made
@@ -117,7 +115,6 @@ public class ProductionReceivables {
     private final EntityManager entityManager;
     private final FileStorage storage;
     private final ProductionOrderService productionOrders;
-    private final ProducerService producers;
     private final SalesContracts contracts;
     private final OrderService orders;
     private final OrderRepository orderRepository;
@@ -126,12 +123,10 @@ public class ProductionReceivables {
     private final InventoryService inventory;
     private final ApplicationEventPublisher events;
 
-    private volatile Producer producer;
-
     @Autowired
     public ProductionReceivables(JdbcTemplate jdbc, TransactionTemplate tx, EntityManager entityManager,
                                  FileStorage storage, ProductionOrderService productionOrders,
-                                 ProducerService producers, SalesContracts contracts, OrderService orders,
+                                 SalesContracts contracts, OrderService orders,
                                  OrderRepository orderRepository, ShippingWarehouseService shippingWarehouses,
                                  GoodsReceipts receipts, InventoryService inventory,
                                  ApplicationEventPublisher events) {
@@ -140,7 +135,6 @@ public class ProductionReceivables {
         this.entityManager = entityManager;
         this.storage = storage;
         this.productionOrders = productionOrders;
-        this.producers = producers;
         this.contracts = contracts;
         this.orders = orders;
         this.orderRepository = orderRepository;
@@ -250,12 +244,13 @@ public class ProductionReceivables {
         if (orders.findById(orderId).orElseThrow().status() != OrderStatus.CONFIRMED) {
             throw new IllegalStateException("The fixture's contract did not confirm its order");
         }
+        tx.executeWithoutResult(s -> WarehousePrints.everyMethod(jdbc, warehouseId));
         shippingWarehouses.choose(orderId, warehouseId, sales.userId());
 
         UUID coordinator = tx.execute(s -> ReferenceRows.user(entityManager));
-        ProductionOrder draft = productionOrders.drawUp(orderId, 1, producer().id(), coordinator);
+        ProductionOrder draft = productionOrders.drawUp(orderId, 1, coordinator);
         ProductionOrder waived = productionOrders.edit(draft.id(), draft.version(), new ProductionOrder.Draft(
-                draft.producerId(), draft.needByDate(), draft.note(), false,
+                draft.needByDate(), draft.note(), false,
                 "The customer approved the same print on paper", null));
         ProductionOrder production = productionOrders.send(waived.id(), waived.version(), coordinator);
         List<Goods> goods = issued.stream().map(i -> new Goods(i.sku(), i.itemId(), i.cartonUnitId(),
@@ -362,21 +357,6 @@ public class ProductionReceivables {
         UUID salesUser = tx.execute(s -> ReferenceRows.user(entityManager));
         return new CurrentUser(salesUser, "sales-" + salesUser, Set.of(Role.SALES_STAFF), Set.of(), DataScope.ALL,
                 Set.of(), Set.of());
-    }
-
-    private Producer producer() {
-        Producer p = producer;
-        if (p == null) {
-            synchronized (this) {
-                if (producer == null) {
-                    producer = producers.register("PR-" + UUID.randomUUID().toString().substring(0, 8)
-                            .toUpperCase(Locale.ROOT), new Producer.Details("Receiving test workshop", null, null,
-                            null, Producer.Channel.PDF, 14, null));
-                }
-                p = producer;
-            }
-        }
-        return p;
     }
 
     private static <T> T as(CurrentUser user, Supplier<T> call) {

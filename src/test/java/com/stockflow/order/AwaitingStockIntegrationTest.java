@@ -20,12 +20,10 @@ import com.stockflow.order.internal.domain.Order;
 import com.stockflow.order.internal.domain.OrderLine;
 import com.stockflow.order.internal.domain.OrderNumber;
 import com.stockflow.order.internal.domain.OrderRepository;
-import com.stockflow.order.internal.domain.Producer;
 import com.stockflow.order.internal.domain.ProductionOrder;
 import com.stockflow.order.internal.domain.ProductionOrderStatus;
 import com.stockflow.order.internal.service.DeliveryBatchService;
 import com.stockflow.order.internal.service.OrderReleases;
-import com.stockflow.order.internal.service.ProducerService;
 import com.stockflow.order.internal.service.ProductionOrderService;
 import com.stockflow.order.internal.service.ProductionSampleService;
 import com.stockflow.order.internal.service.SalesContracts;
@@ -110,7 +108,6 @@ class AwaitingStockIntegrationTest {
     @Autowired ProductionOrderService productionOrders;
     @Autowired DeliveryBatchService deliveryBatches;
     @Autowired ProductionSampleService samples;
-    @Autowired ProducerService producers;
     @Autowired SalesContracts contracts;
     @Autowired OrderService orders;
     @Autowired OrderRepository orderRepository;
@@ -128,7 +125,6 @@ class AwaitingStockIntegrationTest {
     private UUID customerId;
     private UUID customerUser;
     private IssuedSku sku;
-    private Producer producer;
     private LocalDate today;
 
     @BeforeEach
@@ -156,8 +152,6 @@ class AwaitingStockIntegrationTest {
         });
         customerUser = PrintSamples.portalUser(jdbc, tx, entityManager, customerId);
         sku = issueSku();
-        producer = producers.register("PO-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT),
-                new Producer.Details("Awaiting stock workshop", null, null, null, Producer.Channel.PDF, 14, null));
         today = LocalDate.now(VIETNAM);
     }
 
@@ -193,6 +187,7 @@ class AwaitingStockIntegrationTest {
             jdbc.update("""
                     INSERT INTO warehouse.bin (id, level_id, location_id, code, x, y, width, length, rotation, type)
                     VALUES (?, ?, ?, 'A', 0, 0, 5, 1.2, 0, 'PALLET')""", Identifiers.newId(), level, location);
+            com.stockflow.support.WarehousePrints.everyMethod(jdbc, id);
         });
         return new Warehouse(id, code, bin);
     }
@@ -280,7 +275,7 @@ class AwaitingStockIntegrationTest {
     }
 
     private ProductionOrder drawUp(UUID orderId, int batchSeq) {
-        return productionOrders.drawUp(orderId, batchSeq, producer.id(), coordinator);
+        return productionOrders.drawUp(orderId, batchSeq, coordinator);
     }
 
     /** Drawn up and sent by the coordinator: SENT. */
@@ -345,7 +340,7 @@ class AwaitingStockIntegrationTest {
         moveWindow(orderId, 2, today.plusDays(42), consent);
 
         assertThat(productionOrders.detail(sentFirst.id()).order().needByDate())
-                .as("sent: the coordinator tells the producer, the date stays").isEqualTo(today.plusDays(18));
+                .as("sent: the coordinator moves it, the date stays").isEqualTo(today.plusDays(18));
         ProductionOrder followed = productionOrders.detail(draftSecond.id()).order();
         assertThat(followed.needByDate()).as("a draft follows the window in force").isEqualTo(today.plusDays(39));
         assertThat(shippingWarehouses.coverage(orderId).batches()).extracting(BatchCoverage::windowStart)
@@ -363,7 +358,7 @@ class AwaitingStockIntegrationTest {
                  WHERE c.order_id = ? AND b.seq = ?""", UUID.class, orderId, seq);
         asSales(() -> deliveryBatches.changeWindow(sales, orderId, batch, new DeliveryBatchService.WindowChange(start,
                 start.plusDays(2), com.stockflow.order.internal.domain.WindowChangeReason.SELLER_DELAY,
-                "The producer is late", null, consent)));
+                "Printing is late", null, consent)));
     }
 
 
@@ -400,7 +395,7 @@ class AwaitingStockIntegrationTest {
                 "UPDATE ordering.customer_order SET printing_started_at = NOW() WHERE id = ?", orderId)))
                 .as("the database keeps it too").hasMessageContaining("printing started at");
 
-        // The producer's goods arrive and are put away: the waiting order holds them, the earliest batch first.
+        // The printed goods arrive and are put away: the waiting order holds them, the earliest batch first.
         stock(CARTONS * PER_CARTON);
         assertThat(shippingWarehouses.topUpWaiting()).isPositive();
         assertThat(shippingWarehouses.coverage(orderId).fullyHeld()).isTrue();
@@ -486,7 +481,7 @@ class AwaitingStockIntegrationTest {
         ProductionOrder printing = sent(drawUp(orderId, 1));
         ProductionOrder drawn = drawUp(orderId, 2);
         ProductionOrder five = sent(productionOrders.edit(drawn.id(), drawn.version(), new ProductionOrder.Draft(
-                drawn.producerId(), drawn.needByDate(), null, true, null,
+                drawn.needByDate(), null, true, null,
                 Map.of(drawn.lines().getFirst().orderLineId(), new ProductionOrder.LineEdit(5, null)))));
         ProductionOrder draft = drawUp(orderId, 2);
         assertThat(draft.lines()).singleElement().extracting(ProductionOrder.Line::cartons).isEqualTo(3);

@@ -179,7 +179,7 @@ class Wf02ChatToConfirmedIntegrationTest {
                         com.stockflow.order.internal.service.OrderPermissions.PRICING_ROUTES,
                         com.stockflow.common.security.Action.UPDATE)),
                 DataScope.ALL, Set.of(), Set.of());
-        new com.stockflow.support.PricingRequests(pricingRows, sheets, tx, jdbc, entityManager).producer();
+        new com.stockflow.support.PricingRequests(pricingRows, sheets, tx, jdbc, entityManager).printingWarehouse();
         UUID requestLine = confirmed.lines().getFirst().id();
         com.stockflow.order.internal.service.PricingRequestViews.Detail routed = WithCurrentUser.call(routing,
                 DataScope.ALL, () -> feasibility.confirm(routing, confirmed.id(),

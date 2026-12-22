@@ -803,7 +803,7 @@ public class DeliveryBatchService {
                 oldStart, oldEnd, change.windowStart(), change.windowEnd(), change.reason());
         // 17 §4.5: a draft production order of the batch takes the new default needed-by date (BR-26: some days before
         // the new window, plan 2 of 2026-12-04, section B); one already sent keeps its date - the production
-        // coordinator tells the producer.
+        // coordinator moves it if needed.
         java.time.LocalDate neededBy = needBy.of(change.windowStart());
         for (com.stockflow.order.internal.domain.ProductionOrder draft : productionOrders.ofSalesOrder(orderId)) {
             if (batch.id().equals(draft.deliveryBatchId()) && draft.followWindow(neededBy)) {

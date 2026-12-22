@@ -581,14 +581,12 @@ class MarginReportIntegrationTest {
         ProductionReceivables.Receivable made = receivables.sent(DemoData.WAREHOUSE_HCM, 4, 10);
         UUID customer = jdbc.queryForObject("SELECT customer_id FROM ordering.customer_order WHERE id = ?", UUID.class,
                 made.salesOrderId());
-        UUID producer = jdbc.queryForObject("SELECT producer_id FROM ordering.production_order WHERE id = ?",
-                UUID.class, made.productionOrderId());
         UUID set = Identifiers.newId();
         UUID madeRow = Identifiers.newId();
         tx.executeWithoutResult(status -> {
             UUID base = jdbc.queryForObject("SELECT plate_set_id FROM ordering.plate_set_sku WHERE sku = ? LIMIT 1",
                     UUID.class, made.sku());
-            // A remake the change of producer made necessary: the company bears it (ck_plate_set_company_borne).
+            // A remake the change of warehouse made necessary: the company bears it (ck_plate_set_company_borne).
             jdbc.update("""
                     INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause,
                                                     company_borne, based_on_set_id, status, entered_by, entered_at)
@@ -601,9 +599,9 @@ class MarginReportIntegrationTest {
             jdbc.update("""
                     INSERT INTO ordering.plate_set_change (id, plate_set_id, action, holder_after, production_order_id,
                                                            changed_by, changed_at)
-                    VALUES (?, ?, 'MADE', ?, ?, NULL, NOW())""", madeRow, set, producer, made.productionOrderId());
-            jdbc.update("UPDATE ordering.plate_set SET status = 'IN_USE', holder_producer_id = ?, made_on = ? "
-                    + "WHERE id = ?", producer, today, set);
+                    VALUES (?, ?, 'MADE', ?, ?, NULL, NOW())""", madeRow, set, DemoData.WAREHOUSE_HCM, made.productionOrderId());
+            jdbc.update("UPDATE ordering.plate_set SET status = 'IN_USE', holder_warehouse_id = ?, made_on = ? "
+                    + "WHERE id = ?", DemoData.WAREHOUSE_HCM, today, set);
             jdbc.update("""
                     INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku)
                     SELECT ?, c.id, c.sku FROM product.customer_skus c WHERE c.sku = ?""", set, made.sku());

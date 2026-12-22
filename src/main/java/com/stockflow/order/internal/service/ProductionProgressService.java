@@ -40,7 +40,7 @@ import java.util.UUID;
  * "Tiến độ đơn của khách" (role screens G-1; QUYET-DINH B6): for each delivery batch an order of a contract still has to
  * deliver, where it stands - its window in force and whether it is late, the cartons each line needs and holds, the
  * production order made for it and how far it came, the print sample waiting for the customer, the open delay alerts.
- * What Sales tell their customers, read for Sales: never who the producer is, nor the slip, the dispatch, the capacity
+ * What Sales tell their customers, read for Sales: never the slip, the capacity
  * board or the acceptance note - the coordinator's schedule ({@link ProductionScheduleService}) carries those and stays
  * the coordinator's.
  *
@@ -113,7 +113,7 @@ public class ProductionProgressService {
     public record Line(UUID orderLineId, String sku, int cartons, int heldCartons) {
     }
 
-    /** The production order made for a batch, without its producer. */
+    /** The production order made for a batch. */
     public record ProductionOrderProgress(UUID id, String code, String status, LocalDate needByDate,
                                           LocalDate expectedCompletionDate, int cartons, int receivedCartons) {
     }

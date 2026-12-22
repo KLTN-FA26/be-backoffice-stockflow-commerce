@@ -10,7 +10,6 @@ import com.stockflow.fulfillment.api.FulfillmentFloorQueries;
 import com.stockflow.inventory.api.InventoryFloorQueries;
 import com.stockflow.order.api.ProductionOrderQueries;
 import com.stockflow.procurement.api.GoodsReceiptQueries;
-import com.stockflow.procurement.api.GoodsReceiptSummary;
 import com.stockflow.reporting.internal.domain.BusinessDay;
 import com.stockflow.warehouse.api.WarehouseService;
 import com.stockflow.warehouse.api.WarehouseView;
@@ -72,7 +71,6 @@ public class WarehouseFloorService {
     private static final String CYCLE_COUNTS = "inventory-cycle-counts";
     private static final String GOODS_RECEIPTS = "procurement-goods-receipts";
     private static final String PRODUCTION_ORDERS = "production-orders";
-    private static final String PRODUCTION_DISPATCH = "production-dispatch";
 
     private final FulfillmentFloorQueries fulfillment;
     private final InventoryFloorQueries inventory;
@@ -113,9 +111,6 @@ public class WarehouseFloorService {
         Instant dayEnd = today.plusDays(1).atStartOfDay(BusinessDay.ZONE).toInstant();
         UUID me = user.userId();
         List<String> failed = new ArrayList<>();
-        // G-2 / B6: the producer's name only for production-dispatch:READ, as the production order screens send it.
-        boolean namesProducers = user.can(PRODUCTION_DISPATCH, Action.READ);
-
         var myPickTasks = read("myPickTasks", failed, can(user, PICK_LISTS, PICKING), () -> section(
                 fulfillment.pickTasksOf(me, warehouseId, OWN_ROWS), Severity.WARN,
                 task -> task.windowEnd() != null && !task.windowEnd().isAfter(today)));
@@ -133,8 +128,7 @@ public class WarehouseFloorService {
         var putBacks = read("putBacks", failed, can(user, PICKING, PICKING), () -> section(
                 fulfillment.putBacks(user, warehouseId, rows), Severity.WARN, card -> false));
         var drafts = read("receiptsInProgress", failed, can(user, GOODS_RECEIPTS, GOODS_RECEIPTS), () -> section(
-                receipts.receipts(List.of("DRAFT"), null, warehouseId, rows)
-                        .map(receipt -> namesProducers ? receipt : withoutProducer(receipt)), Severity.INFO,
+                receipts.receipts(List.of("DRAFT"), null, warehouseId, rows), Severity.INFO,
                 receipt -> false));
         var loads = read("loadsToLoad", failed, can(user, SHIPMENTS, DISPATCH), () -> {
             PageResponse<FulfillmentFloorQueries.LoadCard> page = fulfillment.loadsToLoad(warehouseId, rows);
@@ -147,7 +141,7 @@ public class WarehouseFloorService {
         var incoming = read("incomingProduction", failed, user.can(PRODUCTION_ORDERS, Action.READ), () -> section(
                 productionOrders.followUps(today, ARRIVING_WITHIN_DAYS, warehouseId, rows)
                         .map(WarehouseFloorService::incoming), Severity.INFO,
-                order -> "LATE".equals(order.reason()) || "PRODUCER_OVERDUE".equals(order.reason())));
+                order -> "LATE".equals(order.reason()) || "PRINTING_OVERDUE".equals(order.reason())));
         var shift = read("myShift", failed, true, () -> {
             var picking = fulfillment.shiftOf(me, warehouseId, dayStart, dayEnd);
             var stock = inventory.shiftOf(me, warehouseId, dayStart, dayEnd);
@@ -189,15 +183,8 @@ public class WarehouseFloorService {
         return new WarehouseFloor.Section<>(page.totalElements(), severity.name(), pressing, page.items());
     }
 
-    private static GoodsReceiptSummary withoutProducer(GoodsReceiptSummary receipt) {
-        return new GoodsReceiptSummary(receipt.receiptId(), receipt.number(), receipt.receiptType(),
-                receipt.productionOrderCode(), null, receipt.warehouseCode(), receipt.status(), receipt.receivedAt(),
-                receipt.confirmedAt(), receipt.closedAt());
-    }
-
     private static WarehouseFloor.IncomingProduction incoming(ProductionOrderQueries.FollowUp followUp) {
         ProductionOrderQueries.ProductionOrderRow order = followUp.order();
-        // The producer's name is left out: it is production-dispatch:READ's (G-2 / B6), and the floor needs the goods.
         return new WarehouseFloor.IncomingProduction(order.id(), order.code(), order.status(),
                 order.salesOrderNumber(), order.deliveryBatchSeq(), order.needByDate(),
                 order.expectedCompletionDate(), followUp.reason().name(), followUp.daysLate(), order.cartons(),

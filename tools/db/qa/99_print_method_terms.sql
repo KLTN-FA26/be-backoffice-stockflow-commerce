@@ -1,6 +1,6 @@
 -- =============================================================================
--- A print method's minimum order quantity and lead time, and a producer's own for a method it declares
--- (V20270415000100, V20270415000110). Needs the demo seed (producer DEMO-INDN) and the starting print methods; rolled
+-- A print method's minimum order quantity and lead time, and a warehouse's own for a method it declares
+-- (V20270415000100, V20270415000110). Needs the demo seed (warehouse HCM) and the starting print methods; rolled
 -- back.
 -- =============================================================================
 \set ON_ERROR_STOP on
@@ -54,22 +54,23 @@ SELECT pg_temp.expect_ok('T3 the bounds themselves: 1 piece, 365 days', $q$
 SELECT pg_temp.expect_ok('T3b not declared: both NULL', $q$
     UPDATE product.print_methods SET min_order_quantity = NULL, lead_time_days = NULL WHERE code = 'SCREEN' $q$);
 
-\echo '--- producer_print_method: a producer''s own figures'
-SELECT pg_temp.expect_fail('T4 a producer''s minimum of 0 (ck_producer_print_method_min_order_quantity)', $q$
-    INSERT INTO ordering.producer_print_method (producer_id, print_method_id, min_order_quantity)
-    VALUES (md5('demo:history:producer:INDN')::uuid, md5('print-method:FLEXO')::uuid, 0) $q$);
-SELECT pg_temp.expect_fail('T5 a producer''s lead time of 0 (ck_producer_print_method_lead_time_days)', $q$
-    INSERT INTO ordering.producer_print_method (producer_id, print_method_id, lead_time_days)
-    VALUES (md5('demo:history:producer:INDN')::uuid, md5('print-method:FLEXO')::uuid, 0) $q$);
-SELECT pg_temp.expect_fail('T5b a producer''s lead time over a year (ck_producer_print_method_lead_time_days)', $q$
-    INSERT INTO ordering.producer_print_method (producer_id, print_method_id, lead_time_days)
-    VALUES (md5('demo:history:producer:INDN')::uuid, md5('print-method:FLEXO')::uuid, 366) $q$);
-SELECT pg_temp.expect_ok('T6 a producer states nothing: the method''s figures', $q$
-    INSERT INTO ordering.producer_print_method (producer_id, print_method_id)
-    VALUES (md5('demo:history:producer:INDN')::uuid, md5('print-method:FLEXO')::uuid) $q$);
+\echo '--- warehouse_print_method: a warehouse''s own figures'
+DELETE FROM ordering.warehouse_print_method WHERE warehouse_id = md5('demo:wh:HCM')::uuid;
+SELECT pg_temp.expect_fail('T4 a warehouse''s minimum of 0 (ck_warehouse_print_method_min_order_quantity)', $q$
+    INSERT INTO ordering.warehouse_print_method (warehouse_id, print_method_id, min_order_quantity)
+    VALUES (md5('demo:wh:HCM')::uuid, md5('print-method:FLEXO')::uuid, 0) $q$);
+SELECT pg_temp.expect_fail('T5 a warehouse''s lead time of 0 (ck_warehouse_print_method_lead_time_days)', $q$
+    INSERT INTO ordering.warehouse_print_method (warehouse_id, print_method_id, lead_time_days)
+    VALUES (md5('demo:wh:HCM')::uuid, md5('print-method:FLEXO')::uuid, 0) $q$);
+SELECT pg_temp.expect_fail('T5b a warehouse''s lead time over a year (ck_warehouse_print_method_lead_time_days)', $q$
+    INSERT INTO ordering.warehouse_print_method (warehouse_id, print_method_id, lead_time_days)
+    VALUES (md5('demo:wh:HCM')::uuid, md5('print-method:FLEXO')::uuid, 366) $q$);
+SELECT pg_temp.expect_ok('T6 a warehouse states nothing: the method''s figures', $q$
+    INSERT INTO ordering.warehouse_print_method (warehouse_id, print_method_id)
+    VALUES (md5('demo:wh:HCM')::uuid, md5('print-method:FLEXO')::uuid) $q$);
 SELECT pg_temp.expect_ok('T7 ... or its own', $q$
-    UPDATE ordering.producer_print_method SET min_order_quantity = 3000, lead_time_days = 6
-     WHERE producer_id = md5('demo:history:producer:INDN')::uuid AND print_method_id = md5('print-method:FLEXO')::uuid $q$);
+    UPDATE ordering.warehouse_print_method SET min_order_quantity = 3000, lead_time_days = 6
+     WHERE warehouse_id = md5('demo:wh:HCM')::uuid AND print_method_id = md5('print-method:FLEXO')::uuid $q$);
 
 ROLLBACK;
 \echo 'PASS 99_print_method_terms'

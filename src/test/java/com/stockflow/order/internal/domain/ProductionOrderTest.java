@@ -17,7 +17,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * 4A-2 (kltn-docs 17 §5.3, BR-06, BR-23, BR-24, B33): a production order's life, decided by the aggregate - the
- * coordinator sends a draft straight to its producer, with no approval step (owner, 2026-11-20); 4A-5
+ * coordinator sends a draft straight into printing, with no approval step (owner, 2026-11-20); 4A-5
  * (kltn-docs 03 BR-01, BR-02, BR-10, BR-15; 17 §4.3 step 11): what can be received against it, and what a receipt
  * does to it.
  */
@@ -35,7 +35,7 @@ class ProductionOrderTest {
 
     private static ProductionOrder drawn(boolean firstTime) {
         return ProductionOrder.drawUp("PRD-20261109-0001", UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
-                UUID.randomUUID(), UUID.randomUUID(), LocalDate.of(2026, 12, 1), firstTime,
+                UUID.randomUUID(), LocalDate.of(2026, 12, 1), firstTime,
                 List.of(new ProductionOrder.Line(UUID.randomUUID(), LINE, "CUP-12OZ-ACME", 8, 50, UUID.randomUUID(),
                         "a".repeat(64), null, 0, UUID.randomUUID())), COORDINATOR, NOW);
     }
@@ -45,7 +45,7 @@ class ProductionOrderTest {
     }
 
     private static ProductionOrder.Draft draft(ProductionOrder order, int cartons, boolean sample, String waiver) {
-        return new ProductionOrder.Draft(order.producerId(), LocalDate.of(2026, 11, 28),
+        return new ProductionOrder.Draft(LocalDate.of(2026, 11, 28),
                 "deliver before noon", sample, waiver, Map.of(LINE, new ProductionOrder.LineEdit(cartons, "label A")));
     }
 
@@ -112,7 +112,7 @@ class ProductionOrderTest {
     }
 
     @Test
-    @DisplayName("17 §4.3 step 7: the coordinator sends a draft to its producer - who sent it and when, no approval")
+    @DisplayName("17 §4.3 step 7: the coordinator sends a draft - who sent it and when, no approval")
     void sendMovesADraftToSentAndRecordsWhoSentIt() {
         ProductionOrder order = drawn(false);
         order.pullChanges();
@@ -135,7 +135,7 @@ class ProductionOrderTest {
     }
 
     @Test
-    @DisplayName("17 §4.3 step 8: accepting keeps the coordinator's note, trimmed - who at the producer said it")
+    @DisplayName("17 §4.3 step 8: accepting keeps the coordinator's note, trimmed - who said it")
     void acceptKeepsATrimmedNote() {
         ProductionOrder order = stored(ProductionOrderStatus.SENT, false);
 
@@ -205,7 +205,7 @@ class ProductionOrderTest {
         assertThat(order.needByDate()).isEqualTo(LocalDate.of(2026, 12, 20));
 
         order.send(COORDINATOR, NOW);
-        assertThat(order.followWindow(LocalDate.of(2027, 1, 5))).as("sent: the coordinator tells the producer")
+        assertThat(order.followWindow(LocalDate.of(2027, 1, 5))).as("sent: the coordinator moves it")
                 .isFalse();
         assertThat(order.needByDate()).isEqualTo(LocalDate.of(2026, 12, 20));
     }
@@ -224,14 +224,14 @@ class ProductionOrderTest {
         assertThat(sent.outstandingCartons(LINE)).as("nothing more on its way").isZero();
 
         ProductionOrder printing = new ProductionOrder(UUID.randomUUID(), "PRD-20261109-0002", UUID.randomUUID(),
-                UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), LocalDate.of(2026, 12, 1),
+                UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), LocalDate.of(2026, 12, 1),
                 ProductionOrderStatus.IN_PRODUCTION, false, false, null, null, COORDINATOR, NOW, MANAGER,
                 NOW, null, NOW, MANAGER, NOW, null, null, null, null, null, null, List.of(), 3L);
         assertThatThrownBy(() -> printing.cancel("too late", COORDINATOR, NOW)).extracting(ProductionOrderTest::code)
                 .isEqualTo(ErrorCode.PRODUCTION_ORDER_STATUS_INVALID);
-        printing.close("the producer stopped before delivering anything", COORDINATOR, NOW);
+        printing.close("printing stopped before delivering anything", COORDINATOR, NOW);
         assertThat(printing.status()).isEqualTo(ProductionOrderStatus.CLOSED);
-        assertThat(printing.closingReason()).isEqualTo("the producer stopped before delivering anything");
+        assertThat(printing.closingReason()).isEqualTo("printing stopped before delivering anything");
     }
 
     /**
@@ -243,7 +243,7 @@ class ProductionOrderTest {
         boolean started = status == ProductionOrderStatus.IN_PRODUCTION
                 || status == ProductionOrderStatus.PARTIALLY_RECEIVED || status == ProductionOrderStatus.RECEIVED;
         return new ProductionOrder(UUID.randomUUID(), "PRD-20261109-0003", UUID.randomUUID(), UUID.randomUUID(),
-                UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), LocalDate.of(2026, 12, 1), status, sample,
+                UUID.randomUUID(), UUID.randomUUID(), LocalDate.of(2026, 12, 1), status, sample,
                 sample, null, null, COORDINATOR, sent ? NOW : null, sent ? MANAGER : null,
                 sent ? NOW : null, null, sent ? NOW : null, sent ? MANAGER : null, started ? NOW : null, null, null,
                 null, null, null, null,
@@ -404,7 +404,7 @@ class ProductionOrderTest {
 
     private static ProductionOrder replacement(int cartons, ProductionOrder.Replacement replacement) {
         return ProductionOrder.drawUpReplacement("PRD-20261109-0002", UUID.randomUUID(), UUID.randomUUID(),
-                UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), LocalDate.of(2026, 12, 1),
+                UUID.randomUUID(), UUID.randomUUID(), LocalDate.of(2026, 12, 1),
                 List.of(new ProductionOrder.Line(UUID.randomUUID(), LINE, "CUP-12OZ-ACME", cartons, 50,
                         UUID.randomUUID(), "a".repeat(64), null, 0, UUID.randomUUID())), replacement, COORDINATOR, NOW);
     }
@@ -436,10 +436,10 @@ class ProductionOrderTest {
         assertThat(drawn(false).maxCartons(Map.of(LINE, 5))).as("a standard one: what the batch lacks")
                 .containsEntry(LINE, 5);
 
-        assertThatThrownBy(() -> order.edit(new ProductionOrder.Draft(order.producerId(), order.needByDate(), null,
+        assertThatThrownBy(() -> order.edit(new ProductionOrder.Draft(order.needByDate(), null,
                 false, null, Map.of(LINE, new ProductionOrder.LineEdit(3, null))), Map.of(LINE, 5)))
                 .extracting(ProductionOrderTest::code).isEqualTo(ErrorCode.PRODUCTION_ORDER_EXCEEDS_WRITE_OFFS);
-        order.edit(new ProductionOrder.Draft(order.producerId(), order.needByDate(), null, false, null,
+        order.edit(new ProductionOrder.Draft(order.needByDate(), null, false, null,
                 Map.of(LINE, new ProductionOrder.LineEdit(2, null))), order.maxCartons(Map.of(LINE, 5)));
         assertThat(order.lines().getFirst().cartons()).isEqualTo(2);
     }

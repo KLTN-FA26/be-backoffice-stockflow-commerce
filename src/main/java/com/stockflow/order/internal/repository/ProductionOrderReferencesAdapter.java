@@ -1,8 +1,6 @@
 package com.stockflow.order.internal.repository;
 
 import com.stockflow.order.internal.domain.DeliveryBatchRecords;
-import com.stockflow.order.internal.domain.Producer;
-import com.stockflow.order.internal.domain.ProducerPrintTerms;
 import com.stockflow.order.internal.domain.ProductionOrder;
 
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -28,46 +26,6 @@ class ProductionOrderReferencesAdapter implements ProductionOrderReferences {
     @Override
     public Map<UUID, String> orderNumbers(Collection<UUID> orderIds) {
         return labels("SELECT id, order_number AS label FROM ordering.customer_order WHERE id IN (:ids)", orderIds);
-    }
-
-    @Override
-    public Map<UUID, Producer.Contact> producers(Collection<UUID> producerIds) {
-        List<UUID> wanted = distinct(producerIds);
-        if (wanted.isEmpty()) {
-            return Map.of();
-        }
-        Map<UUID, Producer.Contact> producers = new HashMap<>();
-        jdbc.query("""
-                        SELECT id, code, name, channel, email, contact_name, contact_phone
-                          FROM ordering.producer WHERE id IN (:ids)""", Map.of("ids", wanted),
-                rs -> {
-                    producers.put(rs.getObject("id", UUID.class), new Producer.Contact(rs.getString("code"),
-                            rs.getString("name"), rs.getString("channel"), rs.getString("email"),
-                            rs.getString("contact_name"), rs.getString("contact_phone")));
-                });
-        return producers;
-    }
-
-    @Override
-    public Map<UUID, Map<UUID, ProducerPrintTerms>> producerPrintTerms(Collection<UUID> producerIds) {
-        List<UUID> wanted = distinct(producerIds);
-        if (wanted.isEmpty()) {
-            return Map.of();
-        }
-        Map<UUID, Map<UUID, ProducerPrintTerms>> terms = new HashMap<>();
-        jdbc.query("""
-                        SELECT producer_id, print_method_id, min_order_quantity, lead_time_days
-                          FROM ordering.producer_print_method
-                         WHERE producer_id IN (:ids)
-                           AND (min_order_quantity IS NOT NULL OR lead_time_days IS NOT NULL)""",
-                Map.of("ids", wanted),
-                rs -> {
-                    terms.computeIfAbsent(rs.getObject("producer_id", UUID.class), id -> new HashMap<>())
-                            .put(rs.getObject("print_method_id", UUID.class), new ProducerPrintTerms(
-                                    rs.getObject("min_order_quantity", Integer.class),
-                                    rs.getObject("lead_time_days", Integer.class)));
-                });
-        return terms;
     }
 
     @Override

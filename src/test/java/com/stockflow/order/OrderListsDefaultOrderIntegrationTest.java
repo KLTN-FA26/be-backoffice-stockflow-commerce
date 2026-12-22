@@ -8,7 +8,6 @@ import com.stockflow.order.internal.service.CreditHoldService;
 import com.stockflow.order.internal.service.CustomerOrders;
 import com.stockflow.order.internal.service.DelayAlertService;
 import com.stockflow.order.internal.service.DeliveryFailureService;
-import com.stockflow.order.internal.service.ProducerService;
 import com.stockflow.order.internal.service.ProductionOrderService;
 import com.stockflow.order.internal.service.Quotes;
 import com.stockflow.order.internal.service.ReturnRequestQueries;
@@ -27,7 +26,6 @@ import org.springframework.test.context.TestPropertySource;
 
 import java.util.List;
 import java.util.Set;
-
 
 /**
  * Owner decision SORT-COL-0303: every list with no sort asked for returns its rows by
@@ -52,7 +50,6 @@ class OrderListsDefaultOrderIntegrationTest {
     @Autowired Quotes quotes;
     @Autowired SalesContracts contracts;
     @Autowired ProductionOrderService productionOrders;
-    @Autowired ProducerService producers;
     @Autowired ReturnRequestQueries returns;
     @Autowired CancellationRequestService cancellationRequests;
     @Autowired CreditHoldService creditHolds;
@@ -86,7 +83,7 @@ class OrderListsDefaultOrderIntegrationTest {
         SqlLog.assertUpdatedFirst("ordering.sales_contract", () -> asAdmin(() -> contracts.list(
                 new SalesContracts.ContractQuery(Set.of(), null, null, null, null, 0, 20))));
         SqlLog.assertUpdatedFirst("ordering.production_order", () -> asAdmin(() -> productionOrders.list(null, null,
-                null, null, false, 0, 20, null)));
+                null, false, 0, 20, null)));
     }
 
     @Test
@@ -144,13 +141,5 @@ class OrderListsDefaultOrderIntegrationTest {
         SqlLog.assertOrder("ordering.delay_alert", () -> asAdmin(() -> delayAlerts.list(null, null, false, false, 0, 20)),
                 java.util.regex.Pattern.compile("coalesce\\(a\\.last_modified_at, a\\.opened_at\\) desc, a\\.id desc"));
         SqlLog.assertUpdatedFirst("ordering.delivery_failure_case", () -> asAdmin(() -> deliveryFailures.list(null, 20)));
-    }
-
-    @Test
-    @DisplayName("GET /producers (a catalog, SORT-DM-0303): changed last first; a picker asks for name,asc")
-    void producerList() {
-        SqlLog.assertUpdatedFirst("ordering.producer", () -> asAdmin(() -> producers.list(null, null, 0, 20, null)));
-        SqlLog.assertOrder("ordering.producer", () -> asAdmin(() -> producers.list(null, null, 0, 20, "name,asc")),
-                SqlLog.ascendingBy("name"));
     }
 }

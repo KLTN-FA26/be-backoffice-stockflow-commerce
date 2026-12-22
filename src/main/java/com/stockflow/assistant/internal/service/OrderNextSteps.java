@@ -31,8 +31,8 @@ import java.util.Optional;
  * since chasing, extending or cancelling is their call - and then for the company by a Sales Manager, the only role
  * besides the System Admin holding {@code sales-contract-signatures:APPROVE} (QĐ-2); an instalment paid by the customer (accounting records
  * it); a CREDIT hold decided by accounting (15 §4.3), a FRAUD hold by the Sales Manager, the other holds by Sales with
- * a note, an INVENTORY hold by the warehouse's count; the shipping warehouse chosen by Sales; stock not held and
- * production not received waiting for the production coordinator's producers; an order held in full released by the
+ * a note, an INVENTORY hold by the warehouse's count; the shipping warehouse chosen by the production coordinator;
+ * stock not held and production not received waiting for them too; an order held in full released by the
  * warehouse manager, and a released one picked by the warehouse. A delivery window not open yet is a date, not a
  * person: Sales are named because only they may move it, with the customer's consent (17 BR-28).</p>
  *

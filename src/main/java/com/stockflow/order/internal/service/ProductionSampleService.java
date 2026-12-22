@@ -65,14 +65,14 @@ import java.util.stream.Collectors;
  * SKU since the owner's decision of 2026-12-03, D137).
  *
  * <ul>
- *   <li><b>The Production Coordinator</b> uploads the photos and videos of what the producer printed, each naming the
- *       SKU (production-order line) it shows: round 1 once the producer accepted the order, which moves it to
+ *   <li><b>The Production Coordinator</b> uploads the photos and videos of what was printed, each naming the
+ *       SKU (production-order line) it shows: round 1 once the order was accepted, which moves it to
  *       SAMPLE_PENDING; a new round, with the reprint reason, of the SKUs the customer sent back. They record when a
  *       physical sample went out, add photos to a round still waiting, and work from a queue of the production orders
  *       that need them ({@link #queue}).</li>
  *   <li><b>The customer</b> who owns the production order sees their rounds and answers each SKU once: approved, or
  *       printed again with a note - or the whole round at once, the same answer for every SKU still waiting. When every
- *       SKU of the order is approved mass printing starts and the producer is told. Another customer's round does not
+ *       SKU of the order is approved mass printing starts. Another customer's round does not
  *       exist for them. A round waiting too long is reminded to them once a day ({@link #remindWaiting}).</li>
  *   <li>Every view carries the contract's free sample rounds against the rounds counted so far: past them is the
  *       coordinator's and Sales' warning, never a refusal (14 BR-18).</li>
@@ -146,7 +146,7 @@ public class ProductionSampleService {
      * One production order of the coordinator's queue.
      *
      * @param latest       its latest round; null for {@link QueueState#NEEDS_ROUND}
-     * @param waitingSince since when it has been in this state: the round opened, or answered, or the producer's
+     * @param waitingSince since when it has been in this state: the round opened, or answered, or its
      *                     acceptance for a round still to open
      * @param daysWaiting  whole days since then, in the business's zone
      */
@@ -215,7 +215,7 @@ public class ProductionSampleService {
         if (production.status() != ProductionOrderStatus.ACCEPTED
                 && production.status() != ProductionOrderStatus.SAMPLE_PENDING) {
             throw new BusinessException(ErrorCode.PRODUCTION_ORDER_STATUS_INVALID, ("Production order %s is %s: print "
-                    + "samples are uploaded once the producer accepted it and until the customer approves one")
+                    + "samples are uploaded once it was accepted and until the customer approves one")
                     .formatted(production.code(), production.status()));
         }
         return staged.begin(FileCategory.PRINT_SAMPLE, by, request);
@@ -358,10 +358,10 @@ public class ProductionSampleService {
      * @param state null for all three
      */
     @Transactional(readOnly = true)
-    public PageResponse<QueueItem> queue(QueueState state, UUID producerId, UUID customerId, int page, int size) {
+    public PageResponse<QueueItem> queue(QueueState state, UUID customerId, int page, int size) {
         Pages.of(page, size);
         Set<UUID> warehouses = WarehouseScope.restriction().map(AssignedWarehouses::ids).orElse(null);
-        SampleRoundRepository.IdPage found = sampleRounds.queue(state == null ? null : state.name(), producerId,
+        SampleRoundRepository.IdPage found = sampleRounds.queue(state == null ? null : state.name(),
                 customerId, warehouses, page, size);
         Map<UUID, ProductionOrder> byId = productionOrders.findAllById(found.ids()).stream()
                 .collect(Collectors.toMap(ProductionOrder::id, Function.identity()));
@@ -453,7 +453,7 @@ public class ProductionSampleService {
     /**
      * The customer's answers to SKUs of their round (13 BR-13, D137), each once. The round closes when every SKU in it
      * is answered; every SKU of the production order approved, it goes into mass production - the sales order records
-     * that printing started (BR-11), in this transaction - and its producer is told to print the batch (B31). Sent back,
+     * that printing started (BR-11), in this transaction. Sent back,
      * the production order stays SAMPLE_PENDING for the coordinator to open the next round with those SKUs.
      *
      * @param answers by production-order line id
@@ -483,14 +483,14 @@ public class ProductionSampleService {
         if (answered.result() == SampleRound.Result.APPROVED) {
             // SOAT-CODE-2 #1, #3, #8: approved, it goes into production - the plate locks before anything is written,
             // and each line's set settled while it may still change.
-            plateSets.prepareForProduction(production.id(), production.producerId());
+            plateSets.prepareForProduction(production.id(), production.receivingWarehouseId());
         }
         // The SKUs and the round first: tg_production_order_sample starts mass printing once every SKU is approved.
         sampleRounds.update(answered);
         ProductionOrder saved = production;
         if (answered.result() == SampleRound.Result.APPROVED) {
             saved = productionOrders.save(production);
-            // B31: the producer is told to print the batch, once per approval - after commit, by notification.
+            // B31: the warehouse is told to print the batch, once per approval - after commit, by notification.
             dispatch.sampleApproved(saved, now);
         }
         roundChanged(saved, answered, SampleRoundChanged.ANSWERED, now);

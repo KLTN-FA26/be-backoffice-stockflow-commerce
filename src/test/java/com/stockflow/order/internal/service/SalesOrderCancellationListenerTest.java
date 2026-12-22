@@ -56,7 +56,7 @@ class SalesOrderCancellationListenerTest {
 
     private static ProductionOrder production(ProductionOrderStatus status, long version) {
         return new ProductionOrder(UUID.randomUUID(), "PRD-20261109-%04d".formatted(version), ORDER, UUID.randomUUID(),
-                UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), LocalDate.of(2026, 12, 1), status, false,
+                UUID.randomUUID(), UUID.randomUUID(), LocalDate.of(2026, 12, 1), status, false,
                 false, null, null, UUID.randomUUID(), null, null, null, null, null, null, null, null, null,
                 null, null, null, null, List.of(), version);
     }
@@ -110,7 +110,7 @@ class SalesOrderCancellationListenerTest {
         ProductionOrder printing = production(ProductionOrderStatus.IN_PRODUCTION, 2);
         stored(draft, printing);
         UUID coordinator = UUID.randomUUID();
-        when(identities.notificationRecipientsHolding(SalesOrderCancellationListener.TELLS_PRODUCERS, null))
+        when(identities.notificationRecipientsHolding(SalesOrderCancellationListener.FOLLOWS_PRINTING, null))
                 .thenReturn(List.of(new com.stockflow.identity.api.StaffContact(coordinator, "c@example.vn")));
 
         listener.on(cancelled(SALES, null));

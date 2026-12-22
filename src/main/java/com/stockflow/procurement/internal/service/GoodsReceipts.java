@@ -25,7 +25,7 @@ import java.util.UUID;
  */
 public interface GoodsReceipts {
 
-    /** 4A-5: goods delivered by a producer against one production order (kltn-docs 03 §4.1 step 1). */
+    /** 4A-5: printed goods received against one production order (kltn-docs 03 §4.1 step 1). */
     record CreateForProductionOrder(UUID productionOrderId, String deliveryNote, String note) {
     }
 
@@ -106,26 +106,26 @@ public interface GoodsReceipts {
     }
 
     /**
-     * The names next to the ids are for display (SCRUM-464); a name is null when its row is gone. {@code productionOrder*},
-     * {@code producer*}: the production order of a PRODUCTION receipt (4A-5).
+     * The names next to the ids are for display (SCRUM-464); a name is null when its row is gone. {@code productionOrder*}:
+     * the production order of a PRODUCTION receipt (4A-5).
      */
     record ReceiptView(UUID id, String number, UUID warehouseId, String warehouseCode, String warehouseName,
                        GoodsReceiptStatus status, String deliveryNote, String note, Instant receivedAt,
                        UUID receivedBy, String receivedByName, Instant confirmedAt, UUID confirmedBy,
                        String confirmedByName, Instant closedAt, List<LineView> lines,
                        GoodsReceiptType receiptType, UUID productionOrderId, String productionOrderCode,
-                       String productionOrderStatus, UUID producerId, String producerName) {
+                       String productionOrderStatus) {
     }
 
     /**
-     * {@code receiptType}, {@code productionOrder*}, {@code producerName}: 4A-5. {@code cartons}: the cartons labelled on
+     * {@code receiptType}, {@code productionOrder*}: 4A-5. {@code cartons}: the cartons labelled on
      * it, voided ones left out (#526).
      */
     record Row(UUID id, String number, UUID warehouseId, String warehouseCode, String warehouseName,
                GoodsReceiptStatus status, String deliveryNote, Instant receivedAt, UUID receivedBy,
                String receivedByName, Instant confirmedAt, UUID confirmedBy, String confirmedByName,
                Instant closedAt, GoodsReceiptType receiptType, UUID productionOrderId, String productionOrderCode,
-               String producerName, int cartons) {
+               int cartons) {
     }
 
     /**

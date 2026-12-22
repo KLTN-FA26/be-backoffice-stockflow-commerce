@@ -31,8 +31,6 @@ import com.stockflow.inventory.api.PackagingSpecResolver;
 import com.stockflow.inventory.api.WarehouseOccupancy;
 import com.stockflow.order.internal.domain.OrderId;
 import com.stockflow.order.internal.domain.OrderRepository;
-import com.stockflow.order.internal.domain.Producer;
-import com.stockflow.order.internal.domain.ProducerRepository;
 import com.stockflow.order.internal.domain.ProductionOrder;
 import com.stockflow.order.internal.domain.ProductionOrderRepository;
 import com.stockflow.order.internal.domain.ProductionOrderSlip;
@@ -143,7 +141,7 @@ public class ProductionOrderDispatch {
     }
 
     /**
-     * Everything a producer is handed for one line of a production order (task 3.4): the slip (once sent), the files
+     * Everything a line of a production order is printed from (task 3.4): the slip (once sent), the files
      * of the approved bundle, the customer's original images and the source files - each only when it exists - and
      * who confirmed holding the rights to its images ({@code imageRights}, null for a design approved before
      * submissions recorded the commitment). {@code missing} names what the store no longer holds.
@@ -155,7 +153,6 @@ public class ProductionOrderDispatch {
 
     private final ProductionOrderRepository productionOrders;
     private final ProductionOrderSlipRepository slips;
-    private final ProducerRepository producers;
     private final SalesContractRepository contracts;
     private final SellerProperties seller;
     private final IdentityService identity;
@@ -173,7 +170,7 @@ public class ProductionOrderDispatch {
     private final DesignPrints prints;
 
     ProductionOrderDispatch(ProductionOrderRepository productionOrders, ProductionOrderSlipRepository slips,
-                            ProducerRepository producers, SalesContractRepository contracts,
+                            SalesContractRepository contracts,
                             SellerProperties seller, IdentityService identity, WarehouseService warehouses,
                             CustomerSkus customerSkus, PackagingSpecResolver packaging, DesignService designs,
                             ProductionOrderSlipDocument document,
@@ -185,7 +182,6 @@ public class ProductionOrderDispatch {
         this.orders = orders;
         this.productionOrders = productionOrders;
         this.slips = slips;
-        this.producers = producers;
         this.contracts = contracts;
         this.seller = seller;
         this.identity = identity;
@@ -232,8 +228,6 @@ public class ProductionOrderDispatch {
 
     private Slip slipFacts(ProductionOrder production, Instant at) {
         Map<String, PackagingSpec.CartonSpec> sizes = cartonSizes(production);
-        Producer producer = producers.findById(production.producerId()).orElseThrow(() -> new BusinessException(
-                ErrorCode.PRODUCER_NOT_FOUND, "No producer " + production.producerId()));
         Optional<WarehouseView> warehouse = warehouses.findWarehouse(production.receivingWarehouseId());
         // The slip no longer prints the delivery batch (design 2026-11-19), but sending a production order whose
         // batch is gone from the live contract is still refused, as it was when the slip printed its window.
@@ -256,8 +250,7 @@ public class ProductionOrderDispatch {
                     rightsOf.get(line.designSnapshotId())));
         }
         var coordinator = identity.user(production.drawnUpBy());
-        return new Slip(new ProductionOrderSlipDocument.Facts(production.code(), at, seller.name(), producer.code(),
-                producer.name(), contact(producer),
+        return new Slip(new ProductionOrderSlipDocument.Facts(production.code(), at, seller.name(),
                 warehouse.map(WarehouseView::name).orElse(production.receivingWarehouseId().toString()),
                 warehouse.map(WarehouseView::address).orElse(null), production.needByDate(),
                 production.sampleApprovalRequired(), production.note(), person(coordinator), coordinator.email(),
@@ -502,7 +495,7 @@ public class ProductionOrderDispatch {
      * for (Q7, Q10), measured as now - so a contract signed before the company changed carton is packed as signed, not
      * in the variant's new carton. A line whose order line names no carton (older data) falls back to the packing rule
      * chain of load planning, the variant's active carton. A SKU with no measured carton is absent. Advisory: the
-     * producer packs to the line's units per carton.
+     * goods are packed to the line's units per carton.
      */
     private Map<String, PackagingSpec.CartonSpec> cartonSizes(ProductionOrder production) {
         Map<UUID, UUID> signed = new HashMap<>();
@@ -537,7 +530,7 @@ public class ProductionOrderDispatch {
      * The volume of every carton in cubic metres (three decimals), or null when a SKU's carton has no size. Measured by
      * the carton spec of inventory (BE1), the measure the warehouse capacity board counts what is coming by, so the m³
      * the warehouse manager is told are the m³ the board adds to its incoming column - not by the packing rule chain of
-     * load planning ({@link #cartonSizes(ProductionOrder)}), which only advises the producer on the slip.
+     * load planning ({@link #cartonSizes(ProductionOrder)}), which only advises whoever packs, on the slip.
      *
      * @param cartonVolumes one carton of each SKU, m³ ({@code WarehouseOccupancy.cartonVolumesM3})
      */
@@ -556,16 +549,6 @@ public class ProductionOrderDispatch {
     private static String size(PackagingSpec.CartonSpec carton) {
         return carton == null ? null : "%d x %d x %d mm".formatted(carton.lengthMm(), carton.widthMm(),
                 carton.heightMm());
-    }
-
-    private static String contact(Producer producer) {
-        List<String> parts = new ArrayList<>();
-        for (String part : new String[] {producer.contactName(), producer.contactPhone(), producer.email()}) {
-            if (part != null && !part.isBlank()) {
-                parts.add(part);
-            }
-        }
-        return parts.isEmpty() ? null : String.join(" - ", parts);
     }
 
     /** A staff member's name as the slip prints it: an account named on a production order exists (its foreign key). */

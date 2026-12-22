@@ -8,7 +8,7 @@ import java.util.Objects;
  * (decision Q2, 2026-10-12; BR-PRD-10, kltn-docs 17 §4.4). Entered, never computed: there is no formula. It is
  * kept out of what the customer paid — the rest is asked back as a refund by {@code payment} (Q6b) — and what
  * the payments do not cover becomes a receivable (Q6a). Recording it collects nothing and marks nothing paid. What the
- * printing cost the business is between it and its producer, not this. It is the customer's side only unless Sales say
+ * printing cost the business is its own, not this. It is the customer's side only unless Sales say
  * otherwise: since D50 (2026-11-28) they choose who bears it, and when the {@link CancellationFeeBearer#COMPANY
  * company} does, the customer is charged nothing and the amount, reason and detail are kept as a cost of the company.
  *

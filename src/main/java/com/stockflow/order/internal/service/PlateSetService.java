@@ -22,8 +22,7 @@ import com.stockflow.order.internal.domain.PlateSetCause;
 import com.stockflow.order.internal.domain.PlateSetChangeAction;
 import com.stockflow.order.internal.domain.PlateSetStatus;
 import com.stockflow.order.internal.domain.PlateUsage;
-import com.stockflow.order.internal.domain.Producer;
-import com.stockflow.order.internal.domain.ProducerRepository;
+import com.stockflow.order.internal.domain.WarehouseDirectory;
 import com.stockflow.order.internal.entity.PlateSetChangeJpaEntity;
 import com.stockflow.order.internal.entity.PlateSetJpaEntity;
 import com.stockflow.order.internal.entity.PlateSettingJpaEntity;
@@ -91,7 +90,7 @@ import java.util.stream.Collectors;
  * printed ({@link PlateUsageQuery}) and the extension: {@link PlateSet#expired}.</p>
  *
  * <p><b>A set built on a base</b> ({@link PlateSet#baseSetId}: a PARTIAL set, and every set made from one - its remake,
- * new plates at another producer; SOAT-CODE-9 #2) prints with that base's other plates, and the base with its own base,
+ * new plates at another warehouse; SOAT-CODE-9 #2) prints with that base's other plates, and the base with its own base,
  * down the chain ({@link #printingWith}). <b>One whose base was retired or expired</b> (owner decision D3) prints nothing - its production orders are not
  * sent or started ({@link #requireSendable}, {@link #prepareForProduction}) - until one of two ways out: the base is
  * made again, and every live PARTIAL set built on it adopts the remake in the same transaction ({@link #remake}); or
@@ -154,11 +153,11 @@ public class PlateSetService implements PlateFees {
     }
 
     /**
-     * The set a production order line prints with, chosen at its producer (THIET-KE c.12 "Gán và làm").
+     * The set a production order line prints with, chosen at its warehouse (THIET-KE c.12 "Gán và làm").
      *
-     * @param holderDiffers the set is kept by another producer (for a PARTIAL set not made: its parent's set is):
+     * @param holderDiffers the set is kept by another warehouse (for a PARTIAL set not made: its parent's set is):
      *                      it is transferred when the order goes into production, unless the coordinator chooses new
-     *                      plates there ({@link #newAtProducer})
+     *                      plates there ({@link #newAtWarehouse})
      */
     public record Assignment(UUID setId, PlateSetStatus status, boolean holderDiffers, UUID holderId) {
     }
@@ -166,15 +165,15 @@ public class PlateSetService implements PlateFees {
     /**
      * A set the production order screen shows beside a line.
      *
-     * @param keeperId the producer keeping the plates: the set's holder, or for a PARTIAL set not made its parent
+     * @param keeperId the warehouse keeping the plates: the set's holder, or for a PARTIAL set not made its parent
      *                 set's; null when nobody keeps them (not made, or made for every run)
      */
     public record LinePlate(UUID setId, PlateSetStatus status, boolean expired, UUID holderId, String holderName,
                             LocalDate keepUntil, UUID keeperId) {
 
-        /** The plates are kept by another producer than {@code producerId}: moved there, or made again there. */
-        public boolean holderDiffers(UUID producerId) {
-            return keeperId != null && !keeperId.equals(producerId);
+        /** The plates are kept by another warehouse than {@code warehouseId}: moved there, or made again there. */
+        public boolean holderDiffers(UUID warehouseId) {
+            return keeperId != null && !keeperId.equals(warehouseId);
         }
     }
 
@@ -187,7 +186,7 @@ public class PlateSetService implements PlateFees {
     private final PlateUsageQuery usage;
     private final PrintMethods printMethods;
     private final CustomerSkus customerSkus;
-    private final ProducerRepository producers;
+    private final WarehouseDirectory warehouses;
     private final ProductionOrderReferences references;
     private final IdentityService identity;
     private final DesignPrints designPrints;
@@ -197,7 +196,7 @@ public class PlateSetService implements PlateFees {
     @SuppressWarnings("java:S107") // the collaborators of the plate sets
     PlateSetService(PlateSetJpaRepository sets, PlateSetLocks locks, PlateSetChangeJpaRepository changes,
                     PlateSettingJpaRepository settings, PlateUsageQuery usage, PrintMethods printMethods,
-                    CustomerSkus customerSkus, ProducerRepository producers, ProductionOrderReferences references,
+                    CustomerSkus customerSkus, WarehouseDirectory warehouses, ProductionOrderReferences references,
                     IdentityService identity, DesignPrints designPrints, ApplicationEventPublisher events,
                     Clock clock) {
         this.sets = sets;
@@ -207,7 +206,7 @@ public class PlateSetService implements PlateFees {
         this.usage = usage;
         this.printMethods = printMethods;
         this.customerSkus = customerSkus;
-        this.producers = producers;
+        this.warehouses = warehouses;
         this.references = references;
         this.identity = identity;
         this.designPrints = designPrints;
@@ -239,7 +238,7 @@ public class PlateSetService implements PlateFees {
                     boolean expired = primary.expired(primaryLimits, primaryUse, today);
                     parentSet = new PlateOptions.ParentSet(primary, expired, baseUnusable(primary, limitsOf, today));
                     shown = new PlateSets.ParentSet(primary.id(), primary.status().name(), expired,
-                            producerName(primary.holderProducerId()), primaryUse.lastUsedOn(),
+                            warehouseName(primary.holderWarehouseId()), primaryUse.lastUsedOn(),
                             primaryUse.unitsPrinted(), primary.keepUntil(primaryLimits, primaryUse), primary.cost());
                 }
                 parent = new PlateSets.Parent(parentSku.sku(), shown);
@@ -330,7 +329,7 @@ public class PlateSetService implements PlateFees {
     // ---- production orders ---------------------------------------------------------------------------------------
 
     /**
-     * The set each SKU's line prints with at {@code producerId}, under the locks of the production order path (its
+     * The set each SKU's line prints with at {@code warehouseId}, under the locks of the production order path (its
      * sales order and production order are held already): the set kept there, else the one not made yet, else the one
      * made for every run, else the one kept elsewhere (to be transferred). An expired set is chosen all the same and
      * shown: the coordinator extends it or makes it again.
@@ -338,7 +337,38 @@ public class PlateSetService implements PlateFees {
      * @throws BusinessException {@code PLATE_SET_STATE_INVALID} ({@code details.sku}) for a SKU with no live set
      */
     @Transactional(propagation = Propagation.MANDATORY)
-    public Map<String, Assignment> assign(UUID producerId, Collection<String> skus) {
+    public Map<String, Assignment> assign(UUID warehouseId, Collection<String> skus) {
+        Map<String, Assignment> chosen = chosenAt(warehouseId, skus);
+        skus.stream().filter(sku -> !chosen.containsKey(sku)).sorted().findFirst().ifPresent(sku -> {
+            throw new BusinessException(ErrorCode.PLATE_SET_STATE_INVALID, "SKU " + sku + " has no plate set to "
+                    + "print with", List.of(), Map.of("sku", sku, "status", "NONE"));
+        });
+        return chosen;
+    }
+
+    /** {@link #assign}, the set of each SKU only and one with no live set left out: its order's warehouse changes. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Map<String, UUID> chooseLive(UUID warehouseId, Collection<String> skus) {
+        Map<String, UUID> chosen = new HashMap<>();
+        chosenAt(warehouseId, skus).forEach((sku, assignment) -> chosen.put(sku, assignment.setId()));
+        return chosen;
+    }
+
+    /** The warehouses keeping a live set of each of {@code skus}; a SKU whose plates are kept nowhere is absent. */
+    @Transactional(readOnly = true)
+    public Map<String, Set<UUID>> holdersOf(Collection<String> skus) {
+        Map<String, List<UUID>> bySku = usage.setsOfSkus(skus);
+        Map<UUID, UUID> holders = new HashMap<>();
+        loaded(bySku.values().stream().flatMap(List::stream).distinct().toList()).stream()
+                .filter(s -> s.live() && s.holderWarehouseId() != null)
+                .forEach(s -> holders.put(s.id(), s.holderWarehouseId()));
+        Map<String, Set<UUID>> found = new HashMap<>();
+        bySku.forEach((sku, sets) -> sets.stream().map(holders::get).filter(Objects::nonNull)
+                .forEach(holder -> found.computeIfAbsent(sku, key -> new HashSet<>()).add(holder)));
+        return found;
+    }
+
+    private Map<String, Assignment> chosenAt(UUID warehouseId, Collection<String> skus) {
         Map<String, Assignment> chosen = new LinkedHashMap<>();
         if (skus.isEmpty()) {
             return chosen;
@@ -354,30 +384,29 @@ public class PlateSetService implements PlateFees {
         for (String sku : new TreeSet<>(skus)) {
             List<PlateSet> live = bySku.getOrDefault(sku, List.of()).stream().map(locked::get)
                     .filter(Objects::nonNull).filter(PlateSet::live).toList();
-            PlateSet set = chooseAt(live, producerId, used);
+            PlateSet set = chooseAt(live, warehouseId, used);
             if (set == null) {
-                throw new BusinessException(ErrorCode.PLATE_SET_STATE_INVALID, "SKU " + sku + " has no plate set to "
-                        + "print with", List.of(), Map.of("sku", sku, "status", "NONE"));
+                continue;
             }
-            chosen.put(sku, new Assignment(set.id(), set.status(), holderDiffers(set, producerId, bases),
+            chosen.put(sku, new Assignment(set.id(), set.status(), holderDiffers(set, warehouseId, bases),
                     keeperOf(set, bases)));
         }
         return chosen;
     }
 
     /**
-     * "Làm khuôn mới ở đó": new plates at {@code producerId} for a SKU whose set is kept by another producer, borne by
+     * "Làm khuôn mới ở đó": new plates at {@code warehouseId} for a SKU whose set is kept by another warehouse, borne by
      * the company (REMAKE_PRODUCER), NOT_MADE until the order goes into production. Takes the locks of {@link #assign}.
      *
      * @throws BusinessException {@code PLATE_SET_STATE_INVALID} unless the SKU's set is kept elsewhere and it has none
-     *         at {@code producerId} nor one not made; {@code PLATE_SET_INVALID} for the cost
+     *         at {@code warehouseId} nor one not made; {@code PLATE_SET_INVALID} for the cost
      */
     @Transactional(propagation = Propagation.MANDATORY)
-    public UUID newAtProducer(String sku, UUID producerId, BigDecimal cost, UUID by) {
-        Assignment current = assign(producerId, List.of(sku)).get(sku);
+    public UUID newAtWarehouse(String sku, UUID warehouseId, BigDecimal cost, UUID by) {
+        Assignment current = assign(warehouseId, List.of(sku)).get(sku);
         if (!current.holderDiffers() || current.status() != PlateSetStatus.IN_USE) {
             throw new BusinessException(ErrorCode.PLATE_SET_STATE_INVALID, "SKU " + sku + " already has a plate set "
-                    + "at the producer, or one not made yet", List.of(),
+                    + "at the warehouse, or one not made yet", List.of(),
                     Map.of("sku", sku, "status", current.status().name()));
         }
         PlateSet base = toDomain(sets.findById(current.setId()).orElseThrow());
@@ -386,7 +415,7 @@ public class PlateSetService implements PlateFees {
         // SOAT-CODE-9 #2: new plates of a set built on a base complete the same base (tg_plate_set_remake_keeps_base).
         PlateSet born = PlateSet.born(Identifiers.newId(), base.methodCode(), false, base.plateCount(), cost,
                 PlateSetCause.REMAKE_PRODUCER, true, null, base.id(), base.baseSetId(), by, now);
-        insert(born, List.of(new PlateUsageQuery.SkuRef(own.id(), sku)), "New plates at another producer than the "
+        insert(born, List.of(new PlateUsageQuery.SkuRef(own.id(), sku)), "New plates at another warehouse than the "
                 + "one keeping set " + base.id(), now);
         return born.id();
     }
@@ -406,7 +435,7 @@ public class PlateSetService implements PlateFees {
      * Refuses to send production order {@code productionOrderId} while a line would print with plates retired or
      * expired (SOAT-CODE-2 #1; LUONG-NGHIEP-VU 4.3: the coordinator decides at the production order - "Vẫn dùng được"
      * extends the set, "Nhập chi phí làm lại" makes it again). Sending is the moment the plates are promised to the
-     * producer, so expiry is checked here, on the day of sending; once sent, the start checks only that the plates
+     * warehouse, so expiry is checked here, on the day of sending; once sent, the start checks only that the plates
      * still exist ({@link #prepareForProduction}). A PARTIAL set prints with its base's other plates, so its base is
      * checked the same way.
      *
@@ -431,32 +460,32 @@ public class PlateSetService implements PlateFees {
     }
 
     /**
-     * Before production order {@code productionOrderId} goes into production at {@code producerId} - on each of the
+     * Before production order {@code productionOrderId} goes into production at {@code warehouseId} - on each of the
      * three paths, before the production order is saved: what makes the plates ({@link #markMade}) runs after the
      * start is written, when a line's set can no longer change (tg_production_order_line_plate_set). Under the plate
      * locks, each line:
      * <ul>
-     *   <li>prints with the set kept by {@code producerId} when the SKU has one and the line names another: making or
-     *       moving the other there would give the SKU two live sets at one producer (SOAT-CODE-2 #8);</li>
+     *   <li>prints with the set kept by {@code warehouseId} when the SKU has one and the line names another: making or
+     *       moving the other there would give the SKU two live sets at one warehouse (SOAT-CODE-2 #8);</li>
      *   <li>prints with another live set of its SKU, chosen as at the draw-up, when its own was retired since;</li>
      *   <li>is refused when it still prints with retired plates, or a PARTIAL set whose base was retired, or when
-     *       moving or making its set at the producer would give another SKU of the set two live sets there.</li>
+     *       moving or making its set at the warehouse would give another SKU of the set two live sets there.</li>
      * </ul>
      *
      * @throws BusinessException {@code PLATE_SET_STATE_INVALID}
      */
     @Transactional(propagation = Propagation.MANDATORY)
-    public void prepareForProduction(UUID productionOrderId, UUID producerId) {
+    public void prepareForProduction(UUID productionOrderId, UUID warehouseId) {
         LineSets locked = lockLineSets(productionOrderId);
         Map<UUID, PlateUsage> used = usage.usage(locked.sets().keySet());
         for (PlateUsageQuery.LineRef line : locked.lines()) {
             PlateSet set = locked.sets().get(line.plateSetId());
             List<PlateSet> live = locked.liveOf(line.sku());
-            PlateSet keptHere = live.stream().filter(s -> !s.perRun() && producerId.equals(s.holderProducerId()))
+            PlateSet keptHere = live.stream().filter(s -> !s.perRun() && warehouseId.equals(s.holderWarehouseId()))
                     .findFirst().orElse(null);
             PlateSet chosen = set;
             if (set.status() == PlateSetStatus.RETIRED) {
-                chosen = Objects.requireNonNullElse(chooseAt(live, producerId, used), set);
+                chosen = Objects.requireNonNullElse(chooseAt(live, warehouseId, used), set);
             } else if (keptHere != null && !set.perRun() && !keptHere.id().equals(set.id())) {
                 chosen = keptHere;
             }
@@ -465,14 +494,14 @@ public class PlateSetService implements PlateFees {
             }
             requireLive(line.sku(), chosen, locked.sets());
             for (PlateSet printing : printingWith(chosen, locked.sets())) {
-                requireNoClash(line.sku(), chosen, printing, producerId);
+                requireNoClash(line.sku(), chosen, printing, warehouseId);
             }
         }
     }
 
     /**
      * Makes the sets of a production order that went into production: each set not made becomes IN_USE, kept by
-     * {@code producerId} from the Vietnam day of {@code startedAt}; a set kept by another producer - or the parent's set
+     * {@code warehouseId} from the Vietnam day of {@code startedAt}; a set kept by another warehouse - or the parent's set
      * of a PARTIAL one - is transferred to it (THIET-KE c.12; the default "Chuyển khuôn sang"). A PARTIAL set's base not
      * made yet - a retired base made again, which the PARTIAL set adopted (owner decision D3) - is made here too: the
      * revision prints with it, so its first start makes it, as it makes the revision's own plates. Called on all three
@@ -487,7 +516,7 @@ public class PlateSetService implements PlateFees {
      * @throws BusinessException {@code PLATE_SET_STATE_INVALID} for a line printing with retired plates
      */
     @Transactional(propagation = Propagation.MANDATORY)
-    public void markMade(UUID productionOrderId, UUID producerId, Instant startedAt, UUID by) {
+    public void markMade(UUID productionOrderId, UUID warehouseId, Instant startedAt, UUID by) {
         LineSets locked = lockLineSets(productionOrderId);
         LocalDate day = BusinessCalendar.date(startedAt);
         Instant now = clock.instant();
@@ -500,7 +529,7 @@ public class PlateSetService implements PlateFees {
             PlateSet set = current.get(line.plateSetId());
             requireLive(line.sku(), set, current);
             for (PlateSet printing : printingWith(set, current)) {
-                makeOrMove(printing, producerId, day, productionOrderId, by, now, moved);
+                makeOrMove(printing, warehouseId, day, productionOrderId, by, now, moved);
                 if (printing.feeOwed()) {
                     owed.add(printing.id());
                 }
@@ -523,7 +552,7 @@ public class PlateSetService implements PlateFees {
         }
         List<PlateSet> loaded = loaded(new ArrayList<>(new LinkedHashSet<>(setIds)));
         Map<UUID, PlateUsage> used = usage.usage(ids(loaded));
-        Map<UUID, String> names = producerNames(loaded.stream().map(PlateSet::holderProducerId).toList());
+        Map<UUID, String> names = warehouseNames(loaded.stream().map(PlateSet::holderWarehouseId).toList());
         Map<UUID, PlateSet> bases = basesOf(loaded);
         LocalDate today = today();
         Function<String, PlateLimits> limitsOf = limits();
@@ -531,7 +560,7 @@ public class PlateSetService implements PlateFees {
             PlateLimits limits = limitsOf.apply(set.methodCode());
             PlateUsage use = used.get(set.id());
             found.put(set.id(), new LinePlate(set.id(), set.status(), set.expired(limits, use, today),
-                    set.holderProducerId(), names.get(set.holderProducerId()), set.keepUntil(limits, use),
+                    set.holderWarehouseId(), names.get(set.holderWarehouseId()), set.keepUntil(limits, use),
                     keeperOf(set, bases)));
         }
         return found;
@@ -903,7 +932,7 @@ public class PlateSetService implements PlateFees {
 
     /**
      * "Đánh dấu hỏng / mòn / khác": retired for good, with the reason. A line of a production order not yet in
-     * production that printed with it prints with another live set of its SKU, chosen at that order's producer as at
+     * production that printed with it prints with another live set of its SKU, chosen at that order's warehouse as at
      * the draw-up, when there is one; else it keeps the retired set, its draft still editable and its batch's window
      * still movable (SOAT-CODE-2 #2), and the order is not sent or started until the set is made again, which takes
      * its place ({@link #remake}).
@@ -926,24 +955,22 @@ public class PlateSetService implements PlateFees {
     }
 
     /**
-     * "Chuyển khuôn sang": another ACTIVE producer keeps the set, which none of its SKUs has a live set at already.
+     * "Chuyển khuôn sang": another ACTIVE warehouse keeps the set, which none of its SKUs has a live set at already.
      *
-     * @throws BusinessException {@code PLATE_SET_NOT_FOUND}; {@code OPTIMISTIC_LOCK}; {@code PRODUCER_NOT_FOUND};
-     *         {@code PRODUCER_INACTIVE}; {@code PLATE_SET_STATE_INVALID}
+     * @throws BusinessException {@code PLATE_SET_NOT_FOUND}; {@code OPTIMISTIC_LOCK}; {@code WAREHOUSE_NOT_FOUND};
+     *         {@code PLATE_SET_STATE_INVALID}
      */
     @Transactional
-    public PlateSetView transfer(UUID id, long version, UUID producerId, String note, UUID by) {
-        Producer producer = producers.findById(producerId).orElseThrow(() -> new BusinessException(
-                ErrorCode.PRODUCER_NOT_FOUND, "Producer " + producerId + " not found"));
-        if (producer.status() != Producer.Status.ACTIVE) {
-            throw new BusinessException(ErrorCode.PRODUCER_INACTIVE, "Producer " + producerId + " is inactive");
+    public PlateSetView transfer(UUID id, long version, UUID warehouseId, String note, UUID by) {
+        if (warehouses.active().stream().noneMatch(w -> w.id().equals(warehouseId))) {
+            throw new BusinessException(ErrorCode.WAREHOUSE_NOT_FOUND, "No active warehouse " + warehouseId);
         }
         PlateSet set = lockOne(id, version);
-        PlateSet next = set.transferredTo(producerId);
-        PlateSet clash = keptThereAlready(set, producerId);
+        PlateSet next = set.transferredTo(warehouseId);
+        PlateSet clash = keptThereAlready(set, warehouseId);
         if (clash != null) {
             throw new BusinessException(ErrorCode.PLATE_SET_STATE_INVALID, "A SKU of plate set " + id + " already has "
-                    + "a set kept by that producer", List.of(), Map.of("status", set.status().name(),
+                    + "a set kept by that warehouse", List.of(), Map.of("status", set.status().name(),
                     "clashPlateSetId", clash.id()));
         }
         save(next);
@@ -1480,26 +1507,26 @@ public class PlateSetService implements PlateFees {
 
     // ---- internals -------------------------------------------------------------------------------------------------
 
-    private void makeOrMove(PlateSet set, UUID producerId, LocalDate day, UUID productionOrderId, UUID by,
+    private void makeOrMove(PlateSet set, UUID warehouseId, LocalDate day, UUID productionOrderId, UUID by,
                             Instant now, Set<UUID> moved) {
         if (!moved.add(set.id()) || set.perRun() || set.status() == PlateSetStatus.RETIRED) {
             return;
         }
         if (set.status() == PlateSetStatus.NOT_MADE) {
-            PlateSet made = set.made(producerId, day);
+            PlateSet made = set.made(warehouseId, day);
             save(made);
             record(set, made, PlateSetChangeAction.MADE, null, productionOrderId, by, now);
-        } else if (!producerId.equals(set.holderProducerId())) {
-            PlateSet transferred = set.transferredTo(producerId);
+        } else if (!warehouseId.equals(set.holderWarehouseId())) {
+            PlateSet transferred = set.transferredTo(warehouseId);
             save(transferred);
             record(set, transferred, PlateSetChangeAction.TRANSFERRED, "Moved with the production order",
                     productionOrderId, by, now);
         }
     }
 
-    /** The set a line prints with at {@code producerId}, among the SKU's live sets. */
-    private static PlateSet chooseAt(List<PlateSet> live, UUID producerId, Map<UUID, PlateUsage> used) {
-        return live.stream().filter(s -> !s.perRun() && producerId.equals(s.holderProducerId())).findFirst()
+    /** The set a line prints with at {@code warehouseId}, among the SKU's live sets. */
+    private static PlateSet chooseAt(List<PlateSet> live, UUID warehouseId, Map<UUID, PlateUsage> used) {
+        return live.stream().filter(s -> !s.perRun() && warehouseId.equals(s.holderWarehouseId())).findFirst()
                 .or(() -> live.stream().filter(s -> s.status() == PlateSetStatus.NOT_MADE).findFirst())
                 .or(() -> live.stream().filter(PlateSet::perRun).findFirst())
                 .or(() -> live.stream().filter(s -> s.status() == PlateSetStatus.IN_USE)
@@ -1538,9 +1565,9 @@ public class PlateSetService implements PlateFees {
         return loaded(baseIds).stream().collect(Collectors.toMap(PlateSet::id, Function.identity()));
     }
 
-    private static boolean holderDiffers(PlateSet set, UUID producerId, Map<UUID, PlateSet> bases) {
+    private static boolean holderDiffers(PlateSet set, UUID warehouseId, Map<UUID, PlateSet> bases) {
         UUID keeper = keeperOf(set, bases);
-        return keeper != null && !keeper.equals(producerId);
+        return keeper != null && !keeper.equals(warehouseId);
     }
 
     private static UUID keeperOf(PlateSet set, Map<UUID, PlateSet> bases) {
@@ -1549,9 +1576,9 @@ public class PlateSetService implements PlateFees {
         }
         if (set.status() == PlateSetStatus.NOT_MADE && set.partial()) {
             PlateSet base = bases.get(set.baseSetId());
-            return base == null || base.status() != PlateSetStatus.IN_USE ? null : base.holderProducerId();
+            return base == null || base.status() != PlateSetStatus.IN_USE ? null : base.holderWarehouseId();
         }
-        return set.holderProducerId();
+        return set.holderWarehouseId();
     }
 
     private void insert(PlateSet set, List<PlateUsageQuery.SkuRef> skus, String note, Instant now) {
@@ -1580,7 +1607,7 @@ public class PlateSetService implements PlateFees {
     }
 
     private static void apply(PlateSetJpaEntity row, PlateSet set) {
-        row.apply(set.status().name(), set.cost(), set.feeOrderId(), set.feeState().name(), set.holderProducerId(),
+        row.apply(set.status().name(), set.cost(), set.feeOrderId(), set.feeState().name(), set.holderWarehouseId(),
                 set.madeOn(),
                 set.extendedUntil(), set.extendedUnits(), set.retiredKind() == null ? null : set.retiredKind().name(),
                 set.retiredReason(), set.retiredBy(), set.retiredAt());
@@ -1593,7 +1620,7 @@ public class PlateSetService implements PlateFees {
         boolean extension = action == PlateSetChangeAction.EXTENDED;
         changes.save(new PlateSetChangeJpaEntity(Identifiers.newId(), after.id(), action.name(),
                 cost ? before.cost() : null, cost ? after.cost() : null,
-                holder ? before.holderProducerId() : null, holder ? after.holderProducerId() : null,
+                holder ? before.holderWarehouseId() : null, holder ? after.holderWarehouseId() : null,
                 extension ? before.extendedUntil() : null, extension ? after.extendedUntil() : null,
                 extension ? before.extendedUnits() : null, extension ? after.extendedUnits() : null,
                 note, productionOrderId, by, at));
@@ -1835,14 +1862,14 @@ public class PlateSetService implements PlateFees {
     }
 
     /**
-     * Refuses to make or move {@code printing} (a line's set, or a PARTIAL set's base) at {@code producerId} when
+     * Refuses to make or move {@code printing} (a line's set, or a PARTIAL set's base) at {@code warehouseId} when
      * another SKU printing with it already has a live set kept there: the commit would refuse it as two live sets at
      * one keeper (tg_plate_set_sku_unique_live) and the coordinator chooses new plates there instead.
      */
-    private void requireNoClash(String sku, PlateSet set, PlateSet printing, UUID producerId) {
+    private void requireNoClash(String sku, PlateSet set, PlateSet printing, UUID warehouseId) {
         boolean keeperChanges = !printing.perRun() && (printing.status() == PlateSetStatus.NOT_MADE
-                || (printing.status() == PlateSetStatus.IN_USE && !producerId.equals(printing.holderProducerId())));
-        PlateSet clash = keeperChanges ? keptThereAlready(printing, producerId) : null;
+                || (printing.status() == PlateSetStatus.IN_USE && !warehouseId.equals(printing.holderWarehouseId())));
+        PlateSet clash = keeperChanges ? keptThereAlready(printing, warehouseId) : null;
         if (clash != null) {
             Map<String, Object> details = new LinkedHashMap<>();
             details.put("sku", sku);
@@ -1850,28 +1877,28 @@ public class PlateSetService implements PlateFees {
             details.put("status", printing.status().name());
             details.put("clashPlateSetId", clash.id());
             throw new BusinessException(ErrorCode.PLATE_SET_STATE_INVALID, "Plate set " + printing.id() + " cannot "
-                    + "be kept by producer " + producerId + ": a SKU of it has set " + clash.id() + " there",
+                    + "be kept by warehouse " + warehouseId + ": a SKU of it has set " + clash.id() + " there",
                     List.of(), details);
         }
     }
 
     /**
-     * Another live set kept by {@code producerId} of a SKU printing with {@code set}, or null. Read under the SKUs'
+     * Another live set kept by {@code warehouseId} of a SKU printing with {@code set}, or null. Read under the SKUs'
      * plate locks the caller holds (every writer of a set takes the locks of all its SKUs).
      */
-    private PlateSet keptThereAlready(PlateSet set, UUID producerId) {
+    private PlateSet keptThereAlready(PlateSet set, UUID warehouseId) {
         List<String> skus = usage.skusOf(List.of(set.id())).getOrDefault(set.id(), List.of()).stream()
                 .map(PlateUsageQuery.SkuRef::sku).toList();
         Set<UUID> others = new TreeSet<>();
         usage.setsOfSkus(skus).values().forEach(others::addAll);
         others.remove(set.id());
         return loaded(new ArrayList<>(others)).stream()
-                .filter(o -> o.live() && producerId.equals(o.holderProducerId())).findFirst().orElse(null);
+                .filter(o -> o.live() && warehouseId.equals(o.holderWarehouseId())).findFirst().orElse(null);
     }
 
     /**
      * The lines of production orders not yet in production that print with retired set {@code setId} print with
-     * another live set of their SKU, chosen at their order's producer as {@link #assign} chooses; a line whose SKU has
+     * another live set of their SKU, chosen at their order's warehouse as {@link #assign} chooses; a line whose SKU has
      * none keeps the retired set. Under the plate locks of the set's SKUs (a line's SKU is one of them), which every
      * writer of those SKUs' sets takes.
      */
@@ -1890,7 +1917,7 @@ public class PlateSetService implements PlateFees {
         for (PlateUsageQuery.OpenLine line : open) {
             List<PlateSet> live = bySku.getOrDefault(line.sku(), List.of()).stream().map(byId::get)
                     .filter(Objects::nonNull).filter(PlateSet::live).toList();
-            PlateSet chosen = chooseAt(live, line.producerId(), used);
+            PlateSet chosen = chooseAt(live, line.warehouseId(), used);
             if (chosen != null) {
                 usage.pointLine(line.lineId(), chosen.id());
             }
@@ -1921,10 +1948,10 @@ public class PlateSetService implements PlateFees {
         Map<UUID, List<PlateUsageQuery.SkuRef>> skus = usage.skusOf(ids);
         Map<UUID, PlateUsage> used = usage.usage(ids);
         Map<UUID, List<PlateSetChangeJpaEntity>> history = new HashMap<>();
-        Set<UUID> producerIds = new HashSet<>();
+        Set<UUID> warehouseIds = new HashSet<>();
         Set<UUID> people = new HashSet<>();
         loaded.forEach(s -> {
-            producerIds.add(s.holderProducerId());
+            warehouseIds.add(s.holderWarehouseId());
             people.add(s.enteredBy());
             people.add(s.retiredBy());
         });
@@ -1933,8 +1960,8 @@ public class PlateSetService implements PlateFees {
                 List<PlateSetChangeJpaEntity> rows = changes.findBySet(id);
                 history.put(id, rows);
                 rows.forEach(c -> {
-                    producerIds.add(c.getHolderBefore());
-                    producerIds.add(c.getHolderAfter());
+                    warehouseIds.add(c.getHolderBefore());
+                    warehouseIds.add(c.getHolderAfter());
                     people.add(c.getChangedBy());
                 });
             }
@@ -1945,7 +1972,7 @@ public class PlateSetService implements PlateFees {
         Set<UUID> retiredBases = bases.keySet();
         Map<UUID, UUID> remakes = usage.remakesOf(retiredBases);
         Map<UUID, List<UUID>> partials = usage.livePartialsOn(ids);
-        Map<UUID, String> producerNames = producerNames(producerIds);
+        Map<UUID, String> warehouseNames = warehouseNames(warehouseIds);
         people.remove(null);
         Map<UUID, String> names = people.isEmpty() ? new HashMap<>() : new HashMap<>(identity.displayNames(people));
         LocalDate today = today();
@@ -1961,8 +1988,8 @@ public class PlateSetService implements PlateFees {
                     s.retiredReason(), s.retiredBy(), names.get(s.retiredBy()), s.retiredAt());
             List<HistoryView> lines = detail ? history.get(s.id()).stream().map(c -> new HistoryView(
                     PlateSetChangeAction.valueOf(c.getAction()), c.getCostBefore(), c.getCostAfter(),
-                    c.getHolderBefore(), producerNames.get(c.getHolderBefore()), c.getHolderAfter(),
-                    producerNames.get(c.getHolderAfter()), c.getExtendedUntilBefore(), c.getExtendedUntilAfter(),
+                    c.getHolderBefore(), warehouseNames.get(c.getHolderBefore()), c.getHolderAfter(),
+                    warehouseNames.get(c.getHolderAfter()), c.getExtendedUntilBefore(), c.getExtendedUntilAfter(),
                     c.getExtendedUnitsBefore(), c.getExtendedUnitsAfter(), c.getNote(), c.getProductionOrderId(),
                     c.getChangedBy(), names.get(c.getChangedBy()), c.getChangedAt())).toList() : null;
             List<ProductionOrderUseView> uses = detail ? usage.usesOf(s.id()).stream()
@@ -1971,8 +1998,8 @@ public class PlateSetService implements PlateFees {
             views.add(new PlateSetView(s.id(), skus.getOrDefault(s.id(), List.of()).stream()
                     .map(r -> new SkuView(r.customerSkuId(), r.sku())).toList(), s.methodCode(),
                     s.perRun() ? PrintMethodSummary.PER_RUN : PrintMethodSummary.REUSABLE, s.plateCount(), s.cost(),
-                    s.cause(), s.companyBorne(), s.status(), s.expired(limits, use, today), s.holderProducerId(),
-                    producerNames.get(s.holderProducerId()), s.madeOn(), use.lastUsedOn(), use.unitsPrinted(),
+                    s.cause(), s.companyBorne(), s.status(), s.expired(limits, use, today), s.holderWarehouseId(),
+                    warehouseNames.get(s.holderWarehouseId()), s.madeOn(), use.lastUsedOn(), use.unitsPrinted(),
                     s.keepUntil(limits, use), s.extendedUntil(), s.extendedUnits(), retired, s.feeOrderId(),
                     s.feeState(), borneFor.getOrDefault(s.id(), PlateUsageQuery.BorneFor.NONE).quoteId(),
                     borneFor.getOrDefault(s.id(), PlateUsageQuery.BorneFor.NONE).orderId(), s.basedOnSetId(), s.baseSetId(), s.originSnapshotId(), s.note(), s.enteredBy(), names.get(s.enteredBy()),
@@ -2029,19 +2056,19 @@ public class PlateSetService implements PlateFees {
         return null;
     }
 
-    private Map<UUID, String> producerNames(Collection<UUID> producerIds) {
-        List<UUID> known = producerIds.stream().filter(Objects::nonNull).distinct().toList();
+    private Map<UUID, String> warehouseNames(Collection<UUID> warehouseIds) {
+        List<UUID> known = warehouseIds.stream().filter(Objects::nonNull).distinct().toList();
         // A HashMap, never Map.of(): a set kept by nobody looks its keeper up by a null id.
         Map<UUID, String> names = new HashMap<>();
         if (known.isEmpty()) {
             return names;
         }
-        references.producers(known).forEach((id, contact) -> names.put(id, contact.name()));
+        warehouses.findAll(known).forEach((id, warehouse) -> names.put(id, warehouse.name()));
         return names;
     }
 
-    private String producerName(UUID producerId) {
-        return producerId == null ? null : producerNames(List.of(producerId)).get(producerId);
+    private String warehouseName(UUID warehouseId) {
+        return warehouseId == null ? null : warehouseNames(List.of(warehouseId)).get(warehouseId);
     }
 
     /**
@@ -2070,7 +2097,7 @@ public class PlateSetService implements PlateFees {
                 row.getPlateCount(), row.getCost(), PlateSetCause.valueOf(row.getCause()), row.isCompanyBorne(),
                 row.getFeeOrderId(), PlateFeeState.valueOf(row.getFeeState()), row.getOriginSnapshotId(),
                 row.getBasedOnSetId(), row.getBaseSetId(),
-                PlateSetStatus.valueOf(row.getStatus()), row.getHolderProducerId(), row.getMadeOn(),
+                PlateSetStatus.valueOf(row.getStatus()), row.getHolderWarehouseId(), row.getMadeOn(),
                 row.getExtendedUntil(), row.getExtendedUnits(),
                 row.getRetiredKind() == null ? null : PlateRetiredKind.valueOf(row.getRetiredKind()),
                 row.getRetiredReason(), row.getRetiredBy(), row.getRetiredAt(), row.getNote(), row.getEnteredBy(),

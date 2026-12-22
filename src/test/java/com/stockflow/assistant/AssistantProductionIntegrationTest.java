@@ -44,14 +44,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /**
  * Production orders through the assistant (ROLE-3, rescoped by ADR-0010): {@code findProductionOrders} end to end with
  * the real security chain, the real permission aspect, real migrations and a scripted model. Printing is done by
- * producers outside the system, one production order per delivery batch of a signed contract's order; what the tool
+ * the order's warehouse, one production order per delivery batch of a signed contract's order; what the tool
  * returns is what the production orders screen would show the asker: that screen's permission decides whether, their
  * warehouses decide which, and the sales order's number comes back only to a caller who may read orders or typed it.
  * And {@code findOrder} names the production order its order still waits for.
  *
  * <p>The production orders are real ones, made through the order module by {@link ProductionReceivables}: a contract
  * drawn up, sent and signed, the shipping warehouse chosen, a production order drawn up, its print sample waived,
- * approved and so SENT. The HCM one is then accepted by its producer for a day after its batch needs the goods (4A-7
+ * approved and so SENT. The HCM one is then accepted for a day after its batch needs the goods (4A-7
  * AT_RISK). The in-house print shop the old version of this test read (prepress holds, blanks issued, spoilage) is
  * gone with the production module (V20261108000100).</p>
  */
@@ -61,8 +61,7 @@ class AssistantProductionIntegrationTest {
     private static final String BASE = "/api/v1/assistant/conversations";
     private static final String TOOL = "findProductionOrders";
     private static final ZoneId VIETNAM = ZoneId.of("Asia/Ho_Chi_Minh");
-    /** {@code ProductionReceivables}' producer and customer, as it registers them. */
-    private static final String PRODUCER = "Receiving test workshop";
+    /** {@code ProductionReceivables}' customer, as it registers it. */
     private static final String CUSTOMER = "Receiving Test Co";
 
     @Autowired MockMvc mockMvc;
@@ -76,7 +75,7 @@ class AssistantProductionIntegrationTest {
 
     private SecuredMvc http;
     private LocalDate today;
-    /** Received at HCM, 20 cartons of 50: accepted by the producer for {@link #expected}, after it is needed. */
+    /** Received at HCM, 20 cartons of 50: accepted for {@link #expected}, after it is needed. */
     private ProductionReceivables.Receivable hcm;
     private String hcmOrder;
     private LocalDate expected;
@@ -103,7 +102,7 @@ class AssistantProductionIntegrationTest {
 
     @Test
     @DisplayName("Sales get the production order of a customer order: dates, lateness worked out, cartons and print "
-            + "sample, of the order only its number, and never who prints it (G-2, QUYET-DINH B6)")
+            + "sample, of the order only its number")
     void readsTheProductionOfAnOrder() throws Exception {
         assertThat(granted("SALES_STAFF", "production-orders:READ")).as("the seeded grant this case relies on")
                 .isTrue();
@@ -123,7 +122,6 @@ class AssistantProductionIntegrationTest {
                 .containsEntry("status", "ACCEPTED")
                 .containsEntry("salesOrderNumber", hcmOrder)
                 .containsEntry("deliveryBatchSeq", 1)
-                .doesNotContainKeys("producerName", "producerLeadDays")
                 .containsEntry("warehouseCode", "HCM")
                 .containsEntry("needByDate", needBy(hcm).toString())
                 .containsEntry("expectedCompletionDate", expected.toString())
@@ -134,12 +132,10 @@ class AssistantProductionIntegrationTest {
                 .containsEntry("sampleRequired", false)
                 .containsEntry("sampleRounds", 0)
                 .doesNotContainKey("sampleStatus");
-        assertThat(row).as("the producer expects the goods after the batch needs them (4A-7)")
+        assertThat(row).as("the goods are expected after the batch needs them (4A-7)")
                 .containsEntry("atRisk", true);
         assertThat(result).as("nothing of the customer, nor of another order").doesNotContain(CUSTOMER,
                 hcm.salesOrderId().toString(), away.productionCode(), awayOrder);
-        assertThat(granted("SALES_STAFF", "production-dispatch:READ")).as("Sales may not see who prints").isFalse();
-        assertThat(result).as("the producer is not Sales' business (B6)").doesNotContain(PRODUCER);
     }
 
     /**
@@ -168,10 +164,6 @@ class AssistantProductionIntegrationTest {
                 .containsExactly(hcm.productionCode());
         assertThat(JsonPath.<List<String>>read(byCode, "$.productionOrders[*].salesOrderNumber"))
                 .containsExactly(hcmOrder);
-        assertThat(granted("SALES_MANAGER", "production-dispatch:READ")).isTrue();
-        assertThat(JsonPath.<Map<String, Object>>read(byCode, "$.productionOrders[0]"))
-                .as("who prints, for a holder of production-dispatch:READ (G-2)")
-                .containsEntry("producerName", PRODUCER).containsEntry("producerLeadDays", 14);
         assertThat(byCode).doesNotContain(awayOrder);
         assertThat(JsonPath.<List<String>>read(result(conversation, "toolu_typed"),
                 "$.productionOrders[*].salesOrderNumber")).containsExactly(hcmOrder);
@@ -191,7 +183,7 @@ class AssistantProductionIntegrationTest {
                 .andExpect(jsonPath("$.data.toolCalls[0].outcome").value("DENIED"));
 
         assertThat(result(conversation, "toolu_denied")).startsWith("NOT_PERMITTED")
-                .contains("production-orders:READ").doesNotContain(hcm.productionCode(), PRODUCER);
+                .contains("production-orders:READ").doesNotContain(hcm.productionCode());
     }
 
     @Test

@@ -19,12 +19,12 @@ import java.util.UUID;
  * 48, BR-30). Pure: the facts are read by the caller, so every rule is a unit test away.
  *
  * <ul>
- *   <li><b>AT_RISK</b> - a production order the producer accepted and is still making ({@link #AT_RISK_STATUSES}:
+ *   <li><b>AT_RISK</b> - a production order accepted and still being made ({@link #AT_RISK_STATUSES}:
  *       ACCEPTED onward, not yet received in full) has an expected completion day after its need-by day. The day is
- *       given when the producer accepts (17 §4.3 step 8), so a SENT order has none to compare.</li>
+ *       given at its acceptance (17 §4.3 step 8), so a SENT order has none to compare.</li>
  *   <li><b>PRODUCTION_LATE</b> - the need-by day is past (today is after it) and the production order is sent but not
  *       received in full ({@link #LATE_STATUSES}: SENT to PARTIALLY_RECEIVED). A draft or one waiting for approval is
- *       not with a producer, so it cannot be late; one received, closed or cancelled no longer brings anything.</li>
+ *       not in printing, so it cannot be late; one received, closed or cancelled no longer brings anything.</li>
  *   <li><b>PO_NEEDED</b> - an order whose shortage is followed ({@link Facts#shortageFollowed}) has a batch with a
  *       window that still lacks cartons no open production order brings (the production order's own count of what a
  *       batch lacks - held stock first, then what open production orders bring, the earliest batch first), and the

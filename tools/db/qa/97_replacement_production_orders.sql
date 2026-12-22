@@ -40,11 +40,11 @@ END $$;
 -- lines. Its draft copies are drawn up for the same batch, received where the order ships, printing with a live set
 -- of the line's SKU (the set the old line names may have been replaced since: V20270420002890).
 CREATE TEMP TABLE base ON COMMIT DROP AS
-SELECT p.id AS po, p.code, p.sales_order_id, p.delivery_batch_id, p.customer_id, p.producer_id,
+SELECT p.id AS po, p.code, p.sales_order_id, p.delivery_batch_id, p.customer_id,
        o.shipping_warehouse_id, l.order_line_id, l.sku, l.units_per_carton, l.design_snapshot_id, l.print_file_checksum,
        (SELECT s.id FROM ordering.plate_set_sku k JOIN ordering.plate_set s ON s.id = k.plate_set_id
          WHERE k.sku = l.sku AND s.status <> 'RETIRED'
-         ORDER BY (s.holder_producer_id IS NOT DISTINCT FROM p.producer_id) DESC, s.id LIMIT 1) AS plate_set_id
+         ORDER BY (s.holder_warehouse_id IS NOT DISTINCT FROM p.receiving_warehouse_id) DESC, s.id LIMIT 1) AS plate_set_id
   FROM ordering.production_order p
   JOIN ordering.customer_order o ON o.id = p.sales_order_id
   JOIN LATERAL (SELECT * FROM ordering.production_order_line x WHERE x.production_order_id = p.id
@@ -87,10 +87,10 @@ SET LOCAL session_replication_role = origin;
 
 CREATE FUNCTION pg_temp.draft(po_id UUID, po_code TEXT, po_kind TEXT, replaces UUID) RETURNS void
     LANGUAGE sql AS $$
-    INSERT INTO ordering.production_order (id, code, sales_order_id, delivery_batch_id, customer_id, producer_id,
+    INSERT INTO ordering.production_order (id, code, sales_order_id, delivery_batch_id, customer_id,
                                            receiving_warehouse_id, need_by_date, status, sample_approval_required,
                                            sample_required_by_default, drawn_up_by, kind, replaces_production_order_id)
-    SELECT po_id, po_code, sales_order_id, delivery_batch_id, customer_id, producer_id, shipping_warehouse_id,
+    SELECT po_id, po_code, sales_order_id, delivery_batch_id, customer_id, shipping_warehouse_id,
            CURRENT_DATE + 30, 'DRAFT', FALSE, FALSE, md5('demo:user:editor')::uuid, po_kind, replaces
       FROM base
 $$;
@@ -188,7 +188,7 @@ SELECT pg_temp.expect_fail('RP21 a replacement moved to replace another producti
      WHERE id = md5('qa97:r1')::uuid $q$);
 SELECT pg_temp.expect_ok('RP22 a cancelled replacement gives its write-off back to another', $q$
     UPDATE ordering.production_order SET status = 'CANCELLED', cancelled_at = NOW(),
-           cancelled_by = md5('demo:user:editor')::uuid, cancellation_reason = 'another producer'
+           cancelled_by = md5('demo:user:editor')::uuid, cancellation_reason = 'made up otherwise'
      WHERE id = md5('qa97:r1')::uuid;
     SELECT pg_temp.draft(md5('qa97:r3')::uuid, 'PRD-20261216-9703', 'REPLACEMENT', (SELECT po FROM base));
     SELECT pg_temp.line(md5('qa97:r3')::uuid, 1);

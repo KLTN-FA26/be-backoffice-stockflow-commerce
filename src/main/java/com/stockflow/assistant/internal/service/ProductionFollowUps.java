@@ -50,30 +50,28 @@ public class ProductionFollowUps {
         PageResponse<ProductionOrderQueries.FollowUp> page = productionOrders.followUps(today, DUE_WITHIN_DAYS, null,
                 LIMIT);
         boolean namesOrders = user != null && user.can(ToolPermissions.SALES_ORDERS, Action.READ);
-        // G-2 / B6: who prints only for production-dispatch:READ, as the production order screens send it.
-        boolean namesProducers = user != null && user.can(ToolPermissions.PRODUCTION_DISPATCH, Action.READ);
         Map<UUID, CustomerLabel> names = namesOrders ? names(page.items()) : Map.of();
-        List<Item> items = page.items().stream().map(followUp -> item(followUp, namesOrders, namesProducers, names))
+        List<Item> items = page.items().stream().map(followUp -> item(followUp, namesOrders, names))
                 .toList();
         return new FollowUpList(today, items, page.totalElements(), page.totalElements() > items.size());
     }
 
-    private static Item item(ProductionOrderQueries.FollowUp followUp, boolean namesOrders, boolean namesProducers,
+    private static Item item(ProductionOrderQueries.FollowUp followUp, boolean namesOrders,
                              Map<UUID, CustomerLabel> names) {
         ProductionOrderQueries.ProductionOrderRow order = followUp.order();
         CustomerLabel customer = followUp.customerId() == null ? null : names.get(followUp.customerId());
         Affected affects = new Affected(namesOrders ? order.salesOrderNumber() : null, order.deliveryBatchSeq(),
                 customer == null ? null : customer.name(), followUp.batchWindowStart(), followUp.batchWindowEnd());
-        return new Item(order.id(), order.code(), namesProducers ? order.producerName() : null, order.status(), followUp.reason().name(),
+        return new Item(order.id(), order.code(), order.receivingWarehouseCode(), order.status(), followUp.reason().name(),
                 order.expectedCompletionDate(), order.needByDate(), followUp.daysLate(), order.cartons(),
                 order.receivedCartons(), List.of(affects), priorityOf(followUp.reason()),
                 WorkLinks.productionOrder(order.id()));
     }
 
-    /** HIGH: past a day someone gave; MEDIUM: the producer's day is after the need-by day; LOW: due soon. */
+    /** HIGH: past a day someone gave; MEDIUM: the expected day is after the need-by day; LOW: due soon. */
     static String priorityOf(ProductionOrderQueries.FollowUpReason reason) {
         return switch (reason) {
-            case LATE, PRODUCER_OVERDUE -> "HIGH";
+            case LATE, PRINTING_OVERDUE -> "HIGH";
             case AT_RISK -> "MEDIUM";
             case DUE_SOON, NONE -> "LOW";
         };
@@ -93,12 +91,12 @@ public class ProductionFollowUps {
     }
 
     /**
-     * @param producer who prints it; null for a caller without {@code production-dispatch:READ} (G-2, B6)
-     * @param reason   LATE, PRODUCER_OVERDUE, AT_RISK or DUE_SOON
-     * @param daysLate past the need-by day (LATE) or the producer's day (PRODUCER_OVERDUE); null otherwise
+     * @param warehouseCode the warehouse that prints it
+     * @param reason   LATE, PRINTING_OVERDUE, AT_RISK or DUE_SOON
+     * @param daysLate past the need-by day (LATE) or the expected day (PRINTING_OVERDUE); null otherwise
      * @param priority HIGH, MEDIUM or LOW
      */
-    public record Item(UUID productionOrderId, String code, String producer, String status, String reason,
+    public record Item(UUID productionOrderId, String code, String warehouseCode, String status, String reason,
                        LocalDate expectedCompletion, LocalDate neededBy, Integer daysLate, int cartons,
                        int receivedCartons, List<Affected> affects, String priority, String href) {
     }

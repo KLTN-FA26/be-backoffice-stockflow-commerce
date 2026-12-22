@@ -23,7 +23,7 @@ import org.apache.pdfbox.pdmodel.graphics.form.PDFormXObject;
 
 /**
  * Whether a design's print file is the one the studio renders for its template and print method (plan D2;
- * design-3d-print plan §10.0 N1, N2), checked when the design is submitted - so a file the producer could not read never
+ * design-3d-print plan §10.0 N1, N2), checked when the design is submitted - so a file the printer could not read never
  * reaches the coordinator - and again when it is approved, before it is stamped ({@link PrintReadyStamp}).
  *
  * <p>The file describes the design: one page per print area, in the template's order - a bag's four sides each on its
@@ -35,7 +35,7 @@ import org.apache.pdfbox.pdmodel.graphics.form.PDFormXObject;
  * page declares a BleedBox that reaches exactly that far past the trim on every side.</p>
  *
  * <p>What a PDF says of itself and the press needs whatever the standard (Q14 is open): it is not encrypted, and every
- * font it uses is embedded - a font the producer's machine substitutes changes the artwork. Nothing here claims
+ * font it uses is embedded - a font the printer's machine substitutes changes the artwork. Nothing here claims
  * PDF/X conformance: there is no validator for it in the build, and which standard is asked is undecided.</p>
  */
 final class PrintFileGeometry {
@@ -50,7 +50,7 @@ final class PrintFileGeometry {
     /** The most font names one finding lists. */
     private static final int MAX_FONTS_LISTED = 10;
 
-    /** The file is not a PDF the producer can open, or has the wrong number of pages. */
+    /** The file is not a PDF the printer can open, or has the wrong number of pages. */
     static final String INVALID = "PRINT_FILE_INVALID";
     /** A page is not the size of the artwork the method asks for. */
     static final String PAGE_SIZE = "PRINT_FILE_PAGE_SIZE";
@@ -75,7 +75,7 @@ final class PrintFileGeometry {
      * Every reason {@code pdf} is not {@code template}'s print file under {@code rule}; empty when it is. PDFBox reads
      * lazily and fails on a damaged file with more than an {@code IOException} - a runtime exception, or a stack
      * overflow on a cyclic structure, as {@code PdfContentPolicy} knows - and any of them means the file is not one the
-     * producer can read.
+     * printer can read.
      */
     static List<Finding> findings(PrintFileCopy pdf, PrintConfig template, PrintOption rule) {
         try (PDDocument document = pdf.open()) {

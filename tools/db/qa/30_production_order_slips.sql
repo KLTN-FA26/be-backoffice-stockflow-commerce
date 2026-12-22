@@ -1,7 +1,7 @@
 -- =============================================================================
 -- Adversarial checks + happy paths: production order slips (V20261110000200, team plan 4A-3; kltn-docs 17 §4.3
 -- step 7, BR-23): one slip per production order, only once it is sent, kept as it was sent. The fixtures are QA 21's
--- (a confirmed order of a signed contract shipping from HCM, a producer). Needs the demo seed (demo.editor draws up
+-- (a confirmed order of a signed contract shipping from HCM). Needs the demo seed (demo.editor draws up
 -- and sends, V20261213000100). Rolled back at the end.
 -- =============================================================================
 \set ON_ERROR_STOP on
@@ -134,17 +134,15 @@ UPDATE ordering.customer_order o SET status = 'CONFIRMED', contract_signed_at = 
        shipping_warehouse_chosen_at = NOW(), shipping_warehouse_chosen_by = md5('demo:user:editor')::uuid
   FROM warehouse.warehouse w WHERE w.prefix = 'HCM' AND o.id = md5('qa30:order')::uuid;
 SET LOCAL session_replication_role = origin;
-INSERT INTO ordering.producer (id, code, name, channel, email)
-VALUES (md5('qa30:producer')::uuid, 'QA-XUONG-SLP', 'QA xuong in', 'EMAIL', 'don@qa-xuong.vn');
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
 
 CREATE FUNCTION pg_temp.draft(po_id UUID, warehouse_prefix TEXT, sample_default BOOLEAN, sample BOOLEAN, waiver TEXT,
                               po_code TEXT) RETURNS void LANGUAGE sql AS $$
-    INSERT INTO ordering.production_order (id, code, sales_order_id, delivery_batch_id, customer_id, producer_id,
+    INSERT INTO ordering.production_order (id, code, sales_order_id, delivery_batch_id, customer_id,
                                            receiving_warehouse_id, need_by_date, status, sample_approval_required,
                                            sample_required_by_default, sample_waiver_reason, drawn_up_by)
-    SELECT po_id, po_code, o.id, md5('qa30:b2')::uuid, o.customer_id, md5('qa30:producer')::uuid, w.id,
+    SELECT po_id, po_code, o.id, md5('qa30:b2')::uuid, o.customer_id, w.id,
            CURRENT_DATE + 44, 'DRAFT', sample, sample_default, waiver, md5('demo:user:editor')::uuid
       FROM ordering.customer_order o, warehouse.warehouse w
      WHERE o.id = md5('qa30:order')::uuid AND w.prefix = warehouse_prefix

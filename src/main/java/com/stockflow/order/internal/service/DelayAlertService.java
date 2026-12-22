@@ -16,11 +16,9 @@ import com.stockflow.order.internal.domain.Order;
 import com.stockflow.order.internal.domain.OrderId;
 import com.stockflow.order.internal.domain.OrderLine;
 import com.stockflow.order.internal.domain.OrderRepository;
-import com.stockflow.order.internal.domain.Producer;
-import com.stockflow.order.internal.domain.ProducerRepository;
+import com.stockflow.order.internal.domain.WarehousePrintProfileRepository;
 import com.stockflow.order.internal.domain.ProductionOrder;
 import com.stockflow.order.internal.domain.ProductionOrderRepository;
-import com.stockflow.order.internal.domain.ProductionOrderStatus;
 import com.stockflow.order.internal.domain.SalesContract;
 import com.stockflow.order.internal.domain.SalesContractRepository;
 import com.stockflow.order.internal.domain.ProductionScheduleQuery;
@@ -116,7 +114,7 @@ public class DelayAlertService {
     private final ProductionOrderRepository productionOrders;
     private final ProductionOrderService productionOrderService;
     private final SalesContractRepository contracts;
-    private final ProducerRepository producers;
+    private final WarehousePrintProfileRepository printProfiles;
     private final ApplicationEventPublisher events;
     private final Clock clock;
     private final int defaultLeadDays;
@@ -124,7 +122,7 @@ public class DelayAlertService {
 
     DelayAlertService(DelayAlertRepository alerts, ProductionScheduleQuery query, OrderRepository orders,
                       ProductionOrderRepository productionOrders, ProductionOrderService productionOrderService,
-                      SalesContractRepository contracts, ProducerRepository producers,
+                      SalesContractRepository contracts, WarehousePrintProfileRepository printProfiles,
                       ApplicationEventPublisher events, Clock clock,
                       @Value("${stockflow.production-schedule.default-lead-days:14}") int defaultLeadDays,
                       ProductionNeedBy needBy) {
@@ -138,7 +136,7 @@ public class DelayAlertService {
         this.productionOrders = productionOrders;
         this.productionOrderService = productionOrderService;
         this.contracts = contracts;
-        this.producers = producers;
+        this.printProfiles = printProfiles;
         this.events = events;
         this.clock = clock;
         this.defaultLeadDays = defaultLeadDays;
@@ -189,7 +187,7 @@ public class DelayAlertService {
                         handedOver.contains(b.id())))
                 .toList();
         DelayAlertEvaluator.Facts facts = new DelayAlertEvaluator.Facts(productions, batches, shortageFollowed,
-                deliveryFollowed, leadDays(production), needBy.leadDays());
+                deliveryFollowed, leadDays(order), needBy.leadDays());
         Set<DelayAlertEvaluator.Condition> holding = DelayAlertEvaluator.conditions(facts, today());
         Map<UUID, ProductionOrder> productionById = production.stream()
                 .collect(Collectors.toMap(ProductionOrder::id, p -> p));
@@ -260,15 +258,12 @@ public class DelayAlertService {
     }
 
     /**
-     * BR-30, B44: PO_NEEDED counts with the standard lead time of the producer that makes for the order - the longest of
-     * those its production orders went to - and with the configured default (14 days) while it has none: no producer is
-     * chosen for a batch nothing was drawn up for yet.
+     * BR-30, B44: PO_NEEDED counts with the standard lead time of the order's warehouse, which prints it, and with the
+     * configured default (14 days) while none is chosen.
      */
-    private int leadDays(List<ProductionOrder> production) {
-        return production.stream().filter(p -> p.status() != ProductionOrderStatus.CANCELLED)
-                .map(ProductionOrder::producerId).distinct()
-                .map(producers::findById).flatMap(java.util.Optional::stream)
-                .mapToInt(Producer::standardLeadDays).max().orElse(defaultLeadDays);
+    private int leadDays(Order order) {
+        return order.shippingWarehouseId() == null ? defaultLeadDays
+                : printProfiles.of(order.shippingWarehouseId()).standardLeadDays();
     }
 
     /** Per carton line, the cartons handed over (and not come back) or closed: what of the line no batch owes. */

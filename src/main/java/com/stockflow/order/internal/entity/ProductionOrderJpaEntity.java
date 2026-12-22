@@ -33,9 +33,6 @@ public class ProductionOrderJpaEntity extends BaseEntity {
     @Column(name = "customer_id", nullable = false, updatable = false)
     private UUID customerId;
 
-    @Column(name = "producer_id", nullable = false)
-    private UUID producerId;
-
     @Column(name = "receiving_warehouse_id", nullable = false)
     private UUID receivingWarehouseId;
 
@@ -76,18 +73,18 @@ public class ProductionOrderJpaEntity extends BaseEntity {
     @Column(name = "sent_at")
     private Instant sentAt;
 
-    /** Who sent it to its producer (17 §4.3 step 7): the coordinator; before 2026-11-20, the approver. */
+    /** Who sent it (17 §4.3 step 7): the coordinator; before 2026-11-20, the approver. */
     @Column(name = "sent_by")
     private UUID sentBy;
 
-    /** 17 §4.3 step 8: what the coordinator kept with the producer's acceptance; written once, with it. */
+    /** 17 §4.3 step 8: what the coordinator kept with the acceptance; written once, with it. */
     @Column(name = "acceptance_note", length = 500)
     private String acceptanceNote;
 
     @Column(name = "production_started_at")
     private Instant productionStartedAt;
 
-    /** 4A-4 (17 §4.3 step 8): the producer's expected completion day, from ACCEPTED on. */
+    /** 4A-4 (17 §4.3 step 8): the expected completion day, from ACCEPTED on. */
     @Column(name = "expected_completion_date")
     private LocalDate expectedCompletionDate;
 
@@ -143,12 +140,11 @@ public class ProductionOrderJpaEntity extends BaseEntity {
     }
 
     /** Everything that moves after it was drawn up. */
-    public void apply(UUID producerId, UUID receivingWarehouseId, LocalDate needByDate, ProductionOrderStatus status,
+    public void apply(UUID receivingWarehouseId, LocalDate needByDate, ProductionOrderStatus status,
                       boolean sampleApprovalRequired, String sampleWaiverReason, String note,
                       Instant submittedAt, UUID approvedBy, Instant approvedAt, String returnedReason, Instant sentAt,
                       UUID sentBy, Instant productionStartedAt, UUID cancelledBy, Instant cancelledAt,
                       String cancellationReason, UUID closedBy, Instant closedAt, String closingReason) {
-        this.producerId = producerId;
         this.receivingWarehouseId = receivingWarehouseId;
         this.needByDate = needByDate;
         this.status = status;
@@ -170,7 +166,7 @@ public class ProductionOrderJpaEntity extends BaseEntity {
         this.closingReason = closingReason;
     }
 
-    /** Set beside {@link #apply}: the producer's day moves on its own, after the rest is settled. */
+    /** Set beside {@link #apply}: the expected day moves on its own, after the rest is settled. */
     public void expectCompletion(LocalDate expectedCompletionDate, String acceptanceNote) {
         this.expectedCompletionDate = expectedCompletionDate;
         this.acceptanceNote = acceptanceNote;
@@ -180,7 +176,6 @@ public class ProductionOrderJpaEntity extends BaseEntity {
     public UUID getSalesOrderId() { return salesOrderId; }
     public UUID getDeliveryBatchId() { return deliveryBatchId; }
     public UUID getCustomerId() { return customerId; }
-    public UUID getProducerId() { return producerId; }
     public UUID getReceivingWarehouseId() { return receivingWarehouseId; }
     public LocalDate getNeedByDate() { return needByDate; }
     public ProductionOrderStatus getStatus() { return status; }

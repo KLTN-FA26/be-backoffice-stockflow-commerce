@@ -15,7 +15,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * 4A-4 (kltn-docs 17 §4.3 steps 8-10, §5.3, BR-24; 13 BR-13; 14 BR-18): the producer's acceptance, the start of mass
+ * 4A-4 (kltn-docs 17 §4.3 steps 8-10, §5.3, BR-24; 13 BR-13; 14 BR-18): its acceptance, the start of mass
  * printing, and the print sample rounds - decided by the aggregates, without a database.
  */
 class SampleRoundsTest {
@@ -30,11 +30,11 @@ class SampleRoundsTest {
     /** SENT: drawn up and sent by the coordinator. A first-time SKU wants a sample unless waived. */
     private static ProductionOrder sent(boolean sample) {
         ProductionOrder order = ProductionOrder.drawUp("PRD-20261109-0007", UUID.randomUUID(), UUID.randomUUID(),
-                CUSTOMER, UUID.randomUUID(), UUID.randomUUID(), LocalDate.of(2026, 12, 1), true,
+                CUSTOMER, UUID.randomUUID(), LocalDate.of(2026, 12, 1), true,
                 List.of(new ProductionOrder.Line(UUID.randomUUID(), UUID.randomUUID(), "CUP-12OZ-ACME", 8, 50,
                         UUID.randomUUID(), "a".repeat(64), null, 0, UUID.randomUUID())), COORDINATOR, NOW);
         if (!sample) {
-            order.edit(new ProductionOrder.Draft(order.producerId(), order.needByDate(), null, false,
+            order.edit(new ProductionOrder.Draft(order.needByDate(), null, false,
                     "re-run of a tested design", null), java.util.Map.of());
         }
         order.send(COORDINATOR, NOW);
@@ -61,7 +61,7 @@ class SampleRoundsTest {
     /** ACCEPTED, wanting a sample, with two SKUs. */
     private static ProductionOrder twoSkus() {
         ProductionOrder order = ProductionOrder.drawUp("PRD-20261109-0008", UUID.randomUUID(), UUID.randomUUID(),
-                CUSTOMER, UUID.randomUUID(), UUID.randomUUID(), LocalDate.of(2026, 12, 1), true,
+                CUSTOMER, UUID.randomUUID(), LocalDate.of(2026, 12, 1), true,
                 List.of(new ProductionOrder.Line(UUID.randomUUID(), UUID.randomUUID(), "CUP-12OZ-ACME", 8, 50,
                                 UUID.randomUUID(), "a".repeat(64), null, 0, UUID.randomUUID()),
                         new ProductionOrder.Line(UUID.randomUUID(), UUID.randomUUID(), "LID-90-ACME", 4, 100,
@@ -76,7 +76,7 @@ class SampleRoundsTest {
     }
 
     @Test
-    @DisplayName("17 §4.3 step 8: accepted with the producer's day, which moves while goods are to come")
+    @DisplayName("17 §4.3 step 8: accepted with its expected day, which moves while goods are to come")
     void acceptedWithItsDay() {
         ProductionOrder order = sent(true);
         assertThatThrownBy(() -> order.accept(null, null, COORDINATOR, NOW)).satisfies(e ->
@@ -150,7 +150,7 @@ class SampleRoundsTest {
     }
 
     @Test
-    @DisplayName("BR-24: no rounds without a sample to approve, and round 1 not before the producer accepted")
+    @DisplayName("BR-24: no rounds without a sample to approve, and round 1 not before it was accepted")
     void roundsOnlyWhereTheyApply() {
         ProductionOrder waived = accepted(false);
         assertThatThrownBy(() -> new SampleRounds(waived.id(), List.of()).open(waived, null, null, photos(waived, 1),

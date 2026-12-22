@@ -122,7 +122,7 @@ class PrintRuleWebMapper {
                 s.specialInks(), s.overLimitPolicy().name(), s.taperedCupArtwork().name(), s.customerNote(),
                 s.sortOrder(), s.minOrderQuantity(), s.leadTimeDays(), s.plateLife().reuse().name(),
                 s.plateLife().idleMonths(), s.plateLife().lifeUnits(), cells,
-                new PrintMethodResponse.Usage(u.variants(), u.designs(), u.pendingReviews(), u.producers()));
+                new PrintMethodResponse.Usage(u.variants(), u.designs(), u.pendingReviews(), u.warehouses()));
     }
 
     PrintRuleChangeResponse toResponse(PrintRuleChangeService.ChangeView c) {

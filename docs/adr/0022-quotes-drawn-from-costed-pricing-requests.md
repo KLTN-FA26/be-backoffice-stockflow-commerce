@@ -1,6 +1,7 @@
 # ADR-0022: A quote is drawn from a costed pricing request; the cost carries the freight
 
-Status: accepted (2026-12-18, owner decisions of 2026-12-18); amended 2026-12-20 (decision 5: no route). Built on branch `feat/quote-deal-costing`. Plan:
+Status: accepted (2026-12-18, owner decisions of 2026-12-18); amended 2026-12-20 (decision 5: no route)
+and by ADR-0023 (2026-12-22: feasibility and costing facts by warehouse, no producer). Built on branch `feat/quote-deal-costing`. Plan:
 rescope-handoff `plans/bao-gia-2026-12-18/` (`QUYET-DINH.md`, `THIET-KE-BE.md` D1-D17, `HOP-DONG-API.md`). Amends
 ADR-0021: its margin policy, price zones, four-eyes price review and plate sets stand; its per-SKU cost sheet with carton
 breaks, the copy of a parent's sheet to a revision (T2) and drafting a quote before any cost exist no more.
