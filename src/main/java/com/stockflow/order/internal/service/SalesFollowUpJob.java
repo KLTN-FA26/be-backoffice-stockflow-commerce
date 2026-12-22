@@ -7,7 +7,8 @@ import org.springframework.stereotype.Component;
 /**
  * Every hour, on one instance at a time: first confirms the orders whose installments on signing are paid but whose
  * event was lost ({@link InstallmentReconciliation}, WF-02 CONC-2), then runs {@link SalesFollowUpService#remind}, so
- * an order confirmed that way is told as confirmed in the same run. A separate bean so the call goes
+ * an order confirmed that way is told as confirmed in the same run, and then the quote follow-up of the sent quotes left
+ * unanswered ({@link QuoteFollowUpService#remindUnanswered}). A separate bean so the call goes
  * through the service's transactional proxy; the method is public because a non-public {@code @Scheduled} method is not
  * advised by the scheduler lock.
  */
@@ -16,10 +17,13 @@ class SalesFollowUpJob {
 
     private final SalesFollowUpService followUps;
     private final InstallmentReconciliation reconciliation;
+    private final QuoteFollowUpService quotes;
 
-    SalesFollowUpJob(SalesFollowUpService followUps, InstallmentReconciliation reconciliation) {
+    SalesFollowUpJob(SalesFollowUpService followUps, InstallmentReconciliation reconciliation,
+                     QuoteFollowUpService quotes) {
         this.followUps = followUps;
         this.reconciliation = reconciliation;
+        this.quotes = quotes;
     }
 
     @Scheduled(fixedDelayString = "${stockflow.order.follow-up.interval:PT1H}",
@@ -28,5 +32,6 @@ class SalesFollowUpJob {
     public void remind() {
         reconciliation.confirmPaid();
         followUps.remind();
+        quotes.remindUnanswered();
     }
 }

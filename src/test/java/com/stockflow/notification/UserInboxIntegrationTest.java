@@ -221,7 +221,7 @@ class UserInboxIntegrationTest {
     // ------------------------------------------------------------------ reading
 
     @Test
-    void readsOwnMessagesNewestFirstWithoutInternals() throws Exception {
+    void readsOwnMessagesNewestFirstWithoutTheRecipient() throws Exception {
         row(salesManager, "oldest", 3, null);
         row(salesManager, "middle", 2, 1);
         row(salesManager, "newest", 1, null);
@@ -237,7 +237,8 @@ class UserInboxIntegrationTest {
                 .andExpect(jsonPath("$.data.items[1].readAt").isNotEmpty())
                 .andExpect(jsonPath("$.data.items[0].category").value("INVENTORY_ALERT"))
                 .andExpect(jsonPath("$.data.items[0].severity").value("INFO"))
-                .andExpect(jsonPath("$.data.items[0].dedupeKey").doesNotExist())
+                // the key tells notices of one subject apart (HOP-DONG-API-A §2); the recipient stays hidden
+                .andExpect(jsonPath("$.data.items[0].dedupeKey").value(org.hamcrest.Matchers.startsWith("row-")))
                 .andExpect(jsonPath("$.data.items[0].recipientId").doesNotExist())
                 .andExpect(jsonPath("$.data.totalElements").value(3))
                 .andExpect(jsonPath("$.data.unreadCount").value(2))

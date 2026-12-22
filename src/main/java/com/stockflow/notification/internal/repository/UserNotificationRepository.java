@@ -25,11 +25,11 @@ public class UserNotificationRepository {
 
     /** One message as the recipient sees it. */
     public record Row(UUID id, String category, InboxSeverity severity, String title, String body, String link,
-                      String sourceType, String sourceId, Instant createdAt, Instant readAt) {
+                      String sourceType, String sourceId, String dedupeKey, Instant createdAt, Instant readAt) {
     }
 
     private static final String COLUMNS =
-            "id, category, severity, title, body, link, source_type, source_id, created_at, read_at";
+            "id, category, severity, title, body, link, source_type, source_id, dedupe_key, created_at, read_at";
 
     private final JdbcTemplate jdbc;
 
@@ -61,7 +61,7 @@ public class UserNotificationRepository {
                 (rs, n) -> new Row(rs.getObject("id", UUID.class), rs.getString("category"),
                         InboxSeverity.valueOf(rs.getString("severity")), rs.getString("title"),
                         rs.getString("body"), rs.getString("link"), rs.getString("source_type"),
-                        rs.getString("source_id"), rs.getTimestamp("created_at").toInstant(),
+                        rs.getString("source_id"), rs.getString("dedupe_key"), rs.getTimestamp("created_at").toInstant(),
                         rs.getTimestamp("read_at") == null ? null : rs.getTimestamp("read_at").toInstant()),
                 recipientId, limit, offset);
     }

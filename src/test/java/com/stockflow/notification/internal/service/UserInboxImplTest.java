@@ -40,7 +40,7 @@ class UserInboxImplTest {
     }
 
     private static Row row(Instant readAt) {
-        return new Row(UUID.randomUUID(), "INVENTORY_ALERT", InboxSeverity.INFO, "t", null, null, null, null,
+        return new Row(UUID.randomUUID(), "INVENTORY_ALERT", InboxSeverity.INFO, "t", null, null, null, null, "k:" + UUID.randomUUID(),
                 NOW.minusSeconds(60), readAt);
     }
 
@@ -60,6 +60,15 @@ class UserInboxImplTest {
         assertThat(page.page().hasPrevious()).isTrue();
         assertThat(page.unreadCount()).isEqualTo(3);
         assertThat(page.page().items().get(1).readAt()).isEqualTo(NOW);
+    }
+
+    @Test
+    void carriesTheDedupeKeyThatTellsNoticesApart() {
+        Row expiring = new Row(UUID.randomUUID(), "QUOTE", InboxSeverity.WARN, "t", null, null, "QUOTE", "q",
+                "quote:q:expiring:r2", NOW.minusSeconds(60), null);
+        when(repository.page(me, false, 20, 0)).thenReturn(List.of(expiring));
+
+        assertThat(inbox.list(me, false, 0, 20).page().items().get(0).dedupeKey()).isEqualTo("quote:q:expiring:r2");
     }
 
     @Test
