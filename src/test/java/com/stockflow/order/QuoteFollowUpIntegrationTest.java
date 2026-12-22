@@ -28,6 +28,7 @@ import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.SalesOwners;
 import com.stockflow.support.SendableQuotes;
 import jakarta.persistence.EntityManager;
+import org.assertj.core.data.TemporalUnitOffset;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -41,12 +42,14 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.within;
 
 /**
  * Quote follow-up (plan ban-hang 2026-12-21) against a real PostgreSQL with every migration and the real event plumbing:
@@ -61,6 +64,8 @@ class QuoteFollowUpIntegrationTest {
 
     private static final Duration ASYNC = Duration.ofSeconds(15);
     private static final int PER_CARTON = 10;
+    /** The database keeps microseconds; a request built in memory carries the clock's nanoseconds on Linux. */
+    private static final TemporalUnitOffset STORED_PRECISION = within(1, ChronoUnit.MILLIS);
 
     @Autowired DrawnQuotes drawnQuotes;
     @Autowired Quotes quotes;
@@ -248,7 +253,7 @@ class QuoteFollowUpIntegrationTest {
                 .satisfies(r -> {
                     assertThat(r.step()).isEqualTo(SalesWorkHomeService.Step.ROUTING);
                     assertThat(r.holderRole()).isEqualTo(SalesWorkHomeService.Holder.PRODUCTION_COORDINATOR);
-                    assertThat(r.dueAt()).isEqualTo(routing.dueAt().orElseThrow());
+                    assertThat(r.dueAt()).isCloseTo(routing.dueAt().orElseThrow(), STORED_PRECISION);
                     assertThat(r.customerName()).isEqualTo("Cong ty Bao Bi B");
                     assertThat(r.assigneeUserId()).isNull();
                     assertThat(r.overdue()).isFalse();
@@ -257,7 +262,7 @@ class QuoteFollowUpIntegrationTest {
                 .satisfies(r -> {
                     assertThat(r.step()).isEqualTo(SalesWorkHomeService.Step.COSTING);
                     assertThat(r.holderRole()).isEqualTo(SalesWorkHomeService.Holder.ACCOUNTANT);
-                    assertThat(r.dueAt()).isEqualTo(costing.dueAt().orElseThrow());
+                    assertThat(r.dueAt()).isCloseTo(costing.dueAt().orElseThrow(), STORED_PRECISION);
                 });
         assertThat(home.pricingRequestCount()).isEqualTo(2);
         assertThat(home.pricingRequestsTruncated()).isFalse();
