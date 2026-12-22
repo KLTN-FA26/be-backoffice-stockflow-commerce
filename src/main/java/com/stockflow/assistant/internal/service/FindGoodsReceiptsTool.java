@@ -19,7 +19,7 @@ import java.util.stream.Stream;
  *
  * <p><b>A receipt is against a production order</b> since the rescope (ADR-0010, kltn-docs 03): the printed goods come in
  * whole cartons, within what the order asks for, so nothing waits for approval and there is no QC
- * step (03 BR-02, BR-07). Where it stands is its status: counted but not confirmed (DRAFT), waiting to be put away
+ * step (03 BR-02, BR-07). Where it stands is its status: being counted or handed over to be counted (DRAFT), waiting to be put away
  * (IN_PUTAWAY), finished (CLOSED), abandoned (CANCELLED). PENDING_APPROVAL is not offered: no row can hold it any more
  * ({@code ck_goods_receipts_status}), so {@link GoodsReceiptQueries#STATUSES} leaves it out. A row carries no lines, so
  * it does not say how many cartons are left to put away.</p>
@@ -43,8 +43,8 @@ class FindGoodsReceiptsTool implements AssistantTool {
             "Goods receipts (printed goods, counted in whole cartons against a production "
                     + "order), most recently received first: receipt number, receiptType (PRODUCTION; PURCHASE only "
                     + "for a legacy receipt from before purchasing was dropped), the production order code, the "
-                    + "warehouse, status, when it was received, confirmed and closed. status: DRAFT counted "
-                    + "but not confirmed yet; IN_PUTAWAY confirmed, its cartons waiting to be put away on the shelves; "
+                    + "warehouse, status, when it was received, confirmed and closed. status: DRAFT waiting "
+                    + "to be counted or being counted, not confirmed yet; IN_PUTAWAY confirmed, its cartons waiting to be put away on the shelves; "
                     + "CLOSED finished (every carton put away); CANCELLED abandoned before confirming. There is no QC "
                     + "step and nothing waits for approval. OPEN asks for DRAFT and IN_PUTAWAY together, the work "
                     + "still to do. "

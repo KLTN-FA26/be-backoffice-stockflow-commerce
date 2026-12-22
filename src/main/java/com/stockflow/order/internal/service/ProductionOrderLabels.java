@@ -7,10 +7,12 @@ import com.stockflow.design.api.SkuDesigns;
 import com.stockflow.identity.api.IdentityService;
 import com.stockflow.order.internal.domain.DelayAlert;
 import com.stockflow.order.internal.domain.DeliveryBatchRecords.BatchWindow;
+import com.stockflow.order.internal.domain.ProductionOrder;
+import com.stockflow.order.internal.domain.ProductionOrderReceiptRepository;
+import com.stockflow.order.internal.domain.ProductionOrderReceiptRepository.OpenHandover;
+import com.stockflow.order.internal.domain.ProductionOrderRepository;
 import com.stockflow.order.internal.domain.WarehousePrintProfileRepository;
 import com.stockflow.order.internal.domain.WarehousePrintTerms;
-import com.stockflow.order.internal.domain.ProductionOrder;
-import com.stockflow.order.internal.domain.ProductionOrderRepository;
 import com.stockflow.order.internal.repository.ProductionOrderReferences;
 import com.stockflow.product.api.CustomerSkus;
 import com.stockflow.product.api.PrintMethodSummary;
@@ -29,6 +31,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
  * The names a production order shows beside its ids (A13): its sales order's number, its customer, the
@@ -39,7 +42,8 @@ import java.util.function.Function;
  * whole page, whatever its size - never one per production order. And what its detail page needs (#526): the
  * code of the order a replacement makes up and the live replacements of an original, and when it
  * was accepted. And what the warehouse states for each line's print method (its minimum order quantity and
- * lead time), which the line shows against its pieces - descriptive, never a refusal.
+ * lead time), which the line shows against its pieces - descriptive, never a refusal. And what was handed over to the
+ * warehouse and not counted in yet.
  */
 @Service
 @Transactional(readOnly = true)
@@ -55,11 +59,13 @@ public class ProductionOrderLabels {
     private final PrintMethods printMethods;
     private final WarehousePrintProfileRepository printProfiles;
     private final PlateSetService plateSets;
+    private final ProductionOrderReceiptRepository receipts;
 
     ProductionOrderLabels(ProductionOrderReferences references, CustomerService customers, WarehouseService warehouses,
                           IdentityService identities, SkuDesigns designs, CustomerSkus customerSkus,
                           DelayAlertService alerts, PrintMethods printMethods, PlateSetService plateSets,
-                          WarehousePrintProfileRepository printProfiles) {
+                          WarehousePrintProfileRepository printProfiles, ProductionOrderReceiptRepository receipts) {
+        this.receipts = receipts;
         this.printProfiles = printProfiles;
         this.plateSets = plateSets;
         this.references = references;
@@ -80,10 +86,16 @@ public class ProductionOrderLabels {
                          Map<UUID, List<DelayAlert>> flags, Map<UUID, String> productionOrderCodes,
                          Map<UUID, List<ProductionOrder.ReplacementRef>> replacements, Map<UUID, java.time.Instant> accepted,
                          Map<UUID, Map<String, WarehousePrintTerms>> warehousePrintTerms,
-                         Map<UUID, PlateSetService.LinePlate> plates) {
+                         Map<UUID, PlateSetService.LinePlate> plates, Map<UUID, List<OpenHandover>> handovers) {
 
         public static final Labels NONE = new Labels(Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
-                Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of());
+                Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of());
+
+        /** What was handed over to the warehouse and not counted in yet, by receipt; empty when nothing is awaited. */
+        public List<OpenHandover> handovers(UUID productionOrderId) {
+            List<OpenHandover> found = get(handovers, productionOrderId);
+            return found == null ? List.of() : found;
+        }
 
         /** The plate set a line prints with, as the screen shows it; null for an unknown id. */
         public PlateSetService.LinePlate plate(UUID plateSetId) {
@@ -194,7 +206,9 @@ public class ProductionOrderLabels {
                 references.replacementsOf(productionOrderIds), references.acceptedAt(productionOrderIds),
                 printTermsByCode(ids(orders, ProductionOrder::receivingWarehouseId)),
                 plateSets.linePlates(orders.stream().flatMap(p -> p.lines().stream())
-                        .map(ProductionOrder.Line::plateSetId).filter(Objects::nonNull).distinct().toList()));
+                        .map(ProductionOrder.Line::plateSetId).filter(Objects::nonNull).distinct().toList()),
+                receipts.openHandovers(productionOrderIds).stream()
+                        .collect(Collectors.groupingBy(OpenHandover::productionOrderId)));
     }
 
     /**

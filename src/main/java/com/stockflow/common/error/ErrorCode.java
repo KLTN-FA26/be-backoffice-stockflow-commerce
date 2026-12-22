@@ -623,6 +623,12 @@ public enum ErrorCode {
     PRODUCTION_ORDER_NOT_RECEIVABLE("Goods cannot be received against this production order now", 409),
     /** 4A-5 (03 BR-02): the cartons on the receipts not cancelled, drafts included, never exceed what the line orders. */
     RECEIPT_EXCEEDS_PRODUCTION_ORDER("More cartons than the production order line orders", 409),
+    /** Production handover: the cartons handed over, counted and received never exceed what the line orders. */
+    HANDOVER_EXCEEDS_PRODUCTION_ORDER("More cartons handed over than the production order still has to make", 409),
+    /** Production handover: the warehouse counts what was handed over at most; more cartons need another handover. */
+    RECEIPT_EXCEEDS_HANDOVER("More cartons counted than were handed over; the rest needs another handover", 409),
+    /** Production handover: withdrawn only before the warehouse counts a line of it. */
+    HANDOVER_COUNTING_STARTED("The warehouse has started counting this receipt, so its handover is not withdrawn", 409),
     /** 4A-5 (03 edge cases): a production order with a draft receipt is neither cancelled nor closed. */
     PRODUCTION_ORDER_HAS_DRAFT_RECEIPTS("A receipt against this production order is still a draft; confirm or cancel it first", 409),
     /** 4A-5 (03 §4.1 step 2): a receipt line counts a line of the receipt's production order. */

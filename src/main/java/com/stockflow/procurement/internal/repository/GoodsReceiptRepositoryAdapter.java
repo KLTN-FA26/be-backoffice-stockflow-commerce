@@ -129,14 +129,13 @@ class GoodsReceiptRepositoryAdapter implements GoodsReceiptRepository, GoodsRece
     }
 
     @Override
-    public Map<UUID, Integer> unitsOnOtherProductionReceipts(Iterable<UUID> productionOrderLineIds,
-                                                            UUID excludingReceiptId) {
-        List<UUID> ids = new ArrayList<>();
-        productionOrderLineIds.forEach(ids::add);
-        if (ids.isEmpty()) {
+    public Map<UUID, Integer> unitsOnProductionReceipts(Collection<UUID> productionOrderLineIds,
+                                                        Set<UUID> excludingReceiptIds) {
+        if (productionOrderLineIds.isEmpty()) {
             return Map.of();
         }
-        return toTotals(jpa.sumByProductionOrderLineExcluding(ids, excludingReceiptId, GoodsReceiptStatus.CANCELLED));
+        return toTotals(jpa.sumByProductionOrderLineExcluding(productionOrderLineIds, excludingReceiptIds,
+                GoodsReceiptStatus.CANCELLED));
     }
 
     @Override

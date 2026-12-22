@@ -3769,6 +3769,15 @@ Table ordering.production_order_receipt [headercolor: #C0392B] {
   }
 }
 
+Table ordering.production_order_receipt_line [headercolor: #C0392B] {
+  goods_receipt_id         uuid [not null]
+  production_order_line_id uuid [not null]
+  cartons                  int [not null]
+  indexes {
+    (goods_receipt_id, production_order_line_id) [pk]
+  }
+}
+
 Table ordering.production_order_sample_media [headercolor: #C0392B] {
   id                       uuid [pk]
   sample_round_id          uuid [not null]
@@ -7633,6 +7642,8 @@ Ref: ordering.production_order_line.plate_set_id > ordering.plate_set.id [delete
 Ref: ordering.production_order_line.production_order_id > ordering.production_order.id [delete: cascade]
 Ref: ordering.production_order_receipt.goods_receipt_id > procurement.goods_receipts.id [delete: restrict]
 Ref: ordering.production_order_receipt.production_order_id > ordering.production_order.id [delete: restrict]
+Ref: ordering.production_order_receipt_line.goods_receipt_id > ordering.production_order_receipt.goods_receipt_id [delete: restrict]
+Ref: ordering.production_order_receipt_line.production_order_line_id > ordering.production_order_line.id [delete: restrict]
 Ref: ordering.production_order_sample_media.production_order_line_id > ordering.production_order_line.id
 Ref: ordering.production_order_sample_media.sample_round_id > ordering.production_order_sample_round.id
 Ref: ordering.production_order_sample_media.uploaded_by > identity.app_user.id
@@ -8307,6 +8318,7 @@ TableGroup ordering_group [color: #C0392B] {
   ordering.production_order
   ordering.production_order_line
   ordering.production_order_receipt
+  ordering.production_order_receipt_line
   ordering.production_order_sample_media
   ordering.production_order_sample_round
   ordering.production_order_sample_round_line

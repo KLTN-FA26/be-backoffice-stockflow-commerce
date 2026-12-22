@@ -652,6 +652,8 @@ class PermissionMatrixTest {
                     Role.SYSTEM_ADMIN)),
             Map.entry("procurement-goods-receipts:UPDATE", Set.of(Role.WAREHOUSE_STAFF, Role.WAREHOUSE_MANAGER,
                     Role.SYSTEM_ADMIN)),
+            // V20270422000510: the coordinator hands finished cartons over; the warehouse counts them.
+            Map.entry("production-handovers:CREATE", Set.of(Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
             Map.entry("procurement-return-receipt-approvals:APPROVE", Set.of(Role.WAREHOUSE_MANAGER,
                     Role.SYSTEM_ADMIN)),
             // WF-05 audit round 2 M4 (V20261223000330; Q-11, docs 03 §4.2 step 10): the warehouse records goods kept in

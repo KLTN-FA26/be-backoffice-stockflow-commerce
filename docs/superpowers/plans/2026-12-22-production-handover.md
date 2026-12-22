@@ -35,8 +35,8 @@
 
 | File | Trách nhiệm |
 |---|---|
-| `db/migration/V20270422000300__ordering_production_handover.sql` | bảng số khai, trigger, hàm tính số thùng đã chiếm chỗ |
-| `db/migration/V20270422000310__identity_production_handover_permissions.sql` | quyền |
+| `db/migration/V20270422000500__ordering_production_handover.sql` | bảng số khai, trigger, hàm tính số thùng đã chiếm chỗ |
+| `db/migration/V20270422000510__identity_production_handover_permissions.sql` | quyền |
 | `order/internal/domain/ProductionOrderReceiptRepository.java` + adapter | đọc, ghi số khai |
 | `order/api/ProductionOrderReceiving.java`, `ReceivableProductionOrder.java` | cửa cho `procurement` |
 | `procurement/internal/service/GoodsReceipts.java`, `GoodsReceiptServiceImpl.java` | bàn giao, rút, giới hạn khi đếm và xác nhận |
@@ -49,7 +49,7 @@
 ### Task 1: Số khai trong database
 
 **Files:**
-- Create: `src/main/resources/db/migration/V20270422000300__ordering_production_handover.sql`
+- Create: `src/main/resources/db/migration/V20270422000500__ordering_production_handover.sql`
 - Create: `tools/db/qa/99_production_handover.sql`
 - Regenerate: `docs/business-design/db-design/schema.dbml` (`tools/db/gen_dbml.py`)
 
@@ -188,7 +188,7 @@ $$;
 **Files:**
 - Create: `procurement/internal/controller/ProductionHandoverController.java`, `procurement/internal/controller/dto/ProductionHandoverRequest.java`
 - Modify: `GoodsReceiptResources.java`, `GoodsReceiptWebMapper.java`, `dto/GoodsReceiptResponse.java` (thêm `handover`)
-- Create: `src/main/resources/db/migration/V20270422000310__identity_production_handover_permissions.sql`
+- Create: `src/main/resources/db/migration/V20270422000510__identity_production_handover_permissions.sql`
 - Create: `contracts/ProductionHandedOver.java`, `contracts/ProductionHandoverCountedShort.java`, `notification/internal/service/ProductionHandoverNotificationListener.java`
 - Modify: `src/test/java/com/stockflow/support/PermissionMatrixTest.java`, hai file i18n
 - Test: `src/test/java/com/stockflow/procurement/ProductionHandoverHttpTest.java`, `src/test/java/com/stockflow/notification/ProductionHandoverNoticeIntegrationTest.java`
@@ -222,7 +222,7 @@ $$;
 ### Task 5: Dữ liệu demo, tài liệu và kiểm tra cuối
 
 **Files:**
-- Create: `src/main/resources/db/demo/V20270422000320__demo_production_handover.sql`
+- Create: `src/main/resources/db/demo/V20270422000520__demo_production_handover.sql`
 - Modify: `CLAUDE.md` (mục "Production orders and receiving"), tài liệu API của `GoodsReceiptController.createForProductionOrder`
 
 - [ ] **Step 1: Demo.** Chọn lệnh IN_PRODUCTION hoặc PARTIALLY_RECEIVED đầu tiên theo mã còn ít nhất 1 thùng trống theo `production_line_committed_cartons`. Mở cho nó một phiếu bàn giao DRAFT, người mở là tài khoản Điều phối demo, khai một nửa phần trống của mỗi dòng, làm tròn lên. Không có lệnh phù hợp thì không ghi gì. Số phiếu lấy theo cách các demo cũ (`V20261222000500`).

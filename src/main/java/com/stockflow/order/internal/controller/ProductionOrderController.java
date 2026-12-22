@@ -14,6 +14,7 @@ import com.stockflow.order.internal.domain.DeliveryBatchRecords;
 import com.stockflow.order.internal.domain.PlateSetStatus;
 import com.stockflow.order.internal.domain.ProductionOrder;
 import com.stockflow.order.internal.domain.ProductionOrderKind;
+import com.stockflow.order.internal.domain.ProductionOrderReceiptRepository;
 import com.stockflow.order.internal.domain.ProductionOrderRepository;
 import com.stockflow.order.internal.domain.ProductionOrderStatus;
 import com.stockflow.order.internal.service.PlateSetService;
@@ -183,21 +184,30 @@ class ProductionOrderController {
                         PlateResponse plate,
                         @Schema(description = "The plates are kept by another warehouse: transferred when it goes "
                                 + "into production, unless new plates are made there (plateAction)")
-                        boolean plateHolderDiffers) {
+                        boolean plateHolderDiffers,
+                        @Schema(description = "Cartons handed over to the warehouse and not counted in yet")
+                        int awaitingReceiptCartons,
+                        @Schema(description = "Cartons still to be made: cartons less awaitingReceiptCartons less "
+                                + "receivedCartons, never below 0; 0 once the production order is over")
+                        int remainingCartons) {
 
         /**
          * The line with what its warehouse states for the design's method, else the method's figures, against its
          * pieces: shown to the coordinator, never a refusal or a date.
          */
-        static LineResponse of(ProductionOrder.Line l, ProductionOrderLabels.Labels labels, UUID warehouseId) {
+        static LineResponse of(ProductionOrder.Line l, ProductionOrderLabels.Labels labels, ProductionOrder order) {
+            UUID warehouseId = order.receivingWarehouseId();
             com.stockflow.design.api.SkuDesign design = labels.design(l.sku());
+            int awaiting = labels.handovers(order.id()).stream()
+                    .mapToInt(h -> h.cartonsByLine().getOrDefault(l.id(), 0)).sum();
             return new LineResponse(l.id(), l.orderLineId(), l.sku(), l.cartons(), l.unitsPerCarton(), l.totalUnits(),
                     l.designSnapshotId(), l.printFileChecksum(), l.packingRequirements(), l.receivedCartons(),
                     labels.productName(l.sku()), design == null ? null : design.name(),
                     design == null ? null : design.previewUrl(),
                     print(design == null ? null : design.print(), l.totalUnits(), labels, warehouseId),
                     PlateResponse.of(labels.plate(l.plateSetId())),
-                    holderDiffers(labels.plate(l.plateSetId()), warehouseId));
+                    holderDiffers(labels.plate(l.plateSetId()), warehouseId), awaiting,
+                    order.status().open() ? Math.max(l.cartons() - awaiting - l.receivedCartons(), 0) : 0);
         }
 
         private static boolean holderDiffers(PlateSetService.LinePlate plate, UUID warehouseId) {
@@ -251,6 +261,21 @@ class ProductionOrderController {
             return new Shown(user.can(OrderResources.PRODUCTION_DISPATCH, Action.READ),
                     user.can(OrderResources.WAREHOUSE_CAPACITY, Action.READ));
         }
+    }
+
+    /** Cartons handed over with a draft goods receipt. */
+    @Schema(name = "ProductionOrderOpenHandover")
+    record HandoverResponse(UUID receiptId, String receiptNumber, Instant openedAt, List<HandoverLineResponse> lines) {
+
+        static HandoverResponse of(ProductionOrderReceiptRepository.OpenHandover h) {
+            return new HandoverResponse(h.receiptId(), h.receiptNumber(), h.openedAt(), h.cartonsByLine().entrySet()
+                    .stream().map(e -> new HandoverLineResponse(e.getKey(), e.getValue())).toList());
+        }
+    }
+
+    /** Cartons of one line handed over. */
+    @Schema(name = "ProductionOrderOpenHandoverLine")
+    record HandoverLineResponse(UUID productionOrderLineId, int cartons) {
     }
 
     @Schema(name = "ProductionOrder")
@@ -325,7 +350,10 @@ class ProductionOrderController {
                                    List<ReplacementResponse> replacements,
                                    @Schema(description = "#526: when the acceptance was recorded; null "
                                            + "before ACCEPTED")
-                                   Instant acceptedAt) {
+                                   Instant acceptedAt,
+                                   @Schema(description = "What was handed over to the warehouse and not counted in "
+                                           + "yet, one entry per draft receipt; empty when nothing is awaited")
+                                   List<HandoverResponse> openHandovers) {
 
         /**
          * @param shown whether the acceptance note and the board go to this caller; left out entirely otherwise (G-2)
@@ -347,8 +375,7 @@ class ProductionOrderController {
                     p.kind(), p.replacement().map(ProductionOrder.Replacement::replacesId).orElse(null),
                     p.replacement().map(r -> r.writeOffs().stream().map(ProductionOrder.WriteOff::adjustmentId)
                             .toList()).orElse(List.of()), shown.capacity(), shown.capacity() ? capacity : null,
-                    p.lines().stream().map(l -> LineResponse.of(l, labels,
-                            p.receivingWarehouseId())).toList(),
+                    p.lines().stream().map(l -> LineResponse.of(l, labels, p)).toList(),
                     history == null ? null : history.stream().map(h -> new HistoryResponse(h.from(), h.to(),
                             h.reason(), h.by(), h.at(), labels.person(h.by()))).toList(),
                     p.version(), labels.orderNumber(p.salesOrderId()), customer == null ? null : customer.name(),
@@ -360,7 +387,8 @@ class ProductionOrderController {
                             labels.flags(p.id())),
                     p.replacement().map(r -> labels.productionOrderCode(r.replacesId())).orElse(null),
                     labels.replacements(p.id()).stream().map(r -> new ReplacementResponse(r.id(), r.code(),
-                            r.status())).toList(), labels.acceptedAt(p.id()));
+                            r.status())).toList(), labels.acceptedAt(p.id()),
+                    labels.handovers(p.id()).stream().map(HandoverResponse::of).toList());
         }
     }
 

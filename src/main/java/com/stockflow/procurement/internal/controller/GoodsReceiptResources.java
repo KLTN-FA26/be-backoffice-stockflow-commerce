@@ -15,6 +15,12 @@ public final class GoodsReceiptResources {
      */
     public static final String RETURN_RECEIPT_APPROVALS = "procurement-return-receipt-approvals";
 
+    /**
+     * The production coordinator hands finished cartons over to the warehouse, or takes a handover back. CREATE
+     * (V20270422000510).
+     */
+    public static final String PRODUCTION_HANDOVERS = "production-handovers";
+
     private GoodsReceiptResources() {
     }
 }

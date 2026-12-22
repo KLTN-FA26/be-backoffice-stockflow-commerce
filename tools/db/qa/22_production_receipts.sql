@@ -1,6 +1,7 @@
 -- =============================================================================
 -- Adversarial checks + happy paths: receiving against a production order (V20261108002800, team plan 4A-5;
--- kltn-docs 03 §4.1, BR-01..BR-15 and edge cases; 17 §4.3 step 11, §5.3). Needs the demo seed (demo.editor draws up
+-- kltn-docs 03 §4.1, BR-01..BR-15 and edge cases; 17 §4.3 step 11, §5.3), and the production handover
+-- (V20270422000500). Needs the demo seed (demo.editor draws up
 -- sends and receives, V20261213000100; the HCM warehouse and its RECEIVING area HCM-RCV01). Rolled back at the end.
 -- =============================================================================
 \set ON_ERROR_STOP on
@@ -412,5 +413,62 @@ SELECT pg_temp.expect_ok('PR46 closed short once no receipt is a draft', $q$
            closing_reason = 'the rest will not be printed' WHERE id = md5('qa22:po1')::uuid $q$);
 SELECT pg_temp.expect_fail('PR47 a new receipt against the closed production order (BR-01)', $q$
     SELECT pg_temp.receipt(md5('qa22:gr3')::uuid, 'GR-QA22-3', md5('qa22:po1')::uuid, 'HCM', TRUE) $q$);
+
+\echo '--- the production handover (V20270422000500): what was handed over is the most the warehouse counts'
+SELECT pg_temp.sent(md5('qa22:po4')::uuid, 'PRD-20261109-2204', FALSE, 12);
+CREATE FUNCTION pg_temp.hand(receipt_key TEXT, po_code TEXT, cartons INTEGER) RETURNS void LANGUAGE sql AS $$
+    INSERT INTO ordering.production_order_receipt_line (goods_receipt_id, production_order_line_id, cartons)
+    VALUES (md5(receipt_key)::uuid, md5(po_code || ':line')::uuid, cartons)
+$$;
+SELECT pg_temp.receipt(md5('qa22:h1')::uuid, 'GR-QA22-H1', md5('qa22:po4')::uuid, 'HCM', TRUE);
+SELECT pg_temp.receipt(md5('qa22:h2')::uuid, 'GR-QA22-H2', md5('qa22:po4')::uuid, 'HCM', TRUE);
+SELECT pg_temp.receipt(md5('qa22:old')::uuid, 'GR-QA22-OLD', md5('qa22:po4')::uuid, 'HCM', TRUE);
+SELECT pg_temp.expect_fail('HO1 nothing handed over', $q$
+    SELECT pg_temp.hand('qa22:h1', 'PRD-20261109-2204', 0) $q$);
+SELECT pg_temp.expect_fail_like('HO2 a line of another production order', 'another production order', $q$
+    SELECT pg_temp.hand('qa22:h1', 'PRD-20261109-2202', 1) $q$);
+SELECT pg_temp.expect_ok('HO3 8 of 12 handed over', $q$
+    SELECT pg_temp.hand('qa22:h1', 'PRD-20261109-2204', 8) $q$);
+SELECT pg_temp.expect_fail_like('HO4 5 more while 8 are awaited', '13 carton(s)', $q$
+    SELECT pg_temp.hand('qa22:h2', 'PRD-20261109-2204', 5) $q$);
+SELECT pg_temp.expect_fail_like('HO5 the figure changed', 'not changed', $q$
+    UPDATE ordering.production_order_receipt_line SET cartons = 7 WHERE goods_receipt_id = md5('qa22:h1')::uuid $q$);
+SELECT pg_temp.expect_fail_like('HO6 the figure removed', 'not changed', $q$
+    DELETE FROM ordering.production_order_receipt_line WHERE goods_receipt_id = md5('qa22:h1')::uuid $q$);
+SELECT pg_temp.expect_fail_like('HO7 a receipt without a handover counting 5 of the 4 left', '13 carton(s)', $q$
+    SELECT pg_temp.line(md5('qa22:ol')::uuid, md5('qa22:old')::uuid, 'PRD-20261109-2204', 250, 'PRD-20261109-2204',
+                        md5('qa22:carton')::uuid) $q$);
+SELECT pg_temp.expect_ok('HO8 it counts the 4 left', $q$
+    SELECT pg_temp.line(md5('qa22:ol')::uuid, md5('qa22:old')::uuid, 'PRD-20261109-2204', 200, 'PRD-20261109-2204',
+                        md5('qa22:carton')::uuid) $q$);
+SELECT pg_temp.expect_fail_like('HO9 one more handed over while that draft holds 4', '13 carton(s)', $q$
+    SELECT pg_temp.hand('qa22:h2', 'PRD-20261109-2204', 1) $q$);
+SELECT pg_temp.expect_fail_like('HO10 handed over on a receipt already counting', 'counting has started', $q$
+    SELECT pg_temp.hand('qa22:old', 'PRD-20261109-2204', 1) $q$);
+SELECT pg_temp.expect_fail_like('HO11 9 cartons counted of the 8 handed over', '8 handed over', $q$
+    SELECT pg_temp.line(md5('qa22:hl')::uuid, md5('qa22:h1')::uuid, 'PRD-20261109-2204', 450, 'PRD-20261109-2204',
+                        md5('qa22:carton')::uuid) $q$);
+SELECT pg_temp.expect_ok('HO12 6 counted', $q$
+    SELECT pg_temp.line(md5('qa22:hl')::uuid, md5('qa22:h1')::uuid, 'PRD-20261109-2204', 300, 'PRD-20261109-2204',
+                        md5('qa22:carton')::uuid) $q$);
+SELECT pg_temp.expect_true('HO13 a draft counts for what was handed over: 8 + 4',
+    ordering.production_line_committed_cartons(md5('PRD-20261109-2204:line')::uuid) = 12);
+SELECT pg_temp.expect_ok('HO14 confirmed with 6', $q$
+    UPDATE procurement.goods_receipts SET status = 'IN_PUTAWAY', confirmed_at = NOW(),
+           confirmed_by = md5('demo:user:editor')::uuid WHERE id = md5('qa22:h1')::uuid;
+    UPDATE ordering.production_order_receipt SET status = 'CONFIRMED', settled_at = NOW()
+     WHERE goods_receipt_id = md5('qa22:h1')::uuid $q$);
+SELECT pg_temp.expect_true('HO15 the 2 short are to be made again: 6 + 4',
+    ordering.production_line_committed_cartons(md5('PRD-20261109-2204:line')::uuid) = 10);
+SELECT pg_temp.expect_fail_like('HO16 handed over on a settled receipt', 'with a draft', $q$
+    SELECT pg_temp.hand('qa22:h1', 'PRD-20261109-2202', 1) $q$);
+SELECT pg_temp.expect_ok('HO17 the 2 handed over', $q$
+    SELECT pg_temp.hand('qa22:h2', 'PRD-20261109-2204', 2) $q$);
+SELECT pg_temp.expect_ok('HO18 and cancelled', $q$
+    UPDATE procurement.goods_receipts SET status = 'CANCELLED' WHERE id = md5('qa22:h2')::uuid;
+    UPDATE ordering.production_order_receipt SET status = 'CANCELLED', settled_at = NOW()
+     WHERE goods_receipt_id = md5('qa22:h2')::uuid $q$);
+SELECT pg_temp.expect_true('HO19 a cancelled handover holds nothing',
+    ordering.production_line_committed_cartons(md5('PRD-20261109-2204:line')::uuid) = 10);
 
 ROLLBACK;

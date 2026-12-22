@@ -1,8 +1,10 @@
 package com.stockflow.procurement.internal.domain;
 
 import java.time.LocalDate;
+import java.util.Collection;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /** Port for the {@link GoodsReceipt} aggregate; the adapter maps {@code procurement.goods_receipts}. */
@@ -22,8 +24,8 @@ public interface GoodsReceiptRepository {
     String nextNumber(LocalDate day);
 
     /**
-     * 4A-5, kltn-docs 03 BR-02: units of these production order lines on other receipts that are not cancelled - drafts
-     * included, posted ones too - per line, the way {@code check_production_receipt_cartons} counts them.
+     * 4A-5, kltn-docs 03 BR-02: units of these production order lines counted on receipts that are not cancelled -
+     * drafts included, posted ones too - per line, {@code excludingReceiptIds} (never empty) left out.
      */
-    Map<UUID, Integer> unitsOnOtherProductionReceipts(Iterable<UUID> productionOrderLineIds, UUID excludingReceiptId);
+    Map<UUID, Integer> unitsOnProductionReceipts(Collection<UUID> productionOrderLineIds, Set<UUID> excludingReceiptIds);
 }

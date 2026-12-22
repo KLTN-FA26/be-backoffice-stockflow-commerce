@@ -407,6 +407,8 @@ SELECT pg_temp.expect_true('CA2 the CHECKs that only constrained the figure went
 SELECT pg_temp.expect_true('CA3 no function of inventory or ordering, nor the returned-carton check, still reads a carton''s received_qty', $c$
     NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
                  WHERE p.prosrc ILIKE '%received_qty%'
+                   -- It reads a receipt line's received_qty, not a carton's.
+                   AND p.proname <> 'production_line_committed_cartons'
                    AND (n.nspname IN ('inventory', 'ordering', 'fulfillment', 'warehouse')
                         OR p.proname = 'check_return_receipt_carton'))
     AND NOT EXISTS (SELECT 1 FROM pg_views WHERE schemaname NOT IN ('pg_catalog', 'information_schema')

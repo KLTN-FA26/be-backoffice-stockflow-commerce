@@ -331,6 +331,21 @@ negative, kltn-docs 06 §4.6, C42) takes one more lock, last:
 customer_order → production_order → warehouse-capacity:<warehouseId> advisory lock   (sending only)
 ```
 
+**A handover opens the receipt** (owner 22/12/2026, V20270422000500; design `docs/superpowers/specs/2026-12-22-*`). When
+cartons are finished the Production Coordinator hands them over (`GoodsReceipts.handOver`, `POST
+/goods-receipts/production/handovers`, `production-handovers:CREATE`, which no warehouse role holds): a DRAFT receipt
+with no counted line, its cartons per line in `ordering.production_order_receipt_line` (append-only). The warehouse
+counts that many at most (409 `RECEIPT_EXCEEDS_HANDOVER`; more cartons need another handover); what it counts short is
+to be made again, and the coordinator is told at the confirmation, or when the warehouse cancels the receipt (none
+counted), unless the production order is over by then. The four figures of a line are ordered, awaited (handed over on
+DRAFT receipts), received, and what remains (`ProductionOrderLabels`). A line's room is one rule,
+`ordering.production_line_committed_cartons`: a DRAFT handover counts for what was handed over, every other live receipt
+for what was counted; stated again in the service under the production order's lock. The coordinator takes a handover
+back only before a line is counted (`handover-withdrawal`, `HANDOVER_COUNTING_STARTED`); after that the warehouse
+cancels the receipt. A sales order cancelled, or its rest closed, while a draft is open stops the production order when
+the last draft is settled. `POST /goods-receipts/production` (a draft the warehouse starts itself) stays until the
+warehouse app counts handovers, and takes from the same room.
+
 Goods come back printed, in cartons, and are received against the production order: `GoodsReceiptServiceImpl`
 (`procurement`) works through `order :: api` `ProductionOrderReceiving`. A receipt takes whole cartons of each line's
 standard count, in the production order's lot, never more than the line orders on all its live receipts (03 BR-02), so

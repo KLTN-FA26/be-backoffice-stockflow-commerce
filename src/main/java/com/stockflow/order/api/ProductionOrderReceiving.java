@@ -49,9 +49,22 @@ public interface ProductionOrderReceiving {
     void openReceipt(UUID productionOrderId, UUID receiptId, String receiptNumber);
 
     /**
+     * {@link #openReceipt}, with the cartons of each production order line the coordinator handed over: awaited by the
+     * production order until the receipt is settled, and the most the warehouse counts on it. The caller has checked
+     * them under {@link #lock}; {@code tg_production_order_receipt_line} checks again.
+     */
+    void openHandover(UUID productionOrderId, UUID receiptId, String receiptNumber, Map<UUID, Integer> cartonsByLine);
+
+    /** What was handed over with a receipt, by production order line; empty for one started without a handover. */
+    Map<UUID, Integer> handedOver(UUID receiptId);
+
+    /** The cartons handed over with each of these receipts, all lines together; a receipt without a handover is left out. */
+    Map<UUID, Integer> cartonsHandedOver(Collection<UUID> receiptIds);
+
+    /**
      * The draft receipt was cancelled, by {@code actorId}. Idempotent: a receipt already dropped changes nothing. When
-     * it was the last draft of a production order whose sales order was cancelled meanwhile, the production order is
-     * stopped now, as the cancellation would have done had no receipt been in progress (17 §4.8, BR-09).
+     * it was the last draft of a production order whose sales order was cancelled, or its rest closed, meanwhile, the
+     * production order is stopped now, as the cancellation would have done had no receipt been in progress (17 §4.8, BR-09).
      */
     void dropReceipt(UUID productionOrderId, UUID receiptId, UUID actorId);
 

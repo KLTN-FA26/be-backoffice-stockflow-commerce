@@ -15,5 +15,7 @@ interface GoodsReceiptWebMapper {
 
     GoodsReceiptResponse.Package toResponse(GoodsReceipts.PackageView receiptPackage);
 
+    GoodsReceiptResponse.HandoverLine toResponse(GoodsReceipts.HandoverLineView line);
+
     GoodsReceiptRowResponse toResponse(GoodsReceipts.Row row);
 }

@@ -229,6 +229,10 @@ errors:
     nextSteps:
       - "Giảm số thùng nhận cho không vượt số thùng còn lại của dòng Đơn sản xuất (tính cả phiếu nháp)."
       - "Hàng giao dư báo Điều phối sản xuất xử lý."
+  RECEIPT_EXCEEDS_HANDOVER:
+    rules: ["03 BR-02"]
+    nextSteps:
+      - "Chỉ đếm tối đa số thùng đã bàn giao trên phiếu; thùng dư báo Điều phối sản xuất bàn giao thêm một phiếu."
   RECEIPT_CARTON_NOT_STANDARD:
     rules: ["03 BR-13", "03 BR-12"]
     nextSteps:
