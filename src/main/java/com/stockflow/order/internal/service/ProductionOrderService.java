@@ -16,6 +16,7 @@ import com.stockflow.design.api.DesignService;
 import com.stockflow.design.api.DesignVerification;
 import com.stockflow.inventory.api.DamagedWriteOff;
 import com.stockflow.inventory.api.DamagedWriteOffs;
+import com.stockflow.inventory.api.ProductionCartons;
 import com.stockflow.order.api.OrderStatus;
 import com.stockflow.order.internal.domain.DeliveryBatch;
 import com.stockflow.order.internal.domain.DeliveryBatchRecords;
@@ -159,6 +160,7 @@ public class ProductionOrderService {
     private final com.stockflow.order.internal.domain.DeliveryBatchRecords batchRecords;
     private final WarehouseCapacityService capacity;
     private final DamagedWriteOffs damagedWriteOffs;
+    private final ProductionCartons productionCartons;
     private final com.stockflow.order.internal.domain.ProductionScheduleQuery schedule;
     /** A notice that must outlive the refusal it goes with (L6): its own transaction. */
     private final ProductionNeedBy needBy;
@@ -174,6 +176,7 @@ public class ProductionOrderService {
                            ProductionOrderDispatch dispatch, Clock clock, PlatformTransactionManager transactions,
                            com.stockflow.order.internal.domain.DeliveryBatchRecords batchRecords,
                            WarehouseCapacityService capacity, DamagedWriteOffs damagedWriteOffs,
+                           ProductionCartons productionCartons,
                            com.stockflow.order.internal.domain.ProductionScheduleQuery schedule,
                            ProductionNeedBy needBy,
                            WarehousePrintCapability printCapability, PlateSetService plateSets,
@@ -186,6 +189,7 @@ public class ProductionOrderService {
         this.schedule = schedule;
         this.capacity = capacity;
         this.damagedWriteOffs = damagedWriteOffs;
+        this.productionCartons = productionCartons;
         this.batchRecords = batchRecords;
         this.productionOrders = productionOrders;
         this.receipts = receipts;
@@ -871,8 +875,10 @@ public class ProductionOrderService {
      * P7c: per order line, the cartons a make-up's production orders may still make - its card says what is missing,
      * not its (old) batch, which was delivered. A carton is made once (owner 22/12: a card may have several orders, one
      * per workshop), counted two ways, whichever leaves less: what its other orders order - a closed one, what it
-     * received - as {@code check_production_order_make_up_cartons} counts it; and what is held for the card already with
-     * what the others still bring.
+     * received - less the cartons of the SKU written off as damaged at the make-up's warehouse since it was carried out,
+     * as {@code check_production_order_make_up_cartons} counts it; and what is held for the card already with what the
+     * others still bring, a carton received and not put away yet included. The first alone would print again for another
+     * order's damaged carton, the second for a carton of the card's that went to another order.
      *
      * @param excluding the production order being edited or sent; null for none
      */
@@ -882,10 +888,19 @@ public class ProductionOrderService {
                 .filter(p -> !p.id().equals(excluding) && p.status() != ProductionOrderStatus.CANCELLED).toList();
         Map<UUID, Integer> unheld = shippingWarehouses.makeUpShortCartons(order, card);
         Map<UUID, Integer> lacking = new LinkedHashMap<>();
-        card.lines().forEach(line -> lacking.merge(line.orderLineId(), line.missingCartons(), Integer::sum));
+        Map<UUID, String> skuOf = new HashMap<>();
+        card.lines().forEach(line -> {
+            lacking.merge(line.orderLineId(), line.missingCartons(), Integer::sum);
+            skuOf.put(line.orderLineId(), line.sku());
+        });
+        Map<String, Integer> damaged = others.isEmpty() ? Map.of() : damagedWriteOffs.cartonsSince(
+                Set.copyOf(skuOf.values()), warehouses.find(card.makeUpWarehouseId()).orElseThrow().code(),
+                card.executedAt());
+        Map<String, Integer> inbound = others.isEmpty() ? Map.of()
+                : productionCartons.awaitingPutaway(others.stream().map(ProductionOrder::id).toList());
         lacking.replaceAll((lineId, missing) -> {
-            int made = 0;
-            int coming = 0;
+            int made = -damaged.getOrDefault(skuOf.get(lineId), 0);
+            int coming = inbound.getOrDefault(skuOf.get(lineId), 0);
             for (ProductionOrder other : others) {
                 coming += other.outstandingCartons(lineId);
                 made += other.lines().stream().filter(line -> line.orderLineId().equals(lineId))
@@ -951,8 +966,8 @@ public class ProductionOrderService {
 
     /**
      * The coordinator draws up, by hand, a production order for what shortfall card {@code cardId}'s make-up delivery
-     * still lacks (owner 22/12): where several workshops could print it, or the one drawn up before was cancelled or
-     * closed short. As {@link #drawUp} for a batch: {@code choice} names the workshop and the cartons.
+     * still lacks (owner 22/12): where several workshops could print it, or the one drawn up before was cancelled,
+     * closed short, or brought a carton written off as damaged since. As {@link #drawUp} for a batch: {@code choice} names the workshop and the cartons.
      *
      * @throws BusinessException {@code NOT_FOUND} for no such card; {@code PRODUCTION_ORDER_NOT_ALLOWED} unless it is a
      *         make-up carried out and not released; {@code PRODUCTION_ORDER_NOTHING_SHORT}; as {@link #drawUp} for the

@@ -5,9 +5,20 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.security.DataScope;
 import com.stockflow.contracts.OrderReduced;
+import com.stockflow.inventory.api.InventoryService;
+import com.stockflow.inventory.api.MoveReference;
+import com.stockflow.inventory.api.ReclassifyStockPackagesCommand;
+import com.stockflow.inventory.api.StockAdjustmentReason;
+import com.stockflow.inventory.api.StockDisposition;
+import com.stockflow.inventory.internal.domain.AdjustmentDirection;
+import com.stockflow.inventory.internal.service.StockOperations;
 import com.stockflow.order.api.OrderSummary;
+import com.stockflow.order.internal.domain.ProductionOrder;
 import com.stockflow.order.internal.service.OrderReleases;
+import com.stockflow.order.internal.service.ProductionOrderService;
+import com.stockflow.order.internal.service.ShippingWarehouseService;
 import com.stockflow.order.internal.service.ShortfallCardService;
+import com.stockflow.procurement.internal.service.GoodsReceipts;
 import com.stockflow.support.Await;
 import com.stockflow.support.ConfirmedDesigns;
 import com.stockflow.support.ConfirmedOrders;
@@ -17,6 +28,7 @@ import com.stockflow.support.HandoverFlow;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.OutcomeEvidenceUploads;
 import com.stockflow.support.PostgresContainer;
+import com.stockflow.support.ProductionReceivables;
 import com.stockflow.support.RecordedEvents;
 import com.stockflow.support.RedisContainer;
 import com.stockflow.support.ReferenceRows;
@@ -103,6 +115,11 @@ class ShortfallCardIntegrationTest {
     @Autowired ApplicationContext context;
     @Autowired ObjectMapper json;
     @Autowired RecordedEvents.Recorder recorded;
+    @Autowired ProductionOrderService productionOrders;
+    @Autowired ShippingWarehouseService shippingWarehouses;
+    @Autowired GoodsReceipts receipts;
+    @Autowired InventoryService inventory;
+    @Autowired StockOperations operations;
 
     private UUID manager;
     private UUID picker;
@@ -407,6 +424,95 @@ class ShortfallCardIntegrationTest {
             tx.executeWithoutResult(s -> jdbc.update("UPDATE ordering.workshop SET status = 'INACTIVE' WHERE id = ?",
                     second));
         }
+    }
+
+    @Test
+    @DisplayName("owner 22/12/2026: a make-up's 2 cartons printed and received, one written off as damaged - the coordinator "
+            + "draws up that one again and no more; not while the cartons wait to be put away, nor before the write-off is "
+            + "approved, whatever other carton of the SKU was damaged meanwhile")
+    void aDamagedCartonOfAMakeUpIsPrintedAgain() throws Exception {
+        UUID coordinator = staff("PRODUCTION_COORDINATOR");
+        printable(cup.sku());
+        Out out = arrived(3);
+        UUID orderId = orderOf(out.shipment());
+        tolerance(orderId, 0);
+        deliverWithRefused(out, 2);
+        JsonNode card = awaitCard(orderId, "SENT");
+        UUID cardId = UUID.fromString(card.path("cardId").asText());
+        execute(orderId, card, "\"choice\":\"MAKE_UP_SEPARATE\"").andExpect(status().isOk());
+        Await.until("the make-up's production order drawn up", ASYNC, () -> makeUpOrders(cardId).size() == 1);
+        UUID line = jdbc.queryForObject("SELECT id FROM ordering.order_line WHERE order_id = ?", UUID.class, orderId);
+
+        List<String> made = scoped(() -> received(cardId, 2, coordinator));
+        CustomerSkuRows.stock(jdbc, tx, cup.sku(), cup.unitsPerCarton());
+        String another = jdbc.queryForObject("SELECT p.lpn FROM inventory.stock_package p JOIN inventory.inventory_items i "
+                + "ON i.id = p.inventory_item_id WHERE i.sku = ? AND p.stock_status = 'AVAILABLE'", String.class, cup.sku());
+        scoped(() -> operations.approve(writeOff(another), manager));
+        makeUp(coordinator, cardId, null, line, 1).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("PRODUCTION_ORDER_NOTHING_SHORT"));
+
+        scoped(() -> putAway(made));
+        assertThat(heldForCard(cardId)).as("both cartons held for the make-up").isEqualTo(2L * cup.unitsPerCarton());
+        UUID pending = scoped(() -> writeOff(made.getFirst()));
+        makeUp(coordinator, cardId, null, line, 1).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("PRODUCTION_ORDER_NOTHING_SHORT"));
+        scoped(() -> operations.approve(pending, manager));
+        Await.until("the hold the damaged carton covered given up", ASYNC,
+                () -> heldForCard(cardId) == cup.unitsPerCarton());
+
+        makeUp(coordinator, cardId, null, line, 2).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("PRODUCTION_ORDER_EXCEEDS_SHORTAGE"));
+        JsonNode again = data(makeUp(coordinator, cardId, null, line, 1).andExpect(status().isCreated()));
+        makeUp(coordinator, cardId, null, line, 1).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("PRODUCTION_ORDER_NOTHING_SHORT"));
+
+        // Printed again, received and put away: the make-up holds its two cartons and leaves.
+        scoped(() -> putAway(received(cardId, 1, coordinator)));
+        assertThat(jdbc.queryForObject("SELECT status FROM ordering.production_order WHERE id = ?", String.class,
+                UUID.fromString(again.path("id").asText()))).isEqualTo("RECEIVED");
+        assertThat(heldForCard(cardId)).isEqualTo(2L * cup.unitsPerCarton());
+        release(orderId);
+        assertThat(cardRow(cardId).get("make_up_released_at")).isNotNull();
+    }
+
+    /** The make-up's DRAFT production order sent and its {@code cartons} cartons received, not put away: their LPNs. */
+    private List<String> received(UUID cardId, int cartons, UUID coordinator) {
+        ProductionOrder draft = productionOrders.detail(jdbc.queryForObject("SELECT id FROM ordering.production_order "
+                + "WHERE shortfall_card_id = ? AND status = 'DRAFT'", UUID.class, cardId)).order();
+        draft = productionOrders.edit(draft.id(), draft.version(), new ProductionOrder.Draft(draft.needByDate(),
+                draft.note(), false, "The customer approved the same print on paper", null));
+        ProductionOrder sent = productionOrders.send(draft.id(), draft.version(), coordinator);
+        GoodsReceipts.ReceiptView receipt = receipts.createForProductionOrder(new GoodsReceipts.CreateForProductionOrder(
+                sent.id(), "DN-" + sent.code(), null), manager);
+        receipts.replaceLines(receipt.id(), List.of(GoodsReceipts.NewLine.ofProductionOrderLine(
+                sent.lines().getFirst().id(), "HCM-RCV01", ProductionReceivables.newCartons(cartons))));
+        return receipts.confirm(receipt.id(), manager).lines().getFirst().packages().stream()
+                .map(GoodsReceipts.PackageView::lpn).toList();
+    }
+
+    /** The cartons moved to a bin by hand, their putaway tasks closed, and the orders waiting for them topped up. */
+    private int putAway(List<String> lpns) {
+        Await.until("the putaway tasks opened", ASYNC, () -> jdbc.queryForObject("SELECT count(*) FROM "
+                + "warehouse.putaway_task t JOIN inventory.stock_package p ON p.id = t.stock_package_id WHERE p.lpn = ANY (?)",
+                Integer.class, (Object) lpns.toArray(new String[0])) == lpns.size());
+        tx.executeWithoutResult(s -> {
+            jdbc.update("UPDATE warehouse.putaway_task SET status = 'CANCELLED' WHERE stock_package_id IN (SELECT id FROM "
+                    + "inventory.stock_package WHERE lpn = ANY (?))", (Object) lpns.toArray(new String[0]));
+            inventory.reclassifyStockPackages(new ReclassifyStockPackagesCommand(lpns, "HCM-B01-1-A",
+                    StockDisposition.AVAILABLE, MoveReference.PUTAWAY_TASK, UUID.randomUUID(), manager, "putaway"));
+        });
+        shippingWarehouses.topUpWaiting(cup.sku());
+        return lpns.size();
+    }
+
+    /** A write-off of the carton as DAMAGED, asked by the picker and not approved yet; its id. */
+    private UUID writeOff(String lpn) {
+        return operations.requestPackageAdjustment(new StockOperations.PackageAdjustmentRequest(lpn,
+                AdjustmentDirection.WRITE_OFF, StockAdjustmentReason.DAMAGED, null, picker)).adjustmentId();
+    }
+
+    private <T> T scoped(java.util.function.Supplier<T> action) {
+        return WithCurrentUser.call(confirmedOrders.sales(), DataScope.ALL, action);
     }
 
     private List<String> makeUpOrders(UUID cardId) {

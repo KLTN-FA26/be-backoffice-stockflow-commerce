@@ -66,6 +66,8 @@ class InvoicingModuleTest {
     @MockitoBean com.stockflow.inventory.api.WarehouseOccupancy warehouseOccupancyMock;
     // order's ProductionOrderService reads the damaged write-offs a replacement production order makes up (SCRUM-839).
     @MockitoBean com.stockflow.inventory.api.DamagedWriteOffs damagedWriteOffsMock;
+    // ... and the cartons a make-up's production orders brought that are not put away yet.
+    @MockitoBean com.stockflow.inventory.api.ProductionCartons productionCartonsMock;
     // order's ReturnRequestService settles whose a returned carton is when the refund is decided (WF-05 Q-4).
     @MockitoBean com.stockflow.inventory.api.CartonReturns cartonReturnsMock;
     // order's SalesFollowUpService posts inbox notices (WF-02 A10)

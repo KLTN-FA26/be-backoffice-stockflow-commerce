@@ -664,7 +664,10 @@ text below says "the order ON_HOLD (DELIVERY_FAILED)" or "held again", that is t
 carried out on its own (`make_up_switched_to_separate`). A make-up short of stock gets a MAKE_UP production order
 (`production_order.shortfall_card_id`, `ShortfallMakeUpProductionListener` after the execution) while its warehouse has
 one workshop in use; with several the coordinator is told (`ShortfallMakeUpAwaited`) and draws it up (`POST
-/production-orders/make-ups`), one or more per card - its cartons are what is made once, not the card.
+/production-orders/make-ups`), one or more per card - its cartons are what is made once, not the card. A carton of the SKU
+written off as damaged at the make-up's warehouse since it was carried out may be printed again, by the coordinator and
+only while the make-up lacks it (`makeUpLacking`: less what is held, on its way, or received and not put away yet;
+`check_production_order_make_up_cartons`). Once the make-up is released, a damaged carton is replaced from stock only.
 A closure of the rest or a termination cancels a make-up not handed over (`make_up_cancelled_at`, holds released,
 task withdrawn) and reduces its cartons (OrderReduced); one handed over refuses it (`SHORTFALL_MAKE_UP_ON_ITS_WAY`).
 A reduction that delivers the order publishes OrderDelivered and the order is delivered in full as of it

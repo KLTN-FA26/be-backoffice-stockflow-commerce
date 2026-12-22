@@ -213,6 +213,47 @@ SELECT pg_temp.expect_ok('... but not once one was cancelled',
       INSERT INTO ordering.production_order SELECT * FROM po;
       INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku, cartons, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons, plate_set_id)
       SELECT gen_random_uuid(), (SELECT id FROM po), order_line_id, sku, 1, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons, plate_set_id FROM pol$$);
+-- Owner 22/12/2026: a carton more for each of the SKU written off as damaged at the make-up's warehouse since it was
+-- carried out. The write-offs are fixtures written with the triggers off: one that counts not (k) at a time, then one
+-- that does.
+CREATE FUNCTION pg_temp.damaged(k TEXT) RETURNS void LANGUAGE plpgsql AS $f$
+BEGIN
+    SET LOCAL session_replication_role = replica;
+    DELETE FROM inventory.stock_adjustment WHERE adjustment_number LIKE 'ADJ-QAMU-%';
+    INSERT INTO inventory.stock_adjustment (id, adjustment_number, location_code, sku, lot_number, direction, reason_code,
+                                            note, status, requested_by, decided_by, decided_at, posted_at, stock_package_id)
+    SELECT gen_random_uuid(), 'ADJ-QAMU-' || k,
+           (SELECT l.location_code FROM warehouse.storage_location l
+             WHERE (l.warehouse_id = fx.warehouse_id) = (k <> 'elsewhere') ORDER BY l.location_code LIMIT 1),
+           CASE WHEN k = 'other-sku' THEN 'QA-OTHER' ELSE pol.sku END, 'QA-LOT',
+           CASE WHEN k = 'restock' THEN 'RESTOCK' ELSE 'WRITE_OFF' END,
+           CASE WHEN k = 'other-reason' THEN 'OTHER' ELSE 'DAMAGED' END, 'QA',
+           CASE WHEN k = 'pending' THEN 'PENDING_APPROVAL' ELSE 'POSTED' END, fx.user_id,
+           CASE WHEN k = 'pending' THEN NULL ELSE md5('demo:user:admin')::uuid END,
+           CASE WHEN k = 'pending' THEN NULL ELSE NOW() END,
+           CASE WHEN k = 'pending' THEN NULL WHEN k = 'before' THEN NOW() - INTERVAL '1 day' ELSE NOW() END,
+           gen_random_uuid()
+      FROM fx, pol;
+    SET LOCAL session_replication_role = origin;
+END $f$;
+SELECT pg_temp.expect_fail('a third is still refused for a write-off that is ' || k, format(
+    $$SELECT pg_temp.damaged(%L);
+      UPDATE po SET id = gen_random_uuid(), code = 'PRD-20261212-9904';
+      INSERT INTO ordering.production_order SELECT * FROM po;
+      INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku, cartons, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons, plate_set_id)
+      SELECT gen_random_uuid(), (SELECT id FROM po), order_line_id, sku, 1, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons, plate_set_id FROM pol$$, k))
+  FROM unnest(ARRAY['pending', 'before', 'elsewhere', 'other-sku', 'other-reason', 'restock']) k;
+SELECT pg_temp.damaged('posted');
+SELECT pg_temp.expect_fail('one carton written off as damaged is not two to print again',
+    $$UPDATE po SET id = gen_random_uuid(), code = 'PRD-20261212-9904';
+      INSERT INTO ordering.production_order SELECT * FROM po;
+      INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku, cartons, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons, plate_set_id)
+      SELECT gen_random_uuid(), (SELECT id FROM po), order_line_id, sku, 2, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons, plate_set_id FROM pol$$);
+SELECT pg_temp.expect_ok('a carton written off as damaged since is printed again',
+    $$UPDATE po SET id = gen_random_uuid(), code = 'PRD-20261212-9904';
+      INSERT INTO ordering.production_order SELECT * FROM po;
+      INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku, cartons, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons, plate_set_id)
+      SELECT gen_random_uuid(), (SELECT id FROM po), order_line_id, sku, 1, units_per_carton, design_snapshot_id, print_file_checksum, packing_requirements, received_cartons, plate_set_id FROM pol$$);
 SELECT pg_temp.expect_fail('the card a MAKE_UP makes up is written once',
     format($$UPDATE ordering.production_order SET shortfall_card_id = NULL, kind = 'STANDARD' WHERE code = %L$$,
            'PRD-20261212-9901'));

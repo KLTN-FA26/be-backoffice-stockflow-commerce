@@ -692,7 +692,9 @@ CREATE TRIGGER tg_production_order_printable BEFORE UPDATE OF status ON ordering
 -- "One live production order per card" (V20270401001200) kept a make-up from being made twice. With several workshops - and
 -- after one closed short - the card needs more than one, so what is counted is the cartons: every production order of the card,
 -- an open one for what it orders, a CLOSED one for what it brought, a CANCELLED one for nothing, never more in all than
--- the card misses.
+-- the card misses - and a carton more for each of the SKU written off as damaged at the make-up's warehouse since it was
+-- carried out (owner 2026-12-22): the make-up may have lost its carton to it. ProductionOrderService.makeUpLacking says
+-- whether it did.
 
 DROP INDEX ordering.ux_production_order_make_up_live;
 CREATE INDEX ix_production_order_shortfall_card ON ordering.production_order (shortfall_card_id)
@@ -719,7 +721,14 @@ BEGIN
       INTO over
       FROM (SELECT l.sku, sum(CASE p.status WHEN 'CANCELLED' THEN 0 WHEN 'CLOSED' THEN l.received_cartons
                                             ELSE l.cartons END) AS cartons,
-                   coalesce(max(cl.missing_cartons), 0) AS missing
+                   coalesce(max(cl.missing_cartons), 0)
+                       + (SELECT count(*)
+                            FROM ordering.delivery_shortfall_card c
+                            JOIN warehouse.storage_location sl ON sl.warehouse_id = c.make_up_warehouse_id
+                            JOIN inventory.stock_adjustment a ON a.location_code = sl.location_code
+                           WHERE c.id = po.shortfall_card_id AND a.sku = l.sku AND a.reason_code = 'DAMAGED'
+                             AND a.status = 'POSTED' AND a.direction = 'WRITE_OFF'
+                             AND a.posted_at >= c.executed_at) AS missing
               FROM ordering.production_order p
               JOIN ordering.production_order_line l ON l.production_order_id = p.id
               LEFT JOIN ordering.delivery_shortfall_card_line cl
@@ -728,7 +737,7 @@ BEGIN
              GROUP BY l.order_line_id, l.sku) made
      WHERE made.cartons > made.missing;
     IF over IS NOT NULL THEN
-        RAISE EXCEPTION 'production order %: the production orders of a make-up make no more cartons than its card misses: %',
+        RAISE EXCEPTION 'production order %: the production orders of a make-up make no more cartons than its card misses and were written off as damaged since: %',
             po.code, over USING ERRCODE = 'check_violation';
     END IF;
     RETURN NULL;

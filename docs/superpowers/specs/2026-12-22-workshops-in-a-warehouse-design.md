@@ -119,6 +119,9 @@ Chỉ đổi được khi chưa giữ hàng và chưa gửi đơn sản xuất n
     trừ phần đã giữ được và phần các đơn làm bù khác của thẻ còn mang về, theo đúng cách tính thiếu của lô. Trigger số thùng cộng mọi đơn
     của thẻ: đơn đang mở tính đủ số đặt, đơn đã đóng chỉ tính số **đã nhập**, đơn đã huỷ không tính; tổng không vượt số thiếu.
     Sửa và gửi đơn dùng cùng giới hạn đó.
+  - **Thùng hỏng thì in lại được** (chủ dự án, 22/12): mỗi thùng cùng SKU bị ghi giảm vì hư hỏng tại kho giao bù, kể từ lúc thực hiện
+    giao bù, cho phép in thêm một thùng, nhưng chỉ khi đợt giao bù đang thật sự thiếu. Thùng đang giữ, đang về, hoặc đã nhập mà chưa cất
+    đều không tính là thiếu. Điều phối lập đơn bằng đường lập tay bên dưới. Đợt giao bù đã xuất kho thì thùng hỏng chỉ thay bằng hàng có sẵn.
   - **Thêm đường lập bằng tay:** `POST /api/v1/production-orders/make-ups` (thẻ, và `workshopId`, `lines` theo quy tắc §5.2). Hiện nay đơn
     làm bù bị huỷ hoặc đóng dở thì không có cách nào lập lại; có nhiều xưởng thì chuyện này dễ gặp hơn nên phải sửa cùng lúc.
 - **Thay thùng hỏng** (`REPLACEMENT`): kho nhiều xưởng thì điều phối chọn `workshopId`; các dòng là phần thùng hỏng đã chọn, như hiện nay.
