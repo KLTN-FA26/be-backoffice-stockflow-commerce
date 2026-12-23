@@ -20,7 +20,7 @@ import java.util.stream.Stream;
 
 /**
  * The production orders screen as a list ({@code GET /api/v1/production-orders}, 4A-2, kltn-docs 17 §4.3, §5.3):
- * "LSX của đơn SO-… tới đâu rồi?", "lệnh sản xuất nào đang trễ?", "kho đã in xong chưa?". The order's
+ * "Đơn sản xuất của SO-… tới đâu rồi?", "đơn sản xuất nào đang trễ?", "kho đã in xong chưa?". The order's
  * warehouse prints what it lacks, one production order per delivery batch, and the order waits AWAITING_STOCK while it
  * is made; the sales order's own status does not say how far the printing is, so this is where the answer is.
  *
@@ -57,7 +57,7 @@ class FindProductionOrdersTool implements AssistantTool {
     private static final int MAX_NUMBER = 32;
 
     private static final ToolSpec SPEC = new ToolSpec("findProductionOrders",
-            "Production orders (lệnh sản xuất): goods the warehouse prints for one delivery batch "
+            "Production orders (đơn sản xuất): goods the warehouse prints for one delivery batch "
                     + "of a customer order, most recently drawn up first. Each row: code, status, the customer order "
                     + "number (salesOrderNumber, only for a user who may read orders or who filtered by it), "
                     + "deliveryBatchSeq, the "

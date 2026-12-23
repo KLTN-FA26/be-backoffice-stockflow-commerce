@@ -172,6 +172,32 @@ class OrderNextStepsTest {
     }
 
     @Test
+    @DisplayName("a production order still to bring goods says how far it is in words: every open status has a label, "
+            + "so no code reaches the panel")
+    void aProductionOrdersStatusIsInWords() {
+        OrderSummary order = found(order(OrderStatus.AWAITING_STOCK, null));
+        when(stockCoverage.coverage(order.orderId())).thenReturn(Optional.of(new OrderStockCoverage.Coverage(true,
+                "HCM", true, List.of(), List.of())));
+
+        for (String status : ProductionOrderQueries.OPEN_STATUSES) {
+            when(productionOrders.ofSalesOrder(order.orderId())).thenReturn(List.of(production(status)));
+
+            assertThat(nextSteps.of(order.orderNumber(), staff(Role.SALES_MANAGER, "sales-orders:READ",
+                    "production-orders:READ", "sales-order-shipping-warehouses:READ")).blockers())
+                    .as(status).singleElement().satisfies(step -> {
+                        assertThat(step.title()).isEqualTo("Đơn sản xuất PRD-20261110-0002 chưa nhận đủ");
+                        assertThat(step.detail()).doesNotContain(status).endsWith("cho đợt giao 2: đã nhận 2/6 thùng; "
+                                + "dự kiến xong 28/11/2026.");
+                    });
+        }
+
+        when(productionOrders.ofSalesOrder(order.orderId())).thenReturn(List.of(production("IN_PRODUCTION")));
+        assertThat(nextSteps.of(order.orderNumber(), staff(Role.SALES_MANAGER, "sales-orders:READ",
+                "production-orders:READ", "sales-order-shipping-warehouses:READ")).blockers().getFirst().detail())
+                .startsWith("Đơn sản xuất PRD-20261110-0002 (đang sản xuất) cho đợt giao 2");
+    }
+
+    @Test
     @DisplayName("finding 2: a confirmed order whose every carton is held waits for the warehouse manager to release "
             + "it - it is not moving normally")
     void heldInFullWaitsForTheRelease() {
@@ -458,6 +484,13 @@ class OrderNextStepsTest {
         return new OrderSummary(UUID.randomUUID(), number, UUID.randomUUID(), status, Money.vnd(1_000_000),
                 List.of(), PLACED, "sales", null, null, null, null, null, null, null, UUID.randomUUID(), releasedAt,
                 null, lifecycle);
+    }
+
+    private static ProductionOrderQueries.ProductionOrderRow production(String status) {
+        return new ProductionOrderQueries.ProductionOrderRow(UUID.randomUUID(), "PRD-20261110-0002", status,
+                UUID.randomUUID(), "SO-20261020-000042", 2, "HCM", LocalDate.parse("2026-12-01"),
+                LocalDate.parse("2026-11-28"), PLACED, PLACED, false, 0, null,
+                List.of(new ProductionOrderQueries.Line("CUP-12OZ", 6, 100, 2)));
     }
 
     private static CurrentUser staff(Role role, String... permissions) {
