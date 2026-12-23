@@ -24,8 +24,7 @@ import java.util.UUID;
 
 /**
  * How every model-backed draft is written (contract §0, "Draft"): the reply and the summary in the staff chat
- * ({@link ChatDrafts}), the payment reminder ({@link ReminderDrafts}) and the message to a producer
- * ({@link ProductionFollowUps}). Each of them gathers its own facts; this is the part that must not differ between
+ * ({@link ChatDrafts}) and the payment reminder ({@link ReminderDrafts}). Each of them gathers its own facts; this is the part that must not differ between
  * them, because a user cannot tell which draft behaves how.
  *
  * <ul>

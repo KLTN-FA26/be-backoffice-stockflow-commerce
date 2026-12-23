@@ -7,10 +7,13 @@ import com.stockflow.design.api.SkuDesigns;
 import com.stockflow.identity.api.IdentityService;
 import com.stockflow.order.internal.domain.DelayAlert;
 import com.stockflow.order.internal.domain.DeliveryBatchRecords.BatchWindow;
-import com.stockflow.order.internal.domain.Producer;
-import com.stockflow.order.internal.domain.ProducerPrintTerms;
 import com.stockflow.order.internal.domain.ProductionOrder;
+import com.stockflow.order.internal.domain.ProductionOrderReceiptRepository;
+import com.stockflow.order.internal.domain.ProductionOrderReceiptRepository.OpenHandover;
 import com.stockflow.order.internal.domain.ProductionOrderRepository;
+import com.stockflow.order.internal.domain.Workshop;
+import com.stockflow.order.internal.domain.WorkshopPrintTerms;
+import com.stockflow.order.internal.domain.WorkshopRepository;
 import com.stockflow.order.internal.repository.ProductionOrderReferences;
 import com.stockflow.product.api.CustomerSkus;
 import com.stockflow.product.api.PrintMethodSummary;
@@ -29,17 +32,19 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
- * The names a production order shows beside its ids (A13): its sales order's number, its customer, its producer, its
- * receiving warehouse and the people who drew it up, approved or sent it and moved its status. Without them the screen
- * showed eight characters of each id, or needed the order, customer, warehouse and user permissions to say more. With
- * them what tells a planner what is made (#523): each line's product name, design and preview, the delivery batch's
- * number and window in force, and the open delay flags the production schedule shows. A fixed number of reads for a
- * whole page, whatever its size - never one per production order. And what its detail page needs (#526): how to reach
- * the producer, the code of the order a replacement makes up and the live replacements of an original, and when the
- * producer accepted it. And what the producer states for each line's print method (its minimum order quantity and
- * lead time), which the line shows against its pieces - descriptive, never a refusal.
+ * The names a production order shows beside its ids (A13): its sales order's number, its customer, the
+ * warehouse that receives it, the workshop of it that prints it, and the people who drew it up, approved or sent it
+ * and moved its status. Without them the screen showed eight characters of each id, or needed the order, customer,
+ * warehouse and user permissions to say more. With them what tells a planner what is made (#523): each line's product
+ * name, design and preview, the delivery batch's number and window in force, and the open delay flags the production
+ * schedule shows. A fixed number of reads for a whole page, whatever its size - never one per production order. And
+ * what its detail page needs (#526): the code of the order a replacement makes up and the live replacements of an
+ * original, and when it was accepted. And what the workshop states for each line's print method (its minimum order
+ * quantity and lead time), which the line shows against its pieces - descriptive, never a refusal. And what was
+ * handed over to the warehouse and not counted in yet.
  */
 @Service
 @Transactional(readOnly = true)
@@ -53,11 +58,16 @@ public class ProductionOrderLabels {
     private final CustomerSkus customerSkus;
     private final DelayAlertService alerts;
     private final PrintMethods printMethods;
+    private final WorkshopRepository workshops;
     private final PlateSetService plateSets;
+    private final ProductionOrderReceiptRepository receipts;
 
     ProductionOrderLabels(ProductionOrderReferences references, CustomerService customers, WarehouseService warehouses,
                           IdentityService identities, SkuDesigns designs, CustomerSkus customerSkus,
-                          DelayAlertService alerts, PrintMethods printMethods, PlateSetService plateSets) {
+                          DelayAlertService alerts, PrintMethods printMethods, PlateSetService plateSets,
+                          WorkshopRepository workshops, ProductionOrderReceiptRepository receipts) {
+        this.receipts = receipts;
+        this.workshops = workshops;
         this.plateSets = plateSets;
         this.references = references;
         this.customers = customers;
@@ -71,16 +81,22 @@ public class ProductionOrderLabels {
 
     /** What was found for a page of production orders; every lookup answers null for an id it does not know. */
     public record Labels(Map<UUID, String> orderNumbers, Map<UUID, CustomerLabel> customerLabels,
-                         Map<UUID, Producer.Contact> producers, Map<UUID, WarehouseView> warehouseViews,
+                         Map<UUID, WarehouseView> warehouseViews, Map<UUID, Workshop> workshops,
                          Map<UUID, String> people, Map<String, SkuDesign> designs,
                          Map<String, String> productNames, Map<UUID, BatchWindow> batches,
                          Map<UUID, List<DelayAlert>> flags, Map<UUID, String> productionOrderCodes,
                          Map<UUID, List<ProductionOrder.ReplacementRef>> replacements, Map<UUID, java.time.Instant> accepted,
-                         Map<UUID, Map<String, ProducerPrintTerms>> producerPrintTerms,
-                         Map<UUID, PlateSetService.LinePlate> plates) {
+                         Map<UUID, Map<String, WorkshopPrintTerms>> workshopPrintTerms,
+                         Map<UUID, PlateSetService.LinePlate> plates, Map<UUID, List<OpenHandover>> handovers) {
 
-        public static final Labels NONE = new Labels(Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
-                Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of());
+        public static final Labels NONE = new Labels(Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
+                Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of());
+
+        /** What was handed over to the warehouse and not counted in yet, by receipt; empty when nothing is awaited. */
+        public List<OpenHandover> handovers(UUID productionOrderId) {
+            List<OpenHandover> found = get(handovers, productionOrderId);
+            return found == null ? List.of() : found;
+        }
 
         /** The plate set a line prints with, as the screen shows it; null for an unknown id. */
         public PlateSetService.LinePlate plate(UUID plateSetId) {
@@ -88,13 +104,13 @@ public class ProductionOrderLabels {
         }
 
         /**
-         * What producer {@code producerId} states for the print method of code {@code methodCode};
-         * {@link ProducerPrintTerms#NONE} when it states nothing (the method's figures are then in force).
+         * What workshop {@code workshopId} states for the print method of code {@code methodCode};
+         * {@link WorkshopPrintTerms#NONE} when it states nothing (the method's figures are then in force).
          */
-        public ProducerPrintTerms printTerms(UUID producerId, String methodCode) {
-            Map<String, ProducerPrintTerms> byMethod = get(producerPrintTerms, producerId);
-            ProducerPrintTerms found = byMethod == null || methodCode == null ? null : byMethod.get(methodCode);
-            return found == null ? ProducerPrintTerms.NONE : found;
+        public WorkshopPrintTerms printTerms(UUID workshopId, String methodCode) {
+            Map<String, WorkshopPrintTerms> byMethod = get(workshopPrintTerms, workshopId);
+            WorkshopPrintTerms found = byMethod == null || methodCode == null ? null : byMethod.get(methodCode);
+            return found == null ? WorkshopPrintTerms.NONE : found;
         }
 
         public String orderNumber(UUID id) {
@@ -103,16 +119,6 @@ public class ProductionOrderLabels {
 
         public CustomerLabel customer(UUID id) {
             return get(customerLabels, id);
-        }
-
-        public String producer(UUID id) {
-            Producer.Contact producer = producerLabel(id);
-            return producer == null ? null : producer.name();
-        }
-
-        /** The producer with how to reach it (#526); null for an unknown id. */
-        public Producer.Contact producerLabel(UUID id) {
-            return get(producers, id);
         }
 
         /** The code of a production order this page refers to (a replacement's original); null when unknown. */
@@ -126,13 +132,28 @@ public class ProductionOrderLabels {
             return found == null ? List.of() : found;
         }
 
-        /** When the producer's acceptance was last recorded; null before ACCEPTED. */
+        /** When its acceptance was last recorded; null before ACCEPTED. */
         public java.time.Instant acceptedAt(UUID productionOrderId) {
             return get(accepted, productionOrderId);
         }
 
         public WarehouseView warehouse(UUID id) {
             return get(warehouseViews, id);
+        }
+
+        public Workshop workshop(UUID id) {
+            return get(workshops, id);
+        }
+
+        /** The name the workshop had when the order was sent, kept as written; a draft's is the workshop's today. */
+        public String workshopName(ProductionOrder order) {
+            Workshop workshop = workshop(order.workshopId());
+            return order.workshopName() != null || workshop == null ? order.workshopName() : workshop.name();
+        }
+
+        public String workshopCode(ProductionOrder order) {
+            Workshop workshop = workshop(order.workshopId());
+            return workshop == null ? null : workshop.code();
         }
 
         public String person(UUID id) {
@@ -189,10 +210,10 @@ public class ProductionOrderLabels {
         // A closed one's batch running late is no flag of its: the schedule shows open ones only.
         orders.forEach(p -> batchOf.put(p.id(), p.status().open() ? p.deliveryBatchId() : null));
         List<UUID> productionOrderIds = ids(orders, ProductionOrder::id);
+        Map<UUID, Workshop> printing = workshops.findAll(ids(orders, ProductionOrder::workshopId));
         return new Labels(references.orderNumbers(ids(orders, ProductionOrder::salesOrderId)),
                 customers.labels(ids(orders, ProductionOrder::customerId)),
-                references.producers(ids(orders, ProductionOrder::producerId)),
-                warehouses.findWarehouses(ids(orders, ProductionOrder::receivingWarehouseId)),
+                warehouses.findWarehouses(ids(orders, ProductionOrder::receivingWarehouseId)), printing,
                 people.isEmpty() ? Map.of() : identities.displayNames(people),
                 skus.isEmpty() ? Map.of() : designs.ofSkus(skus), productNames,
                 references.batchWindows(ids(orders, ProductionOrder::deliveryBatchId)),
@@ -200,28 +221,29 @@ public class ProductionOrderLabels {
                 references.productionOrderCodes(ids(orders, p -> p.replacement()
                         .map(ProductionOrder.Replacement::replacesId).orElse(null))),
                 references.replacementsOf(productionOrderIds), references.acceptedAt(productionOrderIds),
-                printTermsByCode(ids(orders, ProductionOrder::producerId)),
+                printTermsByCode(printing.values()),
                 plateSets.linePlates(orders.stream().flatMap(p -> p.lines().stream())
-                        .map(ProductionOrder.Line::plateSetId).filter(Objects::nonNull).distinct().toList()));
+                        .map(ProductionOrder.Line::plateSetId).filter(Objects::nonNull).distinct().toList()),
+                receipts.openHandovers(productionOrderIds).stream()
+                        .collect(Collectors.groupingBy(OpenHandover::productionOrderId)));
     }
 
     /**
-     * What the producers state, by producer and method code: two reads whatever the page - the producers' figures,
-     * then the codes of the methods they name (a line names its method by code, a producer by id).
+     * What the workshops state, by workshop and method code, whatever the page: one read of the codes of the methods they
+     * name (a line names its method by code, a workshop by id).
      */
-    private Map<UUID, Map<String, ProducerPrintTerms>> printTermsByCode(List<UUID> producerIds) {
-        Map<UUID, Map<UUID, ProducerPrintTerms>> byId = references.producerPrintTerms(producerIds);
-        if (byId.isEmpty()) {
+    private Map<UUID, Map<String, WorkshopPrintTerms>> printTermsByCode(Collection<Workshop> printing) {
+        Set<UUID> methodIds = new HashSet<>();
+        printing.forEach(workshop -> methodIds.addAll(workshop.printMethods().keySet()));
+        if (methodIds.isEmpty()) {
             return Map.of();
         }
-        Set<UUID> methodIds = new HashSet<>();
-        byId.values().forEach(m -> methodIds.addAll(m.keySet()));
         Map<UUID, PrintMethodSummary> methods = printMethods.methodsById(methodIds);
-        Map<UUID, Map<String, ProducerPrintTerms>> byCode = new LinkedHashMap<>();
-        byId.forEach((producerId, terms) -> terms.forEach((methodId, stated) -> {
+        Map<UUID, Map<String, WorkshopPrintTerms>> byCode = new LinkedHashMap<>();
+        printing.forEach(workshop -> workshop.printMethods().forEach((methodId, stated) -> {
             PrintMethodSummary method = methods.get(methodId);
             if (method != null) {
-                byCode.computeIfAbsent(producerId, id -> new LinkedHashMap<>()).put(method.code(), stated);
+                byCode.computeIfAbsent(workshop.id(), id -> new LinkedHashMap<>()).put(method.code(), stated);
             }
         }));
         return byCode;

@@ -376,7 +376,7 @@ public final class OrderLine {
     public Integer unitsPerCarton() { return unitsPerCarton; }
 
     /**
-     * A line carrying a design snapshot: a print line placed before 4B-2, whose goods are received from the producer
+     * A line carrying a design snapshot: a print line placed before 4B-2, whose goods are received from printing
      * before the order is released ({@code Order.hasPrintLines}). A line of the customer's own SKU is not one - its
      * goods are stock - though it is printed to the customer's design too ({@link #printedToCustomerDesign()}).
      */

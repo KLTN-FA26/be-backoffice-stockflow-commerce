@@ -83,15 +83,13 @@ public class FeatureUse {
     public static final String CARTON_INVESTIGATION = "carton-investigation";
     /** 3.3 Production follow-ups list. */
     public static final String PRODUCTION_FOLLOW_UPS = "production-follow-ups";
-    /** 3.3 Message draft to a producer. */
-    public static final String PRODUCER_MESSAGE_DRAFT = "producer-message-draft";
     /** 4.1 Why was I refused. */
     public static final String ERROR_EXPLANATION = "error-explanation";
 
     /** Every key above: a key outside it is a programming error, logged once and not counted. */
     public static final Set<String> KEYS = Set.of(CHAT, TODAY, NEXT_STEPS, REPLY_DRAFT, CHAT_SUMMARY, PRICE_REVIEW,
             MATCH_SUGGESTIONS, COLLECTIONS, REMINDER_DRAFT, WORK_QUEUE, CARTON_INVESTIGATION, PRODUCTION_FOLLOW_UPS,
-            PRODUCER_MESSAGE_DRAFT, ERROR_EXPLANATION);
+            ERROR_EXPLANATION);
 
     /** The role of a user holding no role this build knows by name. */
     public static final String OTHER_ROLE = "OTHER";

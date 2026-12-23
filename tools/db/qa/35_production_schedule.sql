@@ -133,17 +133,16 @@ UPDATE ordering.customer_order o SET status = 'CONFIRMED', contract_signed_at = 
        shipping_warehouse_chosen_at = NOW(), shipping_warehouse_chosen_by = md5('demo:user:editor')::uuid
   FROM warehouse.warehouse w WHERE w.prefix = 'HCM' AND o.id = md5('qa35:order')::uuid;
 SET LOCAL session_replication_role = origin;
-INSERT INTO ordering.producer (id, code, name, channel, email)
-VALUES (md5('qa35:producer')::uuid, 'QA-XUONG-35', 'QA xuong in', 'EMAIL', 'don@qa-xuong.vn');
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
 
 CREATE FUNCTION pg_temp.draft(po_id UUID, warehouse_prefix TEXT, sample_default BOOLEAN, sample BOOLEAN, waiver TEXT,
                               po_code TEXT) RETURNS void LANGUAGE sql AS $$
-    INSERT INTO ordering.production_order (id, code, sales_order_id, delivery_batch_id, customer_id, producer_id,
-                                           receiving_warehouse_id, need_by_date, status, sample_approval_required,
+    INSERT INTO ordering.production_order (id, code, sales_order_id, delivery_batch_id, customer_id,
+                                           receiving_warehouse_id, workshop_id, need_by_date, status, sample_approval_required,
                                            sample_required_by_default, sample_waiver_reason, drawn_up_by)
-    SELECT po_id, po_code, o.id, md5('qa35:b2')::uuid, o.customer_id, md5('qa35:producer')::uuid, w.id,
+    SELECT po_id, po_code, o.id, md5('qa35:b2')::uuid, o.customer_id, w.id,
+           (SELECT k.id FROM ordering.workshop k WHERE k.warehouse_id = w.id),
            CURRENT_DATE + 44, 'DRAFT', sample, sample_default, waiver, md5('demo:user:editor')::uuid
       FROM ordering.customer_order o, warehouse.warehouse w
      WHERE o.id = md5('qa35:order')::uuid AND w.prefix = warehouse_prefix
@@ -161,18 +160,18 @@ INSERT INTO ordering.customer_order (id, order_number, customer_id, request_id, 
 SELECT md5('qa35:other')::uuid, 'SO-QA-SCH-2', c.id, gen_random_uuid(), 'DRAFT', 0, 0, 'VND', NOW(), NOW()
   FROM customer.customer c ORDER BY c.id LIMIT 1;
 
-\echo '--- the expected completion day comes with the producer accepting (17 §4.3 step 8)'
+\echo '--- the expected completion day comes with the acceptance (17 §4.3 step 8)'
 SELECT pg_temp.expect_ok('DA0 a production order for batch 2, sent', $q$
     SELECT pg_temp.draft(md5('qa35:po1')::uuid, 'HCM', TRUE, TRUE, NULL, 'PRD-20261110-0951');
     SELECT pg_temp.line(md5('qa35:po1')::uuid, 10, 'QA-SCH-OWN') $q$);
 SELECT pg_temp.expect_fail('DA1 an expected completion day on a draft', $q$
     UPDATE ordering.production_order SET expected_completion_date = CURRENT_DATE WHERE id = md5('qa35:po1')::uuid $q$);
 SELECT pg_temp.expect_ok('DA1a sent by the coordinator', $q$
-    UPDATE ordering.production_order SET status = 'SENT', sent_by = md5('demo:user:editor')::uuid, sent_at = NOW()
+    UPDATE ordering.production_order SET status = 'SENT', sent_by = md5('demo:user:editor')::uuid, workshop_name = 'Xuong QA', sent_at = NOW()
      WHERE id = md5('qa35:po1')::uuid $q$);
 SELECT pg_temp.expect_fail('DA2 an expected completion day while only sent', $q$
     UPDATE ordering.production_order SET expected_completion_date = CURRENT_DATE WHERE id = md5('qa35:po1')::uuid $q$);
-SELECT pg_temp.expect_ok('DA3 accepted with the producer''s day, and the day moved later', $q$
+SELECT pg_temp.expect_ok('DA3 accepted with the expected day, and the day moved later', $q$
     UPDATE ordering.production_order SET status = 'ACCEPTED', expected_completion_date = CURRENT_DATE + 50
      WHERE id = md5('qa35:po1')::uuid;
     UPDATE ordering.production_order SET expected_completion_date = CURRENT_DATE + 40

@@ -46,7 +46,7 @@ import java.util.UUID;
  * </ul>
  *
  * <p><b>What Sales read carries no cost</b>: the costed notice names the request only. System text only - numbers and
- * times, never a customer's name or a producer. One message per person per fact
+ * times, never a customer's name. One message per person per fact
  * ({@code pricing-request:<id>:<fact>}): a redelivered event tells nobody twice.</p>
  */
 @Component

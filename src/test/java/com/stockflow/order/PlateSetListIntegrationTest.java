@@ -51,10 +51,10 @@ class PlateSetListIntegrationTest {
      */
     private UUID customerWith(int skus) {
         UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
-        UUID producer = jdbc.queryForObject("SELECT id FROM ordering.producer WHERE code = 'INDN'", UUID.class);
+        UUID warehouse = jdbc.queryForObject("SELECT id FROM warehouse.warehouse WHERE prefix = 'DNI'", UUID.class);
         CustomerSkuRows.Issued first = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 10);
         UUID base = tx.execute(s -> PlateSetRows.notMade(jdbc, first.id()));
-        tx.executeWithoutResult(s -> PlateSetRows.made(jdbc, base, producer, LocalDate.now().minusMonths(1)));
+        tx.executeWithoutResult(s -> PlateSetRows.made(jdbc, base, warehouse, LocalDate.now().minusMonths(1)));
         for (int i = 1; i < skus; i++) {
             CustomerSkuRows.Issued next = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 10);
             boolean revision = i % 2 == 1;

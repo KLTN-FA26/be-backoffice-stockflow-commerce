@@ -13,7 +13,7 @@ import java.util.Optional;
  *   <li><b>Capacity</b> = the computed volume of the warehouse's usable bins x its utilization factor (C43; areas have
  *       no capacity, SCRUM-666).</li>
  *   <li><b>Occupied</b> = the cartons standing anywhere in it, areas included (C40).</li>
- *   <li><b>Incoming</b> = what production orders sent to producers still have to deliver there (SENT, ACCEPTED,
+ *   <li><b>Incoming</b> = what production orders sent still have to deliver there (SENT, ACCEPTED,
  *       SAMPLE_PENDING, IN_PRODUCTION, PARTIALLY_RECEIVED - {@link ProductionOrder#sentAndOpen()}).</li>
  *   <li><b>Projected free</b> = capacity - occupied - incoming, negative when the warehouse is short of room.</li>
  *   <li><b>Pending</b> = production orders not sent yet (DRAFT; PENDING_APPROVAL on rows of before 2026-11-20): shown

@@ -33,7 +33,7 @@ SELECT pg_temp.expect_true('RS4 every customer''s e-invoices: the accountant, th
     pg_temp.holders('einvoices-all-customers:READ') = ARRAY['ACCOUNTANT', 'SALES_MANAGER', 'SYSTEM_ADMIN']);
 SELECT pg_temp.expect_true('RS5 the provider''s calls are accounting''s',
     pg_temp.holders('einvoice-provider-calls:READ') = ARRAY['ACCOUNTANT', 'SYSTEM_ADMIN']);
-SELECT pg_temp.expect_true('RS6 B6/F4 the slip and the producer: every reader of production orders but Sales',
+SELECT pg_temp.expect_true('RS6 B6/F4 the slip and the acceptance note: every reader of production orders but Sales',
     pg_temp.holders('production-dispatch:READ')
         = ARRAY['PRODUCTION_COORDINATOR', 'SALES_MANAGER', 'SYSTEM_ADMIN', 'WAREHOUSE_MANAGER']);
 SELECT pg_temp.expect_true('RS7 F5 Sales read e-invoices (scoped to their customers by the application)',
@@ -66,9 +66,11 @@ SELECT pg_temp.expect_true('RS13 the capacity board is no longer Sales''',
         = ARRAY['PRODUCTION_COORDINATOR', 'SALES_MANAGER', 'SYSTEM_ADMIN', 'WAREHOUSE_MANAGER']
     AND pg_temp.holders('warehouse-capacity:VIEW_PAGE')
         = ARRAY['PRODUCTION_COORDINATOR', 'SALES_MANAGER', 'SYSTEM_ADMIN', 'WAREHOUSE_MANAGER']);
-SELECT pg_temp.expect_true('RS14 B6 Sales do not read the producer directory',
-    pg_temp.holders('sales-producers:READ')
-        = ARRAY['PRODUCTION_COORDINATOR', 'SALES_MANAGER', 'SYSTEM_ADMIN', 'WAREHOUSE_MANAGER']);
+SELECT pg_temp.expect_true('RS14 Sales do not read the workshops',
+    pg_temp.holders('workshops:READ')
+        = ARRAY['PRODUCTION_COORDINATOR', 'SALES_MANAGER', 'SYSTEM_ADMIN', 'WAREHOUSE_MANAGER']
+    AND pg_temp.holders('workshops:CREATE') = ARRAY['PRODUCTION_COORDINATOR', 'SYSTEM_ADMIN']
+    AND pg_temp.holders('workshops:UPDATE') = ARRAY['PRODUCTION_COORDINATOR', 'SYSTEM_ADMIN']);
 -- Sales' product writes went with V20270316000100 (kltn-docs 01 §5, chốt lại 2026-12-04): they read products only.
 SELECT pg_temp.expect_true('RS15 kept on purpose: Sales'' product reads, production progress and lot traces',
     'SALES_STAFF' = ANY (pg_temp.holders('product-products:READ'))

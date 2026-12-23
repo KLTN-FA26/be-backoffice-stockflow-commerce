@@ -105,8 +105,10 @@ class ShippingWarehouseController {
     }
 
     @PutMapping("/{orderId}/shipping-warehouse")
-    @Operation(summary = "Choose the warehouse a confirmed order of a contract ships from (the Production "
-            + "Coordinator since 18/12; owner 20/12: freely, an order drawn from a pricing request too): its stock is held "
+    @Operation(summary = "Choose the one warehouse a confirmed order of a contract is printed at and ships from (the "
+            + "Production Coordinator). 409 WAREHOUSE_CANNOT_PRINT unless it prints every line, lines in stock included; "
+            + "production orders not yet sent move to its one workshop in use when that prints them, else they are "
+            + "cancelled and named in cancelledProductionOrders. Its stock is held "
             + "there by SKU, in whole cartons, as much as is available, with no deadline; the rest is topped up when "
             + "stock arrives. 409 ORDER_SHIPPING_WAREHOUSE_LOCKED for another warehouse once stock is held. The system "
             + "chooses the quote's warehouse itself when the order is confirmed (owner decision 2026-12-06); this "

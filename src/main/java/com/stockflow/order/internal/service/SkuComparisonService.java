@@ -171,7 +171,7 @@ public class SkuComparisonService {
                     parentSku, null), page, PLATE_SET_PAGE).items();
             items.stream().filter(set -> exact.contains(set.id())).limit(wanted - found.size())
                     .map(set -> new PlateSetSide(set.id(), set.status(), set.expired(), set.plateReuse(),
-                            set.plateCount(), set.holderName(), set.lastUsedOn(), set.unitsPrinted(), set.keepUntil(),
+                            set.plateCount(), set.holderWorkshopName(), set.lastUsedOn(), set.unitsPrinted(), set.keepUntil(),
                             set.cost()))
                     .forEach(found::add);
             if (items.size() < PLATE_SET_PAGE) {

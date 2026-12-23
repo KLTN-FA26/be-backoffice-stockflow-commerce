@@ -135,7 +135,7 @@ class OrderProgressIntegrationTest {
         assertThat(second.path("stages").get(3).path("state").asText()).as("SHIPPING").isEqualTo("CURRENT");
         assertThat(second.path("stages").get(3).path("yourTurn").asBoolean()).isFalse();
         String text = mine.toString();
-        assertThat(text).doesNotContain("holder", "stuckReason", "userName", "amount", "price", "cost", "PRODUCER",
+        assertThat(text).doesNotContain("holder", "stuckReason", "userName", "amount", "price", "cost",
                 "WAREHOUSE", "DRIVER", "HOLD_", "Tài xế");
 
         UUID la = portalAccount(LA);

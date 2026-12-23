@@ -34,7 +34,7 @@ import java.util.Set;
  * without a visible task — no task yet, a task in another warehouse or not theirs to see, no order with that number —
  * gets one and the same note, with the number as they typed it. Only a caller who may read orders is told the status,
  * which is what says where an order without a task stands: a task opens when the warehouse assigns picking after
- * release, and for printed goods only once they are received from the producer, so "no task" alone does not mean
+ * release, and for printed goods only once they are printed and received, so "no task" alone does not mean
  * "not released".</p>
  *
  * <p><b>Which task.</b> Since 4B-8 an order has one task per released delivery batch; {@code pickingOf} shows the newest
@@ -63,7 +63,7 @@ class GetOrderPickingTool implements AssistantTool {
     private static final String NO_VISIBLE_TASK = "No pick task for this order number is visible to this user. Say "
             + "only that: their permissions do not show orders, so this tells neither whether the order exists nor "
             + "what its status is. A task appears once the warehouse assigns picking after the order is released, and "
-            + "for printed goods only once they are received from the producer.";
+            + "for printed goods only once they are printed and received.";
 
     private static final ToolSpec SPEC = new ToolSpec("getOrderPicking",
             "The pick task of one customer order, looked up by the order number alone, with every pick line: SKU, "

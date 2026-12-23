@@ -12,6 +12,7 @@ import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.RedisContainer;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.StaffFixtures;
+import com.stockflow.support.WarehousePrints;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -211,21 +212,21 @@ class PlateSetExpiryNoticeIntegrationTest {
     }
 
     /**
-     * A kept FLEXO set of a new SKU of the customer, made at a demo producer so that, with no production after its
+     * A kept FLEXO set of a new SKU of the customer, made at a demo warehouse so that, with no production after its
      * making, its keep-until day is {@code about} (as the domain counts months from the making day).
      */
     private Kept keptSet(LocalDate about) {
         String sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 10).sku();
         UUID set = tx.execute(s -> PlateSetRows.notMade(jdbc, sku));
         LocalDate madeOn = about.minusMonths(idleMonths);
-        UUID producer = jdbc.queryForObject("SELECT id FROM ordering.producer WHERE code = 'INDN'", UUID.class);
+        UUID warehouse = jdbc.queryForObject("SELECT id FROM warehouse.warehouse WHERE prefix = 'DNI'", UUID.class);
         tx.executeWithoutResult(s -> {
             jdbc.update("""
                     INSERT INTO ordering.plate_set_change (id, plate_set_id, action, holder_after, changed_by,
                                                            changed_at)
-                    VALUES (gen_random_uuid(), ?, 'MADE', ?, ?, NOW())""", set, producer, coordinator);
-            jdbc.update("UPDATE ordering.plate_set SET status = 'IN_USE', holder_producer_id = ?, made_on = ? "
-                    + "WHERE id = ?", producer, madeOn, set);
+                    VALUES (gen_random_uuid(), ?, 'MADE', ?, ?, NOW())""", set, WarehousePrints.workshopOf(jdbc, warehouse), coordinator);
+            jdbc.update("UPDATE ordering.plate_set SET status = 'IN_USE', holder_workshop_id = ?, made_on = ? "
+                    + "WHERE id = ?", WarehousePrints.workshopOf(jdbc, warehouse), madeOn, set);
         });
         LocalDate keepUntil = plateSets.get(set).keepUntil();
         assertThat(keepUntil).as("the domain's day").isEqualTo(madeOn.plusMonths(idleMonths));

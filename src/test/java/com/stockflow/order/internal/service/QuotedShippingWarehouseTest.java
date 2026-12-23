@@ -47,7 +47,7 @@ class QuotedShippingWarehouseTest {
         when(warehouses.active()).thenReturn(List.of(HCM));
         when(shippingWarehouses.chooseFirst(ORDER, HCM.id(), OWNER)).thenReturn(Optional.of(
                 new ShippingWarehouseService.Coverage(ORDER, HCM.id(), "HCM", "Kho Hồ Chí Minh", true, List.of(),
-                        List.of())));
+                        List.of(), List.of())));
 
         assertThat(quoted.chooseForConfirmed(ORDER)).isTrue();
     }

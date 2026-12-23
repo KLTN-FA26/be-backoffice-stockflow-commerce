@@ -4,8 +4,8 @@ package com.stockflow.fulfillment.internal.domain;
  * Lifecycle of a row of {@code fulfillment.package}. Mapped {@code EnumType.STRING}. The table holds two kinds of row,
  * never mixed ({@code ck_package_kind}):
  *
- * <p>A <b>shipping carton</b> of the check station (team plan 4C-6, kltn-docs 08 §5.2) - the LPN carton the producer
- * packed, picked for the order:</p>
+ * <p>A <b>shipping carton</b> of the check station (team plan 4C-6, kltn-docs 08 §5.2) - the LPN carton the
+ * goods were printed into, picked for the order:</p>
  * <pre>
  *   TO_CHECK ─LPN scanned─▶ CHECKED ─labelled─▶ LABELED ─in a shipment─▶ (ships)
  *      └─────────────────────┴───────────────────┴─▶ REMOVED (damaged; or its order cancelled before any label;

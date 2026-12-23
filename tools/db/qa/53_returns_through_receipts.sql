@@ -101,11 +101,13 @@ SET LOCAL session_replication_role = origin;
 -- A receipt that is not a return receipt: a production receipt, written with the row triggers off and a minimal
 -- production order (the rules of a production receipt are QA 22's).
 SET LOCAL session_replication_role = replica;
-INSERT INTO ordering.production_order (id, code, sales_order_id, delivery_batch_id, customer_id, producer_id,
-                                       receiving_warehouse_id, need_by_date, status, sample_approval_required,
+INSERT INTO ordering.production_order (id, code, sales_order_id, delivery_batch_id, customer_id,
+                                       receiving_warehouse_id, workshop_id, workshop_name, need_by_date, status, sample_approval_required,
                                        sample_required_by_default, drawn_up_by, sent_by, sent_at)
 VALUES (md5('qa53:prod')::uuid, 'PRD-20261109-5301', md5('qa53:so')::uuid, md5('qa53:batch')::uuid,
-        md5('qa53:cust')::uuid, md5('qa53:producer')::uuid, md5('demo:wh:HCM')::uuid, CURRENT_DATE + 30, 'SENT', FALSE,
+        md5('qa53:cust')::uuid, md5('demo:wh:HCM')::uuid,
+           (SELECT k.id FROM ordering.workshop k WHERE k.warehouse_id = md5('demo:wh:HCM')::uuid),
+           (SELECT k.name FROM ordering.workshop k WHERE k.warehouse_id = md5('demo:wh:HCM')::uuid), CURRENT_DATE + 30, 'SENT', FALSE,
         FALSE, md5('demo:user:editor')::uuid, md5('demo:user:editor')::uuid, NOW());
 INSERT INTO procurement.goods_receipts (id, receipt_number, warehouse_id, status, received_at, received_by, receipt_type, production_order_id)
 VALUES (md5('qa53:g:production')::uuid, 'GR-QA53-P', md5('demo:wh:HCM')::uuid, 'DRAFT', NOW(), md5('demo:user:editor')::uuid,

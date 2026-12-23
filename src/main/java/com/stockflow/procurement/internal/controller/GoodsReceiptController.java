@@ -74,7 +74,10 @@ class GoodsReceiptController {
                     sample is to be approved first (`PRODUCTION_ORDER_NOT_RECEIVABLE`, 409 otherwise); the receipt is \
                     at the warehouse it is received at, which the caller is assigned to. While the draft is open the \
                     production order is neither cancelled nor closed. Lines: `PUT /{id}/lines`, each naming a \
-                    `productionOrderLineId` and listing its cartons; the lot is the production order's code.""")
+                    `productionOrderLineId` and listing its cartons; the lot is the production order's code.
+
+                    Kept until the warehouse app counts handovers (`POST /production/handovers`), which take from the \
+                    same cartons; it then goes.""")
     @RequiresPermission(resource = GoodsReceiptResources.GOODS_RECEIPTS, action = Action.CREATE)
     public ApiResponse<GoodsReceiptResponse> createForProductionOrder(
             @Valid @RequestBody CreateProductionGoodsReceiptRequest request, @AuthenticatedUser CurrentUser user) {
@@ -116,14 +119,15 @@ class GoodsReceiptController {
                     RECEIVING `locationCode` and at least one carton in `packages`. An entry with an `lpn` recounts \
                     that carton, one without labels a new one, a carton of the line left out is voided. No count of \
                     pieces: every carton holds the SKU's standard count, which the system assigns, and a carton of \
-                    another count is not listed - it goes back to the producer (BR-13). No \
+                    another count is not listed - it goes back to be repacked (BR-13). No \
                     `lotNumber`: the lot is the production order's code. `unitOfMeasure` names the \
                     SKU's carton of that count when it has several. The response gives each line's `packages` with \
                     their LPNs, to print the labels from.
 
                     Every line is checked before anything is refused; `fieldErrors` names each field at fault. Codes: \
                     `RECEIPT_LINE_NOT_ON_PRODUCTION_ORDER` (409), `RECEIPT_EXCEEDS_PRODUCTION_ORDER` (409: more cartons than the line orders \
-                    on all its receipts not cancelled, drafts included - BR-02), `PRODUCTION_ORDER_NOT_RECEIVABLE` \
+                    on all its receipts not cancelled, drafts included - BR-02), `RECEIPT_EXCEEDS_HANDOVER` (409: \
+                    more cartons than were handed over on this receipt), `PRODUCTION_ORDER_NOT_RECEIVABLE` \
                     (409), `RECEIPT_LINE_UNIT_INVALID` (422), `UOM_CONVERSION_NOT_FOUND` (404), \
                     `RECEIPT_LINE_HAS_PACKAGES` (409: a line that has had cartons left out, or a carton kept in \
                     another unit), `STOCK_PACKAGE_NOT_FOUND` (404), `VALIDATION_FAILED`. A receipt \

@@ -736,9 +736,8 @@ Mã không phải SKU có hàng, cũng không phải quy cách, vẫn là `NOT_F
 `warehouse` thì chỉ giữ mục thuộc kho, thu hẹp về kho đó) và bản tin sáng (`WorkQueueDigestJob`, tắt mặc định, chạy
 qua `RunAs` như watch - `ArchitectureTest` ghi tên nó). `GET /cartons/{lpn}/investigation` và tool `investigateCarton`
 (`CartonInvestigation` trên `CartonHistoryQueries` của inventory): lịch sử sổ kho, việc đang mở, nơi cần tìm theo luật
-cố định; kiểm kê mù giữ như màn hình. `GET /production-follow-ups` và bản nháp tin nhắn gửi nhà sản xuất
-(`ProductionFollowUps`): danh sách theo luật của cảnh báo trễ trên ngày hôm nay; bản nháp chỉ có mã lệnh, SKU, số thùng,
-ngày - không khách, không số đơn, không giá - và qua kiểm tra mã/số như câu trả lời.
+cố định; kiểm kê mù giữ như màn hình. `GET /production-follow-ups` (`ProductionFollowUps`): danh sách
+theo luật của cảnh báo trễ trên ngày hôm nay. Bản nháp tin nhắn gửi nhà sản xuất đã bỏ (22/12/2026: kho tự in).
 
 **Mã quét (C9).** Nhân viên kho làm việc theo nhãn. `lookupScan` cũng là nền cho giọng nói: mã lấy từ máy quét, không
 đọc bằng miệng, vì một chữ số nghe nhầm là một thùng khác có thật (§8.3).

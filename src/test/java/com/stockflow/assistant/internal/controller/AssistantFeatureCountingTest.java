@@ -1,17 +1,14 @@
 package com.stockflow.assistant.internal.controller;
 
 import com.stockflow.assistant.internal.service.AssistantTelemetry;
-import com.stockflow.assistant.internal.service.CartonInvestigation;
 import com.stockflow.assistant.internal.service.ChatDrafts;
 import com.stockflow.assistant.internal.service.CollectionList;
 import com.stockflow.assistant.internal.service.Draft;
 import com.stockflow.assistant.internal.service.FeatureUse;
 import com.stockflow.assistant.internal.service.MatchSuggestions;
 import com.stockflow.assistant.internal.service.OrderNextSteps;
-import com.stockflow.assistant.internal.service.ProductionFollowUps;
 import com.stockflow.assistant.internal.service.QuotePriceReview;
 import com.stockflow.assistant.internal.service.ReminderDrafts;
-import com.stockflow.assistant.internal.service.WorkQueue;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.error.NotFoundException;
@@ -53,13 +50,10 @@ class AssistantFeatureCountingTest {
     private final ChatDrafts drafts = mock(ChatDrafts.class);
     private final QuotePriceReview priceReview = mock(QuotePriceReview.class);
     private final ReminderDrafts reminders = mock(ReminderDrafts.class);
-    private final ProductionFollowUps followUps = mock(ProductionFollowUps.class);
     private final AssistantSalesController sales = new AssistantSalesController(nextSteps, drafts, priceReview,
             telemetry);
     private final AssistantMoneyController money = new AssistantMoneyController(mock(MatchSuggestions.class),
             mock(CollectionList.class), reminders, telemetry);
-    private final AssistantOperationsController operations = new AssistantOperationsController(mock(WorkQueue.class),
-            mock(CartonInvestigation.class), followUps, telemetry);
 
     @Test
     @DisplayName("each answered feature is counted once, under its own key")
@@ -73,17 +67,15 @@ class AssistantFeatureCountingTest {
         when(priceReview.of(id, USER)).thenReturn(new QuotePriceReview.Review(id, "QT-1", "DRAFT", null, null, null,
                 "TODAY", List.of(), null, List.of()));
         when(reminders.draft(id, ReminderDrafts.Tone.GENTLE)).thenReturn(DRAFT);
-        when(followUps.draft(id)).thenReturn(DRAFT);
 
         sales.nextSteps("SO-1", USER);
         sales.replyDraft(id, null, USER);
         sales.summary(id, USER);
         sales.priceReview(id, USER);
         money.reminderDraft(id, null, USER);
-        operations.producerMessageDraft(USER, id);
 
         for (String key : List.of(FeatureUse.NEXT_STEPS, FeatureUse.REPLY_DRAFT, FeatureUse.CHAT_SUMMARY,
-                FeatureUse.PRICE_REVIEW, FeatureUse.REMINDER_DRAFT, FeatureUse.PRODUCER_MESSAGE_DRAFT)) {
+                FeatureUse.PRICE_REVIEW, FeatureUse.REMINDER_DRAFT)) {
             verify(telemetry, times(1)).featureUsed(key, USER);
         }
     }
@@ -98,12 +90,10 @@ class AssistantFeatureCountingTest {
         when(drafts.summary(any(), any())).thenThrow(unavailable);
         when(priceReview.of(any(), any())).thenThrow(new NotFoundException("Quote", id));
         when(reminders.draft(any(), any())).thenThrow(new BusinessException(ErrorCode.INSTALLMENT_NOT_DUE_SOON, "x"));
-        when(followUps.draft(any())).thenThrow(unavailable);
 
         for (Executable call : List.<Executable>of(() -> sales.nextSteps("SO-1", USER),
                 () -> sales.replyDraft(id, null, USER), () -> sales.summary(id, USER),
-                () -> sales.priceReview(id, USER), () -> money.reminderDraft(id, null, USER),
-                () -> operations.producerMessageDraft(USER, id))) {
+                () -> sales.priceReview(id, USER), () -> money.reminderDraft(id, null, USER))) {
             assertThatThrownBy(call::execute).isInstanceOf(RuntimeException.class);
         }
         verify(telemetry, never()).featureUsed(anyString(), any());

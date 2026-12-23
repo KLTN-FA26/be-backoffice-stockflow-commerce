@@ -5,7 +5,7 @@ import java.util.LinkedHashSet;
 import java.util.Set;
 
 /**
- * A production order's life (4A-2, kltn-docs 17 §5.3). Since 2026-11-20 a draft is sent straight to its producer:
+ * A production order's life (4A-2, kltn-docs 17 §5.3). Since 2026-11-20 a draft is sent straight into printing:
  * {@link #PENDING_APPROVAL} is kept for the rows of before and has no edge in or out. The edges are also rows of
  * {@code ordering.production_order_status_transition}; {@code ProductionOrderIntegrationTest} holds the two to each
  * other.

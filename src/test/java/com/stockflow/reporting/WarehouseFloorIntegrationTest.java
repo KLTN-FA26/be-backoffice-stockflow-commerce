@@ -140,8 +140,6 @@ class WarehouseFloorIntegrationTest {
                 .andExpect(jsonPath("$.data.incomingProduction.count").value(greaterThanOrEqualTo(0)))
                 .andExpect(jsonPath("$.data..severity").value(everyItem(anyOf(is("INFO"), is("WARN"),
                         is("CRITICAL")))))
-                // Never the producer: that is production-dispatch:READ's.
-                .andExpect(jsonPath("$.data.incomingProduction.items[*].producerName").isEmpty())
                 // Nothing open is absent: the API leaves nulls out.
                 .andExpect(jsonPath("$.data.myPutawayTrip").doesNotExist())
                 .andExpect(jsonPath("$.data.myPackingSession").doesNotExist())

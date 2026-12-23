@@ -118,7 +118,7 @@ class FindOrderTool implements AssistantTool {
                     + "NO_SHIPPING_WAREHOUSE (Sales have not chosen the warehouse it ships from, so nothing is held "
                     + "yet); STOCK_NOT_HELD (one line of the earliest delivery batch batchSeq not fully held at the "
                     + "shipping warehouse: sku, cartons needed, heldCartons, shortCartons; a batch is released only "
-                    + "once every carton is held); PRODUCTION_NOT_RECEIVED (a production order at an outside producer "
+                    + "once every carton is held); PRODUCTION_NOT_RECEIVED (a production order being printed, "
                     + "not received in full: productionOrderCode, productionOrderStatus, batchSeq, needByDate, "
                     + "expectedCompletionDate, cartons ordered and receivedCartons). The handover check gives every "
                     + "reason a batch may not leave now, each as its own entry. blockers.notChecked names what could not be looked at for this user "

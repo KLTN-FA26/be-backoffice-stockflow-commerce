@@ -223,7 +223,7 @@ class CustomizationTemplateIntegrationTest {
     }
 
     /**
-     * A bag keeps no glue flap and no bottom fold (owner decision 2026-12-01): the producer lays out the flat sheet; and
+     * A bag keeps no glue flap and no bottom fold (owner decision 2026-12-01): the printer lays out the flat sheet; and
      * no handle (2026-12-03): a handle is only a shape in the file. An older client still sending them is not refused;
      * they are not stored and do not come back.
      */

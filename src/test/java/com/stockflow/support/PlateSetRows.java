@@ -54,7 +54,7 @@ public final class PlateSetRows {
     /**
      * A FLEXO set of SKU {@code customerSkuId} not made yet, in place of the one it was born with (retired REPLACED,
      * with its history row): what a SKU approved with kept plates has, so its first production order makes them at its
-     * producer. Call it before any production order line names the SKU. Inside the caller's transaction.
+     * warehouse. Call it before any production order line names the SKU. Inside the caller's transaction.
      */
     public static UUID notMade(JdbcTemplate jdbc, UUID customerSkuId) {
         retireLive(jdbc, customerSkuId);
@@ -164,43 +164,44 @@ public final class PlateSetRows {
     }
 
     /**
-     * Set {@code setId} made at {@code producerId} on {@code madeOn}, with its MADE history row, as the first production
+     * Set {@code setId} made at the workshop of {@code warehouseId} on {@code madeOn}, with its MADE history row, as the first production
      * order going into production makes it - written as rows, for a test whose production chain is not the point, or
      * that needs a set made long ago (expired by its idle months). Inside the caller's transaction.
      */
-    public static void made(JdbcTemplate jdbc, UUID setId, UUID producerId, java.time.LocalDate madeOn) {
+    public static void made(JdbcTemplate jdbc, UUID setId, UUID warehouseId, java.time.LocalDate madeOn) {
         jdbc.update("""
                 INSERT INTO ordering.plate_set_change (id, plate_set_id, action, holder_after, changed_by, changed_at)
                 SELECT ?, s.id, 'MADE', ?, s.entered_by, NOW() FROM ordering.plate_set s WHERE s.id = ?""",
-                Identifiers.newId(), producerId, setId);
-        jdbc.update("UPDATE ordering.plate_set SET status = 'IN_USE', holder_producer_id = ?, made_on = ? WHERE id = ?",
-                producerId, madeOn, setId);
+                Identifiers.newId(), WarehousePrints.workshopOf(jdbc, warehouseId), setId);
+        jdbc.update("UPDATE ordering.plate_set SET status = 'IN_USE', holder_workshop_id = ?, made_on = ? WHERE id = ?",
+                WarehousePrints.workshopOf(jdbc, warehouseId), madeOn, setId);
     }
 
     /**
-     * A second kept FLEXO set of SKU {@code sku}, made at {@code producerId} on {@code madeOn} and paid for - what a SKU
-     * printed by two producers has (new plates made at the second). Written as a set from before the plate module
+     * A second kept FLEXO set of SKU {@code sku}, made at the workshop of {@code warehouseId} on {@code madeOn} and paid for - what a SKU
+     * printed at two warehouses has (new plates made at the second). Written as a set from before the plate module
      * ({@code BACKFILL}, born in use): its fee state is NONE, nothing owed (QUYET-DINH-16-12 C5) - a set made through
      * {@link #made} keeps the OWED it was born with, as a making nobody carried does. Needs no base. Inside the caller's
      * transaction.
      */
-    public static UUID keptAt(JdbcTemplate jdbc, String sku, UUID producerId, java.time.LocalDate madeOn) {
+    public static UUID keptAt(JdbcTemplate jdbc, String sku, UUID warehouseId, java.time.LocalDate madeOn) {
         UUID set = Identifiers.newId();
         jdbc.update("""
                 INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
-                                                origin_snapshot_id, status, holder_producer_id, made_on, entered_by,
+                                                origin_snapshot_id, status, holder_workshop_id, made_on, entered_by,
                                                 entered_at)
                 SELECT ?, 'FLEXO', 'REUSABLE', 4, 1500000, 'BACKFILL', FALSE, c.design_snapshot_id, 'IN_USE', ?, ?,
                        (SELECT u.id FROM identity.app_user u WHERE u.status = 'ACTIVE' ORDER BY u.created_at, u.id
                          LIMIT 1), NOW()
-                  FROM product.customer_skus c WHERE c.sku = ?""", set, producerId, madeOn, sku);
+                  FROM product.customer_skus c WHERE c.sku = ?""", set, WarehousePrints.workshopOf(jdbc, warehouseId),
+                madeOn, sku);
         jdbc.update("""
                 INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku)
                 SELECT ?, c.id, c.sku FROM product.customer_skus c WHERE c.sku = ?""", set, sku);
         jdbc.update("""
                 INSERT INTO ordering.plate_set_change (id, plate_set_id, action, cost_after, holder_after, changed_by,
                                                        changed_at)
-                SELECT ?, s.id, 'CREATED', s.cost, s.holder_producer_id, s.entered_by, s.entered_at
+                SELECT ?, s.id, 'CREATED', s.cost, s.holder_workshop_id, s.entered_by, s.entered_at
                   FROM ordering.plate_set s WHERE s.id = ?""", Identifiers.newId(), set);
         return set;
     }
@@ -241,8 +242,8 @@ public final class PlateSetRows {
     }
 
     /**
-     * B2.5: SKU {@code customerSkuId}'s plates made, paid for and usable - a kept FLEXO set in use at the first active
-     * producer since today, in place of the one it was born with: what a SKU produced before has, so a quote of it
+     * B2.5: SKU {@code customerSkuId}'s plates made, paid for and usable - a kept FLEXO set in use at the demo's
+     * HCM warehouse since today, in place of the one it was born with: what a SKU produced before has, so a quote of it
      * carries no plate fee (KE-HOACH 3.11.5: refused for a usable set). Its fee state is NONE ({@link #keptAt}).
      * Inside the caller's transaction.
      */
@@ -253,11 +254,10 @@ public final class PlateSetRows {
     /** {@link #usable}, made on {@code madeOn} - long ago for plates past their idle months. */
     public static UUID usable(JdbcTemplate jdbc, UUID customerSkuId, java.time.LocalDate madeOn) {
         retireLive(jdbc, customerSkuId);
-        UUID producer = jdbc.queryForObject("SELECT id FROM ordering.producer WHERE status = 'ACTIVE' ORDER BY code, id "
-                + "LIMIT 1", UUID.class);
+        UUID warehouse = DemoData.WAREHOUSE_HCM;
         String sku = jdbc.queryForObject("SELECT sku FROM product.customer_skus WHERE id = ?", String.class,
                 customerSkuId);
-        return keptAt(jdbc, sku, producer, madeOn);
+        return keptAt(jdbc, sku, warehouse, madeOn);
     }
 
     /** {@link #notMade} of the SKU named {@code sku}. */

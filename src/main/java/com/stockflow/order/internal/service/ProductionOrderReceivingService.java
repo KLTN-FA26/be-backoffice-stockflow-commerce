@@ -8,14 +8,15 @@ import com.stockflow.order.api.ReceivableProductionOrder;
 import com.stockflow.order.internal.domain.Order;
 import com.stockflow.order.internal.domain.OrderId;
 import com.stockflow.order.internal.domain.OrderRepository;
-import com.stockflow.order.internal.domain.Producer;
-import com.stockflow.order.internal.domain.ProducerRepository;
 import com.stockflow.order.internal.domain.ProductionOrder;
 import com.stockflow.order.internal.domain.ProductionOrderReceiptRepository;
+import com.stockflow.order.internal.domain.ProductionOrderReceiptRepository.OpenHandover;
 import com.stockflow.order.internal.domain.ProductionOrderReceiptRepository.Registered;
 import com.stockflow.order.internal.domain.ProductionOrderReceiptRepository.Status;
 import com.stockflow.order.internal.domain.ProductionOrderRepository;
 import com.stockflow.order.internal.domain.ProductionOrderStatus;
+import com.stockflow.order.internal.domain.Workshop;
+import com.stockflow.order.internal.domain.WorkshopRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -30,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * {@link ProductionOrderReceiving}: receiving against a production order, from the order module's side (4A-5,
@@ -51,21 +53,22 @@ public class ProductionOrderReceivingService implements ProductionOrderReceiving
     private final ProductionOrderRepository productionOrders;
     private final ProductionOrderReceiptRepository receipts;
     private final OrderRepository orders;
-    private final ProducerRepository producers;
     private final ProductionOrderDispatch dispatch;
     private final PlateSetService plateSets;
+    private final WorkshopRepository workshops;
     private final Clock clock;
 
     ProductionOrderReceivingService(ProductionOrderRepository productionOrders,
                                     ProductionOrderReceiptRepository receipts, OrderRepository orders,
-                                    ProducerRepository producers, ProductionOrderDispatch dispatch,
-                                    PlateSetService plateSets, Clock clock) {
+                                    ProductionOrderDispatch dispatch,
+                                    PlateSetService plateSets, WorkshopRepository workshops,
+                                    Clock clock) {
         this.productionOrders = productionOrders;
         this.receipts = receipts;
         this.orders = orders;
-        this.producers = producers;
         this.dispatch = dispatch;
         this.plateSets = plateSets;
+        this.workshops = workshops;
         this.clock = clock;
     }
 
@@ -73,23 +76,26 @@ public class ProductionOrderReceivingService implements ProductionOrderReceiving
     @Transactional(readOnly = true)
     public Optional<ReceivableProductionOrder> find(UUID productionOrderId) {
         return productionOrders.findById(productionOrderId)
-                .map(production -> view(production, new HashMap<>(), new HashMap<>()));
+                .map(this::view);
     }
 
     @Override
     @Transactional(readOnly = true)
     public Map<UUID, ReceivableProductionOrder> findAll(Collection<UUID> productionOrderIds) {
-        Map<UUID, String> producerNames = new HashMap<>();
         Map<UUID, Map<UUID, UUID>> cartonsBySalesOrder = new HashMap<>();
         Map<UUID, ReceivableProductionOrder> found = new LinkedHashMap<>();
-        productionOrders.findAllById(productionOrderIds).forEach(production ->
-                found.put(production.id(), view(production, producerNames, cartonsBySalesOrder)));
+        Map<UUID, List<OpenHandover>> handovers = receipts.openHandovers(productionOrderIds).stream()
+                .collect(Collectors.groupingBy(OpenHandover::productionOrderId));
+        List<ProductionOrder> read = productionOrders.findAllById(productionOrderIds);
+        Map<UUID, Workshop> printing = workshops.findAll(read.stream().map(ProductionOrder::workshopId).toList());
+        read.forEach(production -> found.put(production.id(), view(production, cartonsBySalesOrder,
+                handovers.getOrDefault(production.id(), List.of()), printing.get(production.workshopId()))));
         return found;
     }
 
     @Override
     public Optional<ReceivableProductionOrder> lock(UUID productionOrderId) {
-        return locked(productionOrderId).map(production -> view(production, new HashMap<>(), new HashMap<>()));
+        return locked(productionOrderId).map(this::view);
     }
 
     @Override
@@ -105,6 +111,25 @@ public class ProductionOrderReceivingService implements ProductionOrderReceiving
         }
         receipts.open(productionOrderId, receiptId, receiptNumber, clock.instant());
         log.info("Production order {}: draft receipt {} opened", production.code(), receiptNumber);
+    }
+
+    @Override
+    public void openHandover(UUID productionOrderId, UUID receiptId, String receiptNumber,
+                             Map<UUID, Integer> cartonsByLine) {
+        openReceipt(productionOrderId, receiptId, receiptNumber);
+        receipts.handOver(receiptId, cartonsByLine);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, Integer> handedOver(UUID receiptId) {
+        return receipts.handedOver(receiptId);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, Integer> cartonsHandedOver(Collection<UUID> receiptIds) {
+        return receipts.cartonsHandedOver(receiptIds);
     }
 
     @Override
@@ -132,7 +157,7 @@ public class ProductionOrderReceivingService implements ProductionOrderReceiving
         Registered registered = registered(production, receiptId);
         if (registered.status() == Status.CONFIRMED) {
             // Counted in already (a retried confirmation): the production order is answered as it stands.
-            return view(production, new HashMap<>(), new HashMap<>());
+            return view(production);
         }
         if (registered.status() == Status.CANCELLED) {
             throw new IllegalStateException("Receipt %s of production order %s was cancelled: nothing is counted in"
@@ -141,7 +166,7 @@ public class ProductionOrderReceivingService implements ProductionOrderReceiving
         if (production.productionStartedAt() == null) {
             // Goods before the start take it into production (SOAT-CODE-2 #1, #8): each line's set settled while it
             // may still change, under the plate locks taken with the production order's.
-            plateSets.prepareForProduction(production.id(), production.producerId());
+            plateSets.prepareForProduction(production.id(), production.workshopId());
         }
         production.receive(cartonsByProductionOrderLine, registered.receiptNumber(), actorId, at);
         ProductionOrder saved = productionOrders.save(production);
@@ -149,36 +174,37 @@ public class ProductionOrderReceivingService implements ProductionOrderReceiving
         log.info("Production order {}: receipt {} counted in {} carton(s), now {}", saved.code(),
                 registered.receiptNumber(), cartonsByProductionOrderLine.values().stream().mapToInt(Integer::intValue)
                         .sum(), saved.status());
-        return view(stopIfItsOrderWasCancelled(saved, actorId, at), new HashMap<>(), new HashMap<>());
+        return view(stopIfItsOrderWasCancelled(saved, actorId, at));
     }
 
     /**
-     * A sales order cancelled while a goods receipt against one of its production orders was a draft left that
+     * A sales order cancelled, or its rest closed, while a goods receipt against one of its production orders was a draft left that
      * production order open: a draft blocks cancelling and closing it (03 edge cases), so
      * {@code SalesOrderCancellationListener} passed it by. The last draft settled, it is stopped here, in the
      * receipt's transaction and under the locks already taken (sales order, then production order): cancelled if mass
      * printing had not started, closed otherwise - what was just received stays as the customer's surplus (17 BR-07,
      * BR-09). Without someone to name, it is left to the coordinator, as the listener leaves it.
      *
-     * <p>A production order already sent then tells its producer to stop ({@link ProductionOrderDispatch#stopped}, 17
+     * <p>A production order already sent then tells its warehouse to stop ({@link ProductionOrderDispatch#stopped}, 17
      * §4.3 steps 12-13), in this transaction, as {@code ProductionOrderService.cancel} and {@code close} do on the
-     * listener's path: stopped here without it, the producer would go on making goods for a cancelled order.</p>
+     * listener's path: stopped here without it, the warehouse would go on making goods for a cancelled order.</p>
      */
     private ProductionOrder stopIfItsOrderWasCancelled(ProductionOrder production, UUID actorId, Instant at) {
         if (!production.status().open() || !receipts.drafts(production.id()).isEmpty()) {
             return production;
         }
         Order order = orders.findById(new OrderId(production.salesOrderId())).orElseThrow();
-        if (order.status() != OrderStatus.CANCELLED) {
+        boolean cancelled = order.status() == OrderStatus.CANCELLED;
+        if (!cancelled && order.remainderClosedAt() == null) {
             return production;
         }
         if (actorId == null) {
-            log.warn("Production order {} of cancelled order {} has no draft receipt left but no one to stop it: left "
+            log.warn("Production order {} of cancelled or closed order {} has no draft receipt left but no one to stop it: left "
                     + "to the coordinator", production.code(), order.orderNumber());
             return production;
         }
-        String reason = "Sales order %s was cancelled: %s".formatted(order.orderNumber(),
-                order.cancellationReasonCode());
+        String reason = cancelled ? "Sales order %s was cancelled: %s".formatted(order.orderNumber(),
+                order.cancellationReasonCode()) : "Sales order %s had its rest closed".formatted(order.orderNumber());
         if (production.status().cancellable()) {
             production.cancel(reason, actorId, at);
         } else if (production.status().canTransitionTo(ProductionOrderStatus.CLOSED)) {
@@ -188,7 +214,7 @@ public class ProductionOrderReceivingService implements ProductionOrderReceiving
         }
         ProductionOrder stopped = productionOrders.save(production);
         dispatch.stopped(stopped);
-        log.info("Production order {} stopped with its cancelled order {}: its last draft receipt is settled",
+        log.info("Production order {} stopped with its cancelled or closed order {}: its last draft receipt is settled",
                 stopped.code(), order.orderNumber());
         return stopped;
     }
@@ -219,6 +245,11 @@ public class ProductionOrderReceivingService implements ProductionOrderReceiving
         return production;
     }
 
+    private ReceivableProductionOrder view(ProductionOrder production) {
+        return view(production, new HashMap<>(), receipts.openHandovers(List.of(production.id())),
+                workshops.find(production.workshopId()).orElseThrow());
+    }
+
     /**
      * The production order as receiving sees it. Each line carries the carton of the sales order line it was made for
      * (Q7, Q10 of 2026-11-26): the goods come back in the carton the contract was signed in, even after the company
@@ -226,10 +257,9 @@ public class ProductionOrderReceivingService implements ProductionOrderReceiving
      *
      * @param cartonsBySalesOrder the order lines' cartons of each sales order already read, by order line id
      */
-    private ReceivableProductionOrder view(ProductionOrder production, Map<UUID, String> producerNames,
-                                           Map<UUID, Map<UUID, UUID>> cartonsBySalesOrder) {
-        String producerName = producerNames.computeIfAbsent(production.producerId(), id -> producers.findById(id)
-                .map(Producer::name).orElse(null));
+    private ReceivableProductionOrder view(ProductionOrder production,
+                                           Map<UUID, Map<UUID, UUID>> cartonsBySalesOrder,
+                                           List<OpenHandover> handovers, Workshop workshop) {
         Map<UUID, UUID> cartons = cartonsBySalesOrder.computeIfAbsent(production.salesOrderId(),
                 this::cartonsOfLines);
         List<ReceivableProductionOrder.Line> lines = production.lines().stream()
@@ -239,8 +269,10 @@ public class ProductionOrderReceivingService implements ProductionOrderReceiving
                 .toList();
         return new ReceivableProductionOrder(production.id(), production.code(), production.status().name(),
                 production.receivable(), production.whyNotReceivable().orElse(null),
-                production.receivingWarehouseId(), production.producerId(), producerName, lines,
-                production.notReceivableKey());
+                production.receivingWarehouseId(), lines, production.notReceivableKey(), handovers.stream()
+                .collect(Collectors.toMap(OpenHandover::receiptId, OpenHandover::cartonsByLine)),
+                new ReceivableProductionOrder.PrintedAt(workshop.id(), workshop.code(),
+                        production.workshopName() != null ? production.workshopName() : workshop.name()));
     }
 
     /** The carton of each line of the sales order that has one, by order line id. */

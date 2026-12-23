@@ -27,8 +27,8 @@ import java.util.UUID;
  * time (17 §4.5, BR-29): the next batch, held in full, once the one before it was handed over - only that batch's holds
  * are allocated, and a later batch leaves the order PARTIALLY_FULFILLED.
  *
- * <p>A line of the customer's own SKU is stock like any other (team plan QD-16): its goods arrive printed from the
- * producer, are received against a production order and put away, and are held for the order like any stock - so it
+ * <p>A line of the customer's own SKU is stock like any other (team plan QD-16): its goods are printed at
+ * the warehouse, are received against a production order and put away, and are held for the order like any stock - so it
  * is released as soon as every carton is held. Only a legacy print line - a blank with a design snapshot, placed before
  * lines named the customer's SKU (4B-2) - is still refused ({@code ORDER_PRINT_GOODS_NOT_RECEIVED}): it names the
  * blank its design goes on, whose printed goods were never received into stock, and releasing it would allocate, pick
@@ -155,7 +155,7 @@ class OrderReleaseService implements OrderReleases {
         if (order.hasPrintLines()) {
             // QD-16: a legacy line of a blank and a design snapshot only; the customer's own SKU is stock.
             throw new BusinessException(ErrorCode.ORDER_PRINT_GOODS_NOT_RECEIVED, ("Order %s has print lines; their "
-                    + "goods are received from the producer before it is released").formatted(order.orderNumber()));
+                    + "goods are received before it is released").formatted(order.orderNumber()));
         }
 
         // WF4-OVERDUE-WARN (owner decision, 2026-11-15): an overdue customer no longer blocks the release - the person

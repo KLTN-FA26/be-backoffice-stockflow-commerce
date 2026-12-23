@@ -174,7 +174,7 @@ class CostSheetExtensionIntegrationTest {
             + "request's - and refused once the request is no longer COSTED or QUOTED")
     void aRequestsSheetExtendsWhileCosted() throws Exception {
         PricingRequests fixture = new PricingRequests(requests, sheetRows, tx, jdbc, entityManager);
-        fixture.producer();
+        fixture.printingWarehouse();
         PricingRequest feasible = fixture.feasible(fixture.confirmed(customer, sku));
         PricingRequest costed = fixture.costed(feasible, Map.of(sku, 1300L), today.plusDays(5));
         UUID old = jdbc.queryForObject("SELECT id FROM ordering.sku_cost_sheet WHERE pricing_request_id = ? AND sku = ?",

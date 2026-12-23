@@ -17,7 +17,7 @@ import java.util.stream.Collectors;
 
 /**
  * {@link GoodsReceiptQueries} over {@link GoodsReceipts#list}, the very list the receipt screen reads, so its warehouse
- * rule and its producer and warehouse labels are applied there, once, for the screen and for this alike. What a row of
+ * rule and its labels are applied there, once, for the screen and for this alike. What a row of
  * that list also carries - the ids of the production order and the warehouse, the delivery note and who received and
  * confirmed it - stays here.
  */
@@ -63,7 +63,7 @@ class GoodsReceiptQueriesImpl implements GoodsReceiptQueries {
         return receipts.list(wanted, warehouseId, text, null, null, null, null, 0, limit, null)
                 .map(row -> new GoodsReceiptSummary(row.id(), row.number(),
                         row.receiptType() == null ? null : row.receiptType().name(), row.productionOrderCode(),
-                        row.producerName(), row.warehouseCode(), row.status().name(), row.receivedAt(),
+                        row.warehouseCode(), row.status().name(), row.receivedAt(),
                         row.confirmedAt(), row.closedAt()));
     }
 

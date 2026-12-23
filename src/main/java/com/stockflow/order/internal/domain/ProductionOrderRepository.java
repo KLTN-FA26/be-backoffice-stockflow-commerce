@@ -1,5 +1,6 @@
 package com.stockflow.order.internal.domain;
 
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Collection;
 import java.util.List;
@@ -36,6 +37,9 @@ public interface ProductionOrderRepository {
 
     /** Of these SKUs, those some production order has started mass printing of (BR-24: produced before). */
     Set<String> producedBefore(Collection<String> skus);
+
+    /** When each of {@code workshopIds} last started mass printing each of {@code skus}; what it never printed is absent. */
+    Map<UUID, Map<String, Instant>> lastPrinted(Collection<UUID> workshopIds, Collection<String> skus);
 
     /**
      * Writes a new production order, or the changes of one read before at its version, with its lines (rewritten

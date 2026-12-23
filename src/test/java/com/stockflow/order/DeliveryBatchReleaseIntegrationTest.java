@@ -119,7 +119,7 @@ class DeliveryBatchReleaseIntegrationTest {
         UUID consent = ChatRows.message(jdbc, tx, customer, orderId, "CUSTOMER");
         java.util.function.BiFunction<LocalDate, UUID, DeliveryBatchService.WindowChange> later = (start, message) ->
                 new DeliveryBatchService.WindowChange(start, start.plusDays(2), WindowChangeReason.SELLER_DELAY,
-                        "The producer is a week late", null, message);
+                        "Printing is a week late", null, message);
 
         assertThat(refused(sales, orderId, second.batchId(), later.apply(today.plusDays(21), agents)))
                 .as("R4: an agent's message is no consent").isEqualTo(ErrorCode.VALIDATION_FAILED);

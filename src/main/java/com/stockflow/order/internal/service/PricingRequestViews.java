@@ -10,10 +10,8 @@ import java.util.UUID;
 
 /**
  * What the pricing request screens answer (HOP-DONG-API §1-§4, the contract both front ends were coded against): field
- * names are the contract's. No view Sales read carries a cost or a producer: costs are only in {@link Costs}, behind
- * {@code sales-cost-sheets:READ}, and producers only in {@link CostingFacts}, behind
- * {@code production-pricing-routes:READ} (D10). No view names a producer or a warehouse chosen for a request: none is
- * (owner 20/12).
+ * names are the contract's. No view Sales read carries a cost: costs are only in {@link Costs}, behind
+ * {@code sales-cost-sheets:READ}. No view names a warehouse chosen for a request: none is (owner 20/12).
  */
 public final class PricingRequestViews {
 
@@ -34,10 +32,6 @@ public final class PricingRequestViews {
 
     @Schema(name = "PricingWarehouseRef")
     public record WarehouseRef(UUID id, String code, String name, String address) {
-    }
-
-    @Schema(name = "PricingProducerRef")
-    public record ProducerRef(UUID id, String code, String name, String address) {
     }
 
     // ---- the request (§2) -------------------------------------------------------------------------------------------
@@ -110,7 +104,7 @@ public final class PricingRequestViews {
     // ---- costing (§4) -----------------------------------------------------------------------------------------------
 
     /**
-     * {@code warehouses}: every ACTIVE warehouse; {@link FactLine#producers}: every ACTIVE producer that prints the line's
+     * {@code warehouses}: every ACTIVE warehouse; {@link FactLine#warehouses}: those of them that print the line's
      * method. Fixed facts, the same for every customer asking the same (owner 20/12): the Accountant estimates freight
      * from them and decides the base cost; the system chooses none.
      */
@@ -128,7 +122,7 @@ public final class PricingRequestViews {
     public record FactLine(UUID lineId, int lineNo, String sku, String productName, String variantName,
                            String material, String printMethodCode, String printMethodName, String layout,
                            Integer colourCount, List<Ink> inks, Integer plateCount, FactPlateSet plateSet,
-                           List<ProducerRef> producers, int unitsPerCarton, int cartons, long totalUnits, Carton carton,
+                           List<WarehouseRef> warehouses, int unitsPerCarton, int cartons, long totalUnits, Carton carton,
                            BigDecimal totalVolumeM3, BigDecimal totalWeightKg, List<Integer> batchCartons,
                            Files files) {
     }
@@ -137,7 +131,7 @@ public final class PricingRequestViews {
     }
 
     public record FactPlateSet(UUID id, String status, boolean expired, String plateReuse, BigDecimal plateCost,
-                               String feeState, ProducerRef holder) {
+                               String feeState, WarehouseRef holder) {
     }
 
     public record Carton(BigDecimal lengthMm, BigDecimal widthMm, BigDecimal heightMm, BigDecimal weightKg,

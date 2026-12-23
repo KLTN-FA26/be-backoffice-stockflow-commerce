@@ -82,8 +82,8 @@ The steps per order, each one only if the order is not past it yet:
    `QUOTE_PRICE_REVIEW_PENDING` and the Sales Manager approves the prices, `POST /quotes/{id}/price-approval`, which sends it) -> **accepted by the customer's own login** (the API refuses staff here) -> converted to an order
 2. contract drawn up (one delivery batch, payment plan) -> sent -> signed (a one-page PDF is attached as the signed file)
 3. payment receipt for the `ON_SIGNING` instalment (Accounting) -> order `CONFIRMED`
-4. shipping warehouse chosen (Sales) -> stock held there (none is free, so the cartons are short)
-5. production order for the missing cartons (Production Coordinator) -> sent to its producer by the
+4. shipping warehouse chosen (Production Coordinator; it prints and ships the order) -> stock held there (none is free, so the cartons are short)
+5. production order for the missing cartons (Production Coordinator) -> sent to that warehouse by the
    coordinator (no approval step since 2026-11-20) -> goods receipt of the cartons -> putaway into bins -> the hold completes
 
 It stops there: nothing is released, picked, labelled or loaded (a spare order has one more step: it is cancelled). The presenter does steps 1-10 live.
@@ -133,6 +133,6 @@ the quote, contract and payment card go to the customer's Sales owner, and a con
 (e.g. one opened before the customer had an owner) is handed over to them. Two orders that need the same SKU at the same
 time compete for the cartons of a production order (oldest order first, 17 sec. 4.2 step 3): when the new order is
 still short after its production order was received and put away, the script draws up another production order for the batch
-(the server fills it with exactly what the batch still lacks, 17 sec. 4.3 step 6; same producer choice, receipt at the shipping
+(the server fills it with exactly what the batch still lacks, 17 sec. 4.3 step 6; receipt at the shipping
 warehouse), receives it like the first one and continues; at most 3 extra ones per run, then the order is reported BLOCKED.
 It looks first, so a re-run does not draw another one while a production order is still to be received.

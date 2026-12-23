@@ -31,7 +31,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * SCRUM-423 against a real database and the real event plumbing: release allocates every line and moves the order to
  * READY_TO_FULFILL, announcing {@code OrderReleased}; an order with a print line waits until its printed goods are
- * received from the producer.
+ * received.
  *
  * <p>Orders are inserted as rows already CONFIRMED (paid in full): how an order gets paid is not what is tested here, and
  * a checkout with a design line needs the whole design approval flow.</p>
@@ -121,7 +121,7 @@ class OrderReleaseIntegrationTest {
     }
 
     @Test
-    @DisplayName("an order with a print line stays CONFIRMED: its printed goods come from a producer and are not received "
+    @DisplayName("an order with a print line stays CONFIRMED: its printed goods are not received "
             + "yet (ORDER_PRINT_GOODS_NOT_RECEIVED)")
     void printLineWaitsForItsGoods() {
         UUID[] order = confirmedOrder(snapshot());

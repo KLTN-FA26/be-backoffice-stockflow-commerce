@@ -22,7 +22,7 @@ import java.util.UUID;
 
 /**
  * "Tiến độ đơn của khách" (role screens G-1; QUYET-DINH B6): where each delivery batch of the orders in progress stands,
- * for Sales to tell their customers when the goods come - with no producer, slip, dispatch, capacity figure or
+ * for Sales to tell their customers when the goods come - with no slip, capacity figure or
  * acceptance note, which stay on the coordinator's schedule. Under the schedule's own permission and rule
  * ({@code production-schedule:READ}, back office; a warehouse manager sees the orders shipping from their warehouses),
  * declared by {@link ProductionScheduleController}.
@@ -52,7 +52,7 @@ class ProductionProgressController {
     @GetMapping
     @Operation(summary = "The delivery batches of the orders in progress (CONFIRMED to PARTIALLY_FULFILLED, ON_HOLD) "
             + "still to be delivered - waiting for stock, ready or on their way - each with its window in force, "
-            + "lateness, cartons needed and held per line, its production order (no producer), the print sample "
+            + "lateness, cartons needed and held per line, its production order, the print sample "
             + "waiting for the customer and its open delay alerts. view: ALL (default), WAITING_STOCK, AWAITING_SAMPLE, "
             + "AT_RISK (an open delay alert; DELIVERY_LATE only for holders of delivery-delay-alerts:READ); "
             + "responsibleToMe: the customers the caller owns or covers today (none for a caller who owns or covers "

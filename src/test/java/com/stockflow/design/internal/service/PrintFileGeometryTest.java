@@ -173,7 +173,7 @@ class PrintFileGeometryTest {
         assertThat(problemOf(pdf(wide, wide, narrow, narrow), bag())).isNull();
         assertThat(problemOf(pdf(wide, narrow, narrow, narrow), bag()))
                 .isEqualTo("Page 2 is not the size of print area BACK");
-        // The flat sheet the bag was printed on before 2026-12-01 is the producer's now.
+        // The flat sheet the bag was printed on before 2026-12-01 is the printer's now.
         assertThat(problemOf(pdf(Page.plain(780, 392)), bag()))
                 .isEqualTo("The print file has 1 page(s); the template has 4 print area(s)");
     }

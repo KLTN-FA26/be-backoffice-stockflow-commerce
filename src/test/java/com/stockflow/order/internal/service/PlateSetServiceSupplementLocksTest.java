@@ -8,7 +8,8 @@ import static org.mockito.Mockito.when;
 
 import com.stockflow.design.api.DesignPrints;
 import com.stockflow.identity.api.IdentityService;
-import com.stockflow.order.internal.domain.ProducerRepository;
+import com.stockflow.order.internal.domain.WarehouseDirectory;
+import com.stockflow.order.internal.domain.WorkshopRepository;
 import com.stockflow.order.internal.repository.PlateSetChangeJpaRepository;
 import com.stockflow.order.internal.repository.PlateSetJpaRepository;
 import com.stockflow.order.internal.repository.PlateSetLocks;
@@ -43,7 +44,8 @@ class PlateSetServiceSupplementLocksTest {
     void setUp() {
         service = new PlateSetService(sets, mock(PlateSetLocks.class), mock(PlateSetChangeJpaRepository.class),
                 mock(PlateSettingJpaRepository.class), usage, mock(PrintMethods.class), mock(CustomerSkus.class),
-                mock(ProducerRepository.class), mock(ProductionOrderReferences.class), mock(IdentityService.class),
+                mock(WarehouseDirectory.class), mock(WorkshopRepository.class), mock(WorkshopService.class),
+                mock(ProductionOrderReferences.class), mock(IdentityService.class),
                 mock(DesignPrints.class), mock(ApplicationEventPublisher.class), Clock.systemUTC());
         when(usage.setsCarryingFeeOf(ORDER)).thenReturn(List.of());
     }

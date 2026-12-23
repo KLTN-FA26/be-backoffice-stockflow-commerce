@@ -61,7 +61,8 @@ class StockOperationsControllerHttpTest {
         when(identities.displayNames(any())).thenReturn(Map.of(clerk, "Nguyen Van Kho"));
         mvc = MockMvcBuilders.standaloneSetup(new StockOperationsController(operations,
                         new StockOperationsWebMapperImpl(),
-                        new ResponseLabels(identities, mock(WarehouseService.class))))
+                        new ResponseLabels(identities, mock(WarehouseService.class),
+                                mock(org.springframework.beans.factory.ObjectProvider.class))))
                 .setCustomArgumentResolvers(new AuthenticatedUserArgumentResolver(users)).build();
     }
 

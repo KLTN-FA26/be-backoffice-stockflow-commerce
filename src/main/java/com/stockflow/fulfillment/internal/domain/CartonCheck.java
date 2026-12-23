@@ -26,7 +26,7 @@ import java.util.stream.Collectors;
 
 /**
  * The check session of one task at the carton check and labelling station (team plan 4C-6; kltn-docs 08 §4-§5). The
- * LPN carton the producer packed is the shipping carton (08 BR-02): nothing is opened, packed again, weighed or sealed
+ * LPN carton the goods were printed into is the shipping carton (08 BR-02): nothing is opened, packed again, weighed or sealed
  * here. Each carton the task picked gets its SKU's carton-spec size and weight and a shipping label, the labels print
  * as one set, or a carton is removed when damaged; completing - "Đã kiểm thùng" - makes the labelled cartons one
  * shipment. The two scans of the check before XUAT3-KT ({@link #check}, {@link #verifyLabel}) remain, unused by the web,

@@ -8,12 +8,12 @@ import io.swagger.v3.oas.annotations.media.Schema;
  * What a line's design is printed with, beside the SKU on a quote, an order or a production order (design-3d-print
  * plan §5.2, task 3.1). Descriptive only: quotes never price by colour or by method (owner decisions 2026-12-13,
  * 2026-12-14), so nothing here is a price or feeds one - Sales read why a price was raised, the coordinator what to
- * tell the producer.
+ * print.
  *
  * <p>The minimum order quantity is the same: a line below it is flagged ({@code belowMinimum}), never refused and never
- * repriced - Sales talk to the customer, the coordinator to the producer. On a quote or an order line it is the
- * method's default; on a production order line it is what the line's producer states for the method, else the
- * method's, and the lead time comes with it there (the coordinator plans the producer's work, nobody else does).</p>
+ * repriced - Sales talk to the customer. On a quote or an order line it is the
+ * method's default; on a production order line it is what the line's warehouse states for the method, else the
+ * method's, and the lead time comes with it there (the coordinator plans the printing, nobody else does).</p>
  */
 @Schema(name = "LinePrint", description = "The print method, layout and confirmed colours of the line's approved "
         + "design, with the method's minimum order quantity; descriptive only, never priced or enforced. Null when the "
@@ -28,9 +28,9 @@ public record LinePrintResponse(
         @Schema(description = "Plates or screens those colours take, white and underbase included", example = "4")
         int plateCount,
         @Schema(description = "Pieces: the method's minimum order quantity (on a production order line, the "
-                + "producer's own, else the method's); null when none is declared", example = "1000")
+                + "warehouse's own, else the method's); null when none is declared", example = "1000")
         Integer minOrderQuantity,
-        @Schema(description = "Production order lines only: working days the producer (else the method) states; "
+        @Schema(description = "Production order lines only: working days the warehouse (else the method) states; "
                 + "null elsewhere and when none is declared", example = "5")
         Integer leadTimeDays,
         @Schema(description = "Whether the line's pieces (cartons x pieces per carton) are fewer than "
@@ -52,7 +52,7 @@ public record LinePrintResponse(
     }
 
     /**
-     * The facts of {@code print} with the figures a producer works to (its own for the method, else the method's,
+     * The facts of {@code print} with the figures a warehouse works to (its own for the method, else the method's,
      * worked out by the caller); null in, null out.
      */
     public static LinePrintResponse of(DesignPrint print, Integer units, Integer minOrderQuantity,

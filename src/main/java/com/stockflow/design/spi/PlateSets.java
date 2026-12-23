@@ -59,7 +59,7 @@ public interface PlateSets {
     /**
      * The parent SKU's set the choices build on: its most recently used set in use, else the one not made.
      *
-     * @param holderName the producer keeping it; null while not made, or made for every run
+     * @param holderName the workshop keeping it; null while not made, or made for every run
      * @param keepUntil  null when nothing limits it by days
      * @param cost       whole dong: what making it cost, or every run's plates
      */

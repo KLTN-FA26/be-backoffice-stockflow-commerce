@@ -50,6 +50,7 @@ public final class StaffFixtures {
             jdbc.update("INSERT INTO warehouse.area (id, warehouse_id, location_id, code, type, name, x, y, width, length,"
                     + " rotation, is_obstacle, status) VALUES (?, ?, ?, 'RCV01', 'RECEIVING', 'x', 1, 1, 5, 5, 0, FALSE, 'ACTIVE')",
                     Identifiers.newId(), id, location);
+            com.stockflow.support.WarehousePrints.everyMethod(jdbc, id);
         });
         return new Warehouse(id, prefix, area);
     }

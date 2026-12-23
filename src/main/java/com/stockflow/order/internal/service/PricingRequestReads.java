@@ -17,12 +17,9 @@ import com.stockflow.order.internal.domain.PricingDeliveryAddress;
 import com.stockflow.order.internal.domain.PricingRequest;
 import com.stockflow.order.internal.domain.PricingRequestLine;
 import com.stockflow.order.internal.domain.PricingRequestStatus;
-import com.stockflow.order.internal.domain.Producer;
-import com.stockflow.order.internal.domain.ProducerRepository;
 import com.stockflow.order.internal.repository.PricingRequestQueries;
 import com.stockflow.order.internal.service.PricingRequestViews.Batch;
 import com.stockflow.order.internal.service.PricingRequestViews.DeliveryAddress;
-import com.stockflow.order.internal.service.PricingRequestViews.ProducerRef;
 import com.stockflow.order.internal.service.PricingRequestViews.UserRef;
 import com.stockflow.order.internal.service.PricingRequestViews.WarehouseRef;
 import com.stockflow.product.api.CustomerSku;
@@ -50,7 +47,7 @@ import java.util.stream.Stream;
 
 /**
  * Builds what the pricing request screens read (HOP-DONG-API §2.1, §2.2) from the requests and one read per kind of
- * fact - customers, projects, people, warehouses, producers, SKUs, cartons, quotes - whatever the number of requests on
+ * fact - customers, projects, people, warehouses, SKUs, cartons, quotes - whatever the number of requests on
  * the page. Also answers the question every read and step asks of the caller: whom they may see (a Sales Staff, the
  * customers they act for; anyone holding {@code production-pricing-routes:READ} or acting for every customer, all).
  */
@@ -67,13 +64,12 @@ public class PricingRequestReads {
     private final UomConversionService units;
     private final IdentityService identity;
     private final WarehouseService warehouses;
-    private final ProducerRepository producers;
     private final SalesReach reach;
     private final Clock clock;
 
     PricingRequestReads(PricingRequestQueries queries, CustomerService customers, CustomerDesigns projects,
                         SkuDesigns skuDesigns, CustomerSkus customerSkus, UomConversionService units,
-                        IdentityService identity, WarehouseService warehouses, ProducerRepository producers,
+                        IdentityService identity, WarehouseService warehouses,
                         SalesReach reach, Clock clock) {
         this.queries = queries;
         this.customers = customers;
@@ -83,7 +79,6 @@ public class PricingRequestReads {
         this.units = units;
         this.identity = identity;
         this.warehouses = warehouses;
-        this.producers = producers;
         this.reach = reach;
         this.clock = clock;
     }
@@ -296,18 +291,6 @@ public class PricingRequestReads {
 
     static int totalCartons(PricingRequest r) {
         return r.lines().stream().mapToInt(PricingRequestLine::cartons).sum();
-    }
-
-    Map<UUID, ProducerRef> producerRefs(Collection<UUID> producerIds) {
-        Map<UUID, ProducerRef> refs = new HashMap<>();
-        for (UUID id : new LinkedHashSet<>(producerIds)) {
-            producers.findById(id).ifPresent(p -> refs.put(id, producerRef(p)));
-        }
-        return refs;
-    }
-
-    static ProducerRef producerRef(Producer p) {
-        return new ProducerRef(p.id(), p.code(), p.name(), p.address());
     }
 
     static WarehouseRef warehouseRef(WarehouseView w) {

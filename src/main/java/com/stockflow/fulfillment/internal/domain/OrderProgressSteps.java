@@ -37,8 +37,8 @@ import java.util.stream.Stream;
  *
  * <p>The order's hold stops what the hold stops - drawing up and sending production orders, releasing, picking,
  * checking, handing over - so the first such step of a batch whose goods have not left waits for whoever lifts the
- * hold (accounting a credit hold, the warehouse a shortage, Sales the rest); a producer making goods and the warehouse
- * receiving them carry on. At most one reason per batch: the hold, else the reason of the step itself (no shipping
+ * hold (accounting a credit hold, the warehouse a shortage, Sales the rest); goods being printed or received carry
+ * on. At most one reason per batch: the hold, else the reason of the step itself (no shipping
  * warehouse chosen, a production order closed short, a failed or short delivery waiting for Sales), else the oldest
  * open delay alert - on the step it is about.</p>
  */
@@ -52,12 +52,12 @@ public final class OrderProgressSteps {
     public enum State { DONE, CURRENT, TODO, SKIPPED }
 
     /**
-     * Who a waiting step waits for: the party - a team of the shop, the customer or the producer - and the person when
+     * Who a waiting step waits for: the party - a team of the shop, or the customer - and the person when
      * one is named (by id, or by name for a driver). A label of who can move the step, shown to Sales and (as "your
      * turn") to the customer; it grants nothing and is never compared with the caller's roles.
      */
     public enum Party {
-        SALES, SALES_MANAGER, ACCOUNTANT, CUSTOMER, PRODUCTION_COORDINATOR, PRODUCER, WAREHOUSE, DRIVER
+        SALES, SALES_MANAGER, ACCOUNTANT, CUSTOMER, PRODUCTION_COORDINATOR, WAREHOUSE, DRIVER
     }
 
     /** The customer's five stages, the ten steps grouped (LUONG-NGHIEP-VU §7.2: "khách thấy bản rút gọn"). */
@@ -300,7 +300,7 @@ public final class OrderProgressSteps {
      * Production (SOAT-CODE-4 #1-#3). With no production order, it is needed only once the stock held at the shipping
      * warehouse falls short - nothing is held before the coordinator chooses the warehouse, nor while the order waits
      * for its money on signing - and only an order the coordinator may draw one up for is the coordinator's. With
-     * several, it is done only when none is a draft or still at its producer; one closed short with nothing to replace
+     * several, it is done only when none is a draft or still in printing; one closed short with nothing to replace
      * it is the coordinator's again.
      */
     static Step production(OrderBatchProgress.Progress order, OrderBatchProgress.Batch batch, boolean signed) {
@@ -332,9 +332,9 @@ public final class OrderProgressSteps {
         if (made.drafts() > 0) {
             return current(Key.PRODUCTION, null, made.needByDate(), Holder.of(Party.PRODUCTION_COORDINATOR));
         }
-        if (made.atProducer() > 0) {
+        if (made.inPrinting() > 0) {
             return current(Key.PRODUCTION, made.sentAt(), made.expectedCompletionDate() != null
-                    ? made.expectedCompletionDate() : made.needByDate(), Holder.of(Party.PRODUCER));
+                    ? made.expectedCompletionDate() : made.needByDate(), Holder.of(Party.WAREHOUSE));
         }
         return done(Key.PRODUCTION, made.arrivedAt());
     }
@@ -543,8 +543,8 @@ public final class OrderProgressSteps {
 
     /**
      * The order's hold, on the first step of the batch it stops, which then waits for whoever lifts it (SOAT-CODE-4 #4):
-     * accounting for a credit hold, the warehouse for a shortage (it reallocates), Sales for the rest. A producer
-     * making goods, or the warehouse receiving them, is not stopped: the hold is then said on the first waiting step
+     * accounting for a credit hold, the warehouse for a shortage (it reallocates), Sales for the rest. The
+     * warehouse printing the goods or receiving them is not stopped: the hold is then said on the first waiting step
      * without taking it from its holder. A batch whose goods have all left is not stopped at all.
      */
     private static void hold(List<Step> steps, OrderBatchProgress.Progress order) {
@@ -560,7 +560,7 @@ public final class OrderProgressSteps {
                 continue;
             }
             boolean goingOn = key == Key.RECEIVING || key == Key.PRODUCTION && step.holder() != null
-                    && step.holder().party() == Party.PRODUCER;
+                    && step.holder().party() == Party.WAREHOUSE;
             if (goingOn) {
                 firstCurrent(steps).ifPresent(i -> steps.set(i, steps.get(i).stuck(reason)));
                 return;

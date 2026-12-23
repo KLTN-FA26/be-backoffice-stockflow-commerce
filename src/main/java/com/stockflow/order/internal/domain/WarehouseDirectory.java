@@ -11,6 +11,9 @@ public interface WarehouseDirectory {
     /** The warehouse of this id, active or not: its code and name, for a screen that says where an order ships from. */
     Optional<Warehouse> find(UUID warehouseId);
 
+    /** Each of {@code warehouseIds}, active or not, in one read; an unknown id is absent. */
+    java.util.Map<UUID, Warehouse> findAll(java.util.Collection<UUID> warehouseIds);
+
     /** 4B-7: the warehouses an order may ship from - every ACTIVE one, by code. */
     java.util.List<Warehouse> active();
 

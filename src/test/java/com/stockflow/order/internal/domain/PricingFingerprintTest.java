@@ -10,7 +10,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * {@link PricingFingerprint}: what makes two requests cost the same (D13), and nothing else - since owner 20/12 the
- * request's own frozen facts only, no warehouse and no producer.
+ * request's own frozen facts only, no warehouse.
  */
 class PricingFingerprintTest {
 

@@ -41,12 +41,12 @@ import java.util.function.Supplier;
  * </pre>
  *
  * <p>AWAITING_ROUTE keeps its name from the routing step it replaced: the request waits for the Production
- * Coordinator to confirm the delivery schedule can be met (owner 20/12). The coordinator chooses nothing - no producer,
- * no warehouse is recorded or locked: which plant is free is a fact of the moment, and the price must not depend on it.
- * The producer and the warehouse are chosen once the order is confirmed, on the order and its production orders.</p>
+ * Coordinator to confirm the delivery schedule can be met (owner 20/12). The coordinator chooses nothing - no
+ * warehouse is recorded or locked: which plant is free is a fact of the moment, and the price must not depend on it.
+ * The warehouse is chosen once the order is confirmed.</p>
  *
  * <p>Pure: no Spring, no JPA. It refuses with the error codes of THIET-KE-BE §6 and leaves the facts it cannot know -
- * which lines no active producer prints - to its caller ({@link Unprintable}). Events are the services' to publish. The
+ * which lines keep it from being printed at one warehouse - to its caller ({@link Unprintable}). Events are the services' to publish. The
  * database states the same rules again: {@code ck_pricing_request_*}, {@code tg_pricing_request_transition} with
  * {@code pricing_request_status_transition}, {@code tg_pricing_request_frozen}, {@code uk_pricing_request_live_revision},
  * {@code tg_pricing_request_producible} (V20270421000210).</p>
@@ -98,7 +98,11 @@ public final class PricingRequest {
                             UUID amendsOrderLineId) {
     }
 
-    /** A line no ACTIVE producer prints: its method ({@code ProducerPrintCapability}, read by the caller). */
+    /**
+     * A line that keeps the request from being printed at one ACTIVE warehouse, and its method, null for a design approved
+     * with none ({@code PrintingWarehouses},
+     * read by the caller).
+     */
     public record Unprintable(UUID lineId, String methodCode) {
     }
 
@@ -407,12 +411,13 @@ public final class PricingRequest {
     /**
      * The coordinator confirms the delivery schedule can be met (owner 20/12), with an optional note: AWAITING_COST, the
      * costing step due {@code costDueHours} working hours from now, the fingerprint of what it asks written (D13).
-     * Nothing about which producer or warehouse will serve it is recorded.
+     * Nothing about which warehouse will serve it is recorded.
      *
-     * @param unprintable the lines no ACTIVE producer prints, read by the caller; any refuses the confirmation
+     * @param unprintable the lines that keep it from being printed at one ACTIVE warehouse, read by the caller; any refuses
+     *                    the confirmation
      * @throws BusinessException {@code PRICING_REQUEST_STATE_INVALID} unless AWAITING_ROUTE;
-     *         {@code PRICING_REQUEST_NO_PRODUCER} ({@code details.lines}: lineId, lineNo, sku, methodCode) while a line has
-     *         no active producer that prints its method - the coordinator returns it to Sales;
+     *         {@code PRICING_REQUEST_NO_WAREHOUSE} ({@code details.lines}: lineId, lineNo, sku, methodCode) while no single
+     *         active warehouse prints every line - the coordinator returns it to Sales, who split it;
      *         {@code VALIDATION_FAILED} for a note over {@value #MAX_NOTE} characters
      */
     public void confirmFeasibility(String note, Collection<Unprintable> unprintable, UUID by, BusinessHours calendar,
@@ -435,8 +440,8 @@ public final class PricingRequest {
             if (detail.size() != new HashSet<>(unprintable.stream().map(Unprintable::lineId).toList()).size()) {
                 throw new IllegalArgumentException("an unprintable line not of request " + requestNumber);
             }
-            throw new BusinessException(ErrorCode.PRICING_REQUEST_NO_PRODUCER, detail.size() + " line(s) of pricing "
-                    + "request " + requestNumber + " have no active producer that prints their method", List.of(),
+            throw new BusinessException(ErrorCode.PRICING_REQUEST_NO_WAREHOUSE, "no active warehouse prints every line "
+                    + "of pricing request " + requestNumber, List.of(),
                     Map.<String, Object>of("lines", detail));
         }
         this.feasibilityConfirmedAt = Objects.requireNonNull(at, "at");

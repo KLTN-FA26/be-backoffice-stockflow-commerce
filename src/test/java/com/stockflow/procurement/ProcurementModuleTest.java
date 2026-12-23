@@ -40,8 +40,6 @@ class ProcurementModuleTest {
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     com.stockflow.notification.api.SalesOrderDirectory salesOrderDirectoryMock;
     @org.springframework.test.context.bean.override.mockito.MockitoBean
-    com.stockflow.notification.api.ProductionOrderResends productionOrderResendsMock;
-    @org.springframework.test.context.bean.override.mockito.MockitoBean
     com.stockflow.product.api.CustomerSkus customerSkusMock;
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     com.stockflow.product.api.ProductService productServiceMock;

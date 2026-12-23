@@ -82,10 +82,6 @@ stockflow:
     # Note what this costs: @RequiresPermission is NOT enforced under this profile, so a permission
     # mistake will not show up here. Run with the default profile before believing the matrix works.
     enabled: false
-    links:
-      base-url: ${STOCKFLOW_PUBLIC_BASE_URL:http://localhost:8080}
-      # A laptop may sign with a key made per process: its links die at a restart, which nobody minds here.
-      process-key-allowed: true
   assistant:
     # The answer carries its trace id, so the playground links each answer to its trace in Jaeger (design §11).
     expose-trace-id: ${ASSISTANT_EXPOSE_TRACE_ID:true}

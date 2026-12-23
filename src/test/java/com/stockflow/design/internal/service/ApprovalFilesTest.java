@@ -311,7 +311,7 @@ class ApprovalFilesTest {
         }
     }
 
-    /** For a bag, the instruction states its four sides; the flat sheet, bleed and margins are the producer's. */
+    /** For a bag, the instruction states its four sides; the flat sheet, bleed and margins are the printer's. */
     @Test
     void theProductionInstructionOfABagStatesItsSidesAndNoFlatSheet() throws Exception {
         byte[] sheet = new ProductionInstructionSheet(new DocumentFonts(), DocumentSamples.seller(), INTERIM,

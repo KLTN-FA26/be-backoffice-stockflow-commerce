@@ -19,11 +19,9 @@ import com.stockflow.order.internal.domain.Order;
 import com.stockflow.order.internal.domain.OrderLine;
 import com.stockflow.order.internal.domain.OrderNumber;
 import com.stockflow.order.internal.domain.OrderRepository;
-import com.stockflow.order.internal.domain.Producer;
 import com.stockflow.order.internal.domain.ProductionOrder;
 import com.stockflow.order.internal.domain.ProductionOrderRepository.HistoryEntry;
 import com.stockflow.order.internal.domain.ProductionOrderStatus;
-import com.stockflow.order.internal.service.ProducerService;
 import com.stockflow.order.internal.service.ProductionOrderService;
 import com.stockflow.order.internal.service.ProductionSampleService;
 import com.stockflow.order.internal.service.SalesContracts;
@@ -36,6 +34,7 @@ import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.PrintSamples;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.TestPdfs;
+import com.stockflow.support.WarehousePrints;
 import com.stockflow.support.WithCurrentUser;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
@@ -77,7 +76,7 @@ import static org.assertj.core.api.Assertions.tuple;
 /**
  * 4A-2 against the real database (kltn-docs 17 §4.3 steps 6-7, 12-13, §5.3; BR-05, BR-06, BR-22, BR-23, BR-24, BR-26):
  * the Production Coordinator draws a production order up for what one delivery batch of a confirmed order of a contract
- * lacks at the order's shipping warehouse and sends it to its producer - no approval step since 2026-11-20 (BR-23
+ * lacks at the order's shipping warehouse and sends it into printing there - no approval step since 2026-11-20 (BR-23
  * rewritten); it is cancelled before mass printing and closed after it started.
  *
  * <p>Orders are confirmed the way production confirms them - a contract drawn up, sent and signed through
@@ -127,7 +126,6 @@ class ProductionOrderIntegrationTest {
     @Autowired ProductionOrderService productionOrders;
     @Autowired com.stockflow.order.internal.service.ProductionOrderLabels labels;
     @Autowired ProductionSampleService samples;
-    @Autowired ProducerService producers;
     @Autowired SalesContracts contracts;
     @Autowired OrderService orders;
     @Autowired OrderRepository orderRepository;
@@ -147,7 +145,6 @@ class ProductionOrderIntegrationTest {
     private UUID customerId;
     private UUID customerUser;
     private IssuedSku sku;
-    private Producer producer;
     private LocalDate today;
 
     @BeforeEach
@@ -175,7 +172,6 @@ class ProductionOrderIntegrationTest {
         });
         customerUser = PrintSamples.portalUser(jdbc, tx, entityManager, customerId);
         sku = issueSku();
-        producer = producers.register(producerCode(), pdfProducer("Production test workshop"));
         today = LocalDate.now(VIETNAM);
     }
 
@@ -216,6 +212,7 @@ class ProductionOrderIntegrationTest {
             jdbc.update("""
                     INSERT INTO warehouse.bin (id, level_id, location_id, code, x, y, width, length, rotation, type)
                     VALUES (?, ?, ?, 'A', 0, 0, 5, 1.2, 0, 'PALLET')""", Identifiers.newId(), level, location);
+            com.stockflow.support.WarehousePrints.everyMethod(jdbc, id);
         });
         return new Warehouse(id, code, bin);
     }
@@ -253,14 +250,6 @@ class ProductionOrderIntegrationTest {
                     carton, item, PER_CARTON);
             return new IssuedSku(code, design.snapshotId(), design.checksum(), carton, printFileKey);
         });
-    }
-
-    private static String producerCode() {
-        return "PO-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT);
-    }
-
-    private static Producer.Details pdfProducer(String name) {
-        return new Producer.Details(name, null, null, null, Producer.Channel.PDF, 14, null);
     }
 
     /**
@@ -359,10 +348,10 @@ class ProductionOrderIntegrationTest {
     }
 
     private ProductionOrder drawUp(UUID orderId, int batchSeq) {
-        return productionOrders.drawUp(orderId, batchSeq, producer.id(), coordinator);
+        return productionOrders.drawUp(orderId, batchSeq, ProductionOrderService.WorkshopChoice.NONE, coordinator);
     }
 
-    /** Sent to its producer by the coordinator who drew it up: SENT. */
+    /** Sent by the coordinator who drew it up: SENT. */
     private ProductionOrder sent(ProductionOrder draft) {
         return productionOrders.send(draft.id(), draft.version(), coordinator);
     }
@@ -406,7 +395,7 @@ class ProductionOrderIntegrationTest {
     /** The draft's header as it is, with {@code lines} changed. */
     private static ProductionOrder.Draft draftOf(ProductionOrder production,
                                                  Map<UUID, ProductionOrder.LineEdit> lines) {
-        return new ProductionOrder.Draft(production.producerId(), production.needByDate(),
+        return new ProductionOrder.Draft(production.needByDate(),
                 production.note(), production.sampleApprovalRequired(), production.sampleWaiverReason(), lines);
     }
 
@@ -416,7 +405,7 @@ class ProductionOrderIntegrationTest {
     }
 
     private static ProductionOrder.Draft withSample(ProductionOrder production, boolean required, String reason) {
-        return new ProductionOrder.Draft(production.producerId(), production.needByDate(),
+        return new ProductionOrder.Draft(production.needByDate(),
                 production.note(), required, reason, null);
     }
 
@@ -486,7 +475,6 @@ class ProductionOrderIntegrationTest {
         assertThat(drawn.salesOrderId()).isEqualTo(orderId);
         assertThat(drawn.deliveryBatchId()).as("exactly one batch of the schedule").isEqualTo(batchId(orderId, 2));
         assertThat(drawn.customerId()).isEqualTo(customerId);
-        assertThat(drawn.producerId()).isEqualTo(producer.id());
         assertThat(drawn.receivingWarehouseId()).as("received at the order's shipping warehouse").isEqualTo(a.id());
         assertThat(drawn.needByDate()).as("BR-26, plan 2 section B: 3 days before the batch's window").isEqualTo(today.plusDays(32));
         assertThat(drawn.drawnUpBy()).isEqualTo(coordinator);
@@ -556,8 +544,8 @@ class ProductionOrderIntegrationTest {
     }
 
     @Test
-    @DisplayName("17 §4.3 step 6: only for a confirmed order of a contract with a shipping warehouse, from an active "
-            + "producer; before the warehouse is chosen, PRODUCTION_ORDER_AWAITING_SHIPPING_WAREHOUSE (flow audit L6), "
+    @DisplayName("17 §4.3 step 6: only for a confirmed order of a contract with a shipping "
+            + "warehouse; before it is chosen, PRODUCTION_ORDER_AWAITING_SHIPPING_WAREHOUSE (flow audit L6), "
             + "telling nobody: the coordinator asking is the one who chooses it")
     void refusedWhereItDoesNotApply() {
         UUID unchosen = confirmedOrder();
@@ -588,18 +576,10 @@ class ProductionOrderIntegrationTest {
         choose(orderId, a);
         assertThatThrownBy(() -> drawUp(orderId, 3)).as("the schedule has two batches")
                 .extracting(ProductionOrderIntegrationTest::code).isEqualTo(ErrorCode.NOT_FOUND);
-        assertThatThrownBy(() -> productionOrders.drawUp(orderId, 1, Identifiers.newId(), coordinator))
-                .extracting(ProductionOrderIntegrationTest::code).isEqualTo(ErrorCode.PRODUCER_NOT_FOUND);
-        Producer registered = producers.register(producerCode(), pdfProducer("Closed workshop"));
-        Producer inactive = producers.update(registered.id(), registered.version(), pdfProducer("Closed workshop"),
-                Producer.Status.INACTIVE, null);
-        assertThatThrownBy(() -> productionOrders.drawUp(orderId, 1, inactive.id(), coordinator))
-                .extracting(ProductionOrderIntegrationTest::code).isEqualTo(ErrorCode.PRODUCER_INACTIVE);
 
         for (UUID order : List.of(unchosen, pending, noContract, orderId)) {
             assertThat(productionOrders.ofSalesOrder(order)).as("nothing was drawn up for %s", order).isEmpty();
         }
-        // The same order and batch with an active producer: the refusals above were about the producer alone.
         assertThat(drawUp(orderId, 1).lines()).singleElement()
                 .satisfies(l -> assertThat(l.cartons()).as("A has none of it: all 12").isEqualTo(12));
     }
@@ -618,7 +598,7 @@ class ProductionOrderIntegrationTest {
 
         LocalDate earlier = today.plusDays(30);
         ProductionOrder edited = productionOrders.edit(drawn.id(), drawn.version(), new ProductionOrder.Draft(
-                producer.id(), earlier, "Deliver to dock 2", true, null,
+                earlier, "Deliver to dock 2", true, null,
                 Map.of(line, new ProductionOrder.LineEdit(5, "LPN label on every carton"))));
 
         assertThat(edited.status()).isEqualTo(ProductionOrderStatus.DRAFT);
@@ -662,19 +642,10 @@ class ProductionOrderIntegrationTest {
         assertThat(back.sampleApprovalRequired()).isTrue();
         assertThat(back.sampleWaiverReason()).as("required again, nothing is waived").isNull();
 
-        Producer another = producers.register(producerCode(), pdfProducer("Second workshop"));
-        ProductionOrder moved = productionOrders.edit(back.id(), back.version(), new ProductionOrder.Draft(
-                another.id(), back.needByDate(), back.note(), true, null, null));
-        assertThat(moved.producerId()).isEqualTo(another.id());
-        producers.update(another.id(), another.version(), pdfProducer("Second workshop"), Producer.Status.INACTIVE,
-                null);
-        assertThatThrownBy(() -> productionOrders.edit(moved.id(), moved.version(), draftOf(moved, null)))
-                .as("an inactive producer takes no new production order").extracting(ProductionOrderIntegrationTest::code)
-                .isEqualTo(ErrorCode.PRODUCER_INACTIVE);
     }
 
     @Test
-    @DisplayName("A13: a production order's labels name its sales order, customer, producer, receiving warehouse and "
+    @DisplayName("A13: a production order's labels name its sales order, customer, warehouse and "
             + "the people who drew it up, sent it and moved its status")
     void labelsNameWhatAProductionOrderRefersTo() {
         UUID orderId = confirmedOrder();
@@ -687,7 +658,6 @@ class ProductionOrderIntegrationTest {
         assertThat(found.orderNumber(sent.salesOrderId())).isEqualTo(jdbc.queryForObject(
                 "SELECT order_number FROM ordering.customer_order WHERE id = ?", String.class, orderId));
         assertThat(found.customer(sent.customerId()).name()).isEqualTo("Production Test Co");
-        assertThat(found.producer(sent.producerId())).isEqualTo(producer.name());
         assertThat(found.warehouse(sent.receivingWarehouseId()).prefix()).isEqualTo(a.code());
         assertThat(found.warehouse(sent.receivingWarehouseId()).name()).isEqualTo("Warehouse " + a.code());
         assertThat(found.person(sent.drawnUpBy())).isEqualTo("test-" + coordinator);
@@ -765,7 +735,7 @@ class ProductionOrderIntegrationTest {
     }
 
     @Test
-    @DisplayName("17 §4.3 step 7: sending does what approval did - the slip kept, the producer and the warehouse told "
+    @DisplayName("17 §4.3 step 7: sending does what approval did - the slip kept, the warehouse told "
             + "once, the sales order waiting for stock")
     void sendingDoesWhatApprovalDid() {
         UUID orderId = confirmedOrder();
@@ -785,7 +755,7 @@ class ProductionOrderIntegrationTest {
                 .containsEntry("approved_by", null).containsEntry("approved_at", null);
         assertThat(stored.get("sent_at")).isNotNull();
         assertThat(slips(sent.id())).as("the slip as sent is kept").isEqualTo(1);
-        assertThat(sentEvents(sent.id())).as("ProductionOrderSent, once: the producer and the warehouse are told")
+        assertThat(sentEvents(sent.id())).as("ProductionOrderSent, once: the warehouse is told")
                 .isEqualTo(1);
         assertThat(status(orderId)).as("BR-04: batch 1 is short and its production order is sent")
                 .isEqualTo(OrderStatus.AWAITING_STOCK);
@@ -900,19 +870,19 @@ class ProductionOrderIntegrationTest {
     }
 
     @Test
-    @DisplayName("a producer made inactive after the draft takes no production order: refused before any download")
-    void sendingRefusesAnInactiveProducer() {
+    @DisplayName("a warehouse that stopped printing the design's method after the draft takes no production order: refused "
+            + "before any download")
+    void sendingRefusesAWarehouseThatNoLongerPrintsIt() {
+        Warehouse stops = warehouse();
         UUID orderId = confirmedOrder();
-        choose(orderId, a);
+        choose(orderId, stops);
         ProductionOrder draft = drawUp(orderId, 1);
-        Producer current = producers.get(producer.id());
-        producers.update(current.id(), current.version(), pdfProducer("Production test workshop"),
-                Producer.Status.INACTIVE, null);
+        tx.executeWithoutResult(s -> com.stockflow.support.WarehousePrints.only(jdbc, stops.id(), "DRY_OFFSET"));
         // Were the files downloaded first, this would answer PRINT_FILE_MISMATCH.
         changePrintFile();
 
         assertThatThrownBy(() -> sent(draft)).extracting(ProductionOrderIntegrationTest::code)
-                .isEqualTo(ErrorCode.PRODUCER_INACTIVE);
+                .isEqualTo(ErrorCode.WAREHOUSE_CANNOT_PRINT);
         assertNotSent(draft.id());
     }
 
@@ -963,20 +933,20 @@ class ProductionOrderIntegrationTest {
         assertThatThrownBy(() -> productionOrders.close(inProduction.id(), inProduction.version(), null, coordinator))
                 .extracting(ProductionOrderIntegrationTest::code).isEqualTo(ErrorCode.VALIDATION_FAILED);
         ProductionOrder closed = productionOrders.close(inProduction.id(), inProduction.version(),
-                "The producer stopped before delivering anything", coordinator);
+                "Printing stopped before delivering anything", coordinator);
 
         assertThat(closed.status()).isEqualTo(ProductionOrderStatus.CLOSED);
         assertThat(closed.closedBy()).isEqualTo(coordinator);
         assertThat(closed.closedAt()).isNotNull();
-        assertThat(closed.closingReason()).isEqualTo("The producer stopped before delivering anything");
+        assertThat(closed.closingReason()).isEqualTo("Printing stopped before delivering anything");
         assertThat(closed.productionStartedAt()).as("when mass printing started stays known")
                 .isEqualTo(inProduction.productionStartedAt());
         assertThat(row(closed.id())).containsEntry("status", "CLOSED").containsEntry("closed_by", coordinator)
-                .containsEntry("closing_reason", "The producer stopped before delivering anything");
+                .containsEntry("closing_reason", "Printing stopped before delivering anything");
         assertThat(productionOrders.detail(closed.id()).history()).last()
                 .extracting(HistoryEntry::from, HistoryEntry::to, HistoryEntry::reason, HistoryEntry::by)
                 .containsExactly(ProductionOrderStatus.IN_PRODUCTION, ProductionOrderStatus.CLOSED,
-                        "The producer stopped before delivering anything", coordinator);
+                        "Printing stopped before delivering anything", coordinator);
 
         // Closed, it delivers nothing more; and its SKU has been mass printed - no sample by default now (BR-24).
         ProductionOrder after = drawUp(orderId, 1);
@@ -985,6 +955,22 @@ class ProductionOrderIntegrationTest {
         assertThat(after.sampleApprovalRequired()).isFalse();
         ProductionOrder off = productionOrders.edit(after.id(), after.version(), withSample(after, false, null));
         assertThat(off.sampleApprovalRequired()).as("no reason needed when it was not on by default").isFalse();
+    }
+
+    @Test
+    @DisplayName("ADR-0023: another warehouse prints with its own plates - the drafts moved to it take the set kept there")
+    void platesFollowTheWarehouse() {
+        UUID orderId = confirmedOrder();
+        choose(orderId, a);
+        ProductionOrder draft = drawUp(orderId, 1);
+        UUID atB = tx.execute(s -> com.stockflow.support.PlateSetRows.keptAt(jdbc, sku.sku(), b.id(), today));
+        assertThat(draft.lines()).singleElement().satisfies(l -> assertThat(l.plateSetId()).isNotNull()
+                .isNotEqualTo(atB));
+
+        choose(orderId, b);
+
+        assertThat(reread(draft.id()).lines()).singleElement()
+                .satisfies(l -> assertThat(l.plateSetId()).isEqualTo(atB));
     }
 
     @Test
@@ -1061,7 +1047,8 @@ class ProductionOrderIntegrationTest {
         tx.executeWithoutResult(s -> {
             // Sent by the one who drew it up, with no approval: what the coordinator does.
             assertThat(jdbc.update("UPDATE ordering.production_order SET status = 'SENT', sent_at = NOW(), "
-                    + "sent_by = drawn_up_by WHERE id = ?", draft.id())).isEqualTo(1);
+                    + "sent_by = drawn_up_by, workshop_name = (SELECT k.name FROM ordering.workshop k "
+                    + "WHERE k.id = workshop_id) WHERE id = ?", draft.id())).isEqualTo(1);
             s.setRollbackOnly();
         });
         UUID someoneElse = tx.execute(s -> ReferenceRows.user(entityManager));
@@ -1123,36 +1110,35 @@ class ProductionOrderIntegrationTest {
     }
 
     @Test
-    @DisplayName("listed by order, status and producer; a warehouse-bound manager sees what comes to their warehouses only")
+    @DisplayName("listed by order, status and warehouse; a warehouse-bound manager sees what comes to their warehouses only")
     void listedAndScopedToTheWarehouse() {
-        Producer other = producers.register(producerCode(), pdfProducer("Other workshop"));
+        Warehouse here = warehouse();
+        Warehouse there = warehouse();
         UUID first = confirmedOrder();
-        choose(first, a);
+        choose(first, here);
         UUID second = confirmedOrder();
-        choose(second, b);
+        choose(second, there);
         ProductionOrder atA = drawUp(first, 1);
-        ProductionOrder sentAtA = sent(productionOrders.drawUp(first, 2, other.id(), coordinator));
+        ProductionOrder sentAtA = sent(drawUp(first, 2));
         ProductionOrder atB = drawUp(second, 1);
 
         assertThat(ids(productionOrders.list(null, null, null, first, false, 0, 50, null).items()))
                 .containsExactlyInAnyOrder(atA.id(), sentAtA.id());
-        assertThat(ids(productionOrders.list(null, ProductionOrderStatus.SENT, null, first, false, 0, 50, null)
+        assertThat(ids(productionOrders.list(null, null, ProductionOrderStatus.SENT, first, false, 0, 50, null)
                 .items())).containsExactly(sentAtA.id());
-        assertThat(ids(productionOrders.list(null, null, producer.id(), null, false, 0, 50, null).items()))
-                .as("newest first by default").containsExactly(atB.id(), atA.id());
-        assertThat(ids(productionOrders.list(a.id(), null, producer.id(), null, false, 0, 50, null).items()))
-                .containsExactly(atA.id());
-        assertThat(ids(productionOrders.list(null, null, other.id(), null, false, 0, 50, null).items()))
-                .containsExactly(sentAtA.id());
+        assertThat(ids(productionOrders.list(here.id(), null, null, null, false, 0, 50, null).items()))
+                .as("changed last first by default").containsExactly(sentAtA.id(), atA.id());
+        assertThat(ids(productionOrders.list(there.id(), null, null, null, false, 0, 50, null).items()))
+                .containsExactly(atB.id());
 
         assertThat(jdbc.queryForObject("SELECT data_scope FROM identity.app_role WHERE code = 'WAREHOUSE_MANAGER'",
                 String.class)).as("what makes the warehouse manager warehouse-bound").isEqualTo("WAREHOUSE");
         UUID managerId = tx.execute(s -> ReferenceRows.user(entityManager));
         CurrentUser managerOfB = new CurrentUser(managerId, "wm-" + managerId, Set.of(Role.WAREHOUSE_MANAGER),
-                Set.of(), DataScope.WAREHOUSE, Set.of(b.code()), Set.of(b.id()));
+                Set.of(), DataScope.WAREHOUSE, Set.of(there.code()), Set.of(there.id()));
         // DataScope.ALL is what the controller's READ endpoints declare.
         assertThat(ids(WithCurrentUser.call(managerOfB, DataScope.ALL,
-                () -> productionOrders.list(null, null, producer.id(), null, false, 0, 50, null).items())))
+                () -> productionOrders.list(null, null, null, null, false, 0, 50, null).items())))
                 .containsExactly(atB.id());
         assertThat(WithCurrentUser.call(managerOfB, DataScope.ALL,
                 () -> productionOrders.list(null, null, null, first, false, 0, 50, null).items())).isEmpty();
@@ -1167,20 +1153,27 @@ class ProductionOrderIntegrationTest {
         CurrentUser assignedNowhere = new CurrentUser(managerId, "wm-" + managerId, Set.of(Role.WAREHOUSE_MANAGER),
                 Set.of(), DataScope.WAREHOUSE, Set.of(), Set.of());
         assertThat(WithCurrentUser.call(assignedNowhere, DataScope.ALL,
-                () -> productionOrders.list(null, null, producer.id(), null, false, 0, 50, null).items()))
+                () -> productionOrders.list(null, null, null, null, false, 0, 50, null).items()))
                 .as("assigned no warehouse: sees nothing").isEmpty();
-        assertThat(ids(asSales(() -> productionOrders.list(null, null, producer.id(), null, false, 0, 50, null).items())))
-                .as("a caller scoped to ALL is not limited").containsExactlyInAnyOrder(atA.id(), atB.id());
+        assertThat(ids(asSales(() -> productionOrders.list(null, null, null, null, false, 0, 50, null).items())))
+                .as("a caller scoped to ALL is not limited").contains(atA.id(), atB.id());
     }
 
     // ---- plate sets (B2.0) --------------------------------------------------------------------------------------------
+
+    /** A production order for batch 1 of an order of its own, printed at {@code warehouse}. */
+    private ProductionOrder drawnUpAt(Warehouse warehouse) {
+        UUID orderId = confirmedOrder();
+        choose(orderId, warehouse);
+        return drawUp(orderId, 1);
+    }
 
     private UUID skuId() {
         return jdbc.queryForObject("SELECT id FROM product.customer_skus WHERE sku = ?", UUID.class, sku.sku());
     }
 
     private Map<String, Object> plateSet(UUID id) {
-        return jdbc.queryForMap("SELECT status, holder_producer_id, made_on, cause, company_borne FROM "
+        return jdbc.queryForMap("SELECT status, holder_workshop_id, made_on, cause, company_borne FROM "
                 + "ordering.plate_set WHERE id = ?", id);
     }
 
@@ -1191,7 +1184,7 @@ class ProductionOrderIntegrationTest {
 
     @Test
     @DisplayName("B2.0: a line prints with its SKU's plates not made yet; the customer approving the print sample makes "
-            + "them at the producer, which keeps them")
+            + "them at the warehouse, which keeps them")
     void platesMadeWhenTheSampleIsApproved() {
         UUID kept = tx.execute(s -> com.stockflow.support.PlateSetRows.notMade(jdbc, skuId()));
         UUID orderId = confirmedOrder();
@@ -1201,19 +1194,20 @@ class ProductionOrderIntegrationTest {
         assertThat(draft.lines()).singleElement().satisfies(l -> assertThat(l.plateSetId()).isEqualTo(kept));
         var plate = labels.of(List.of(draft), null).plate(kept);
         assertThat(plate.status()).isEqualTo(com.stockflow.order.internal.domain.PlateSetStatus.NOT_MADE);
-        assertThat(plate.holderDiffers(producer.id())).isFalse();
+        assertThat(plate.holderDiffers(WarehousePrints.workshopOf(jdbc, a.id()))).isFalse();
 
         ProductionOrder printing = sent(draft);
         startMassPrinting(printing.id());
 
         assertThat(reread(printing.id()).status()).isEqualTo(ProductionOrderStatus.IN_PRODUCTION);
-        assertThat(plateSet(kept)).containsEntry("status", "IN_USE").containsEntry("holder_producer_id", producer.id())
+        assertThat(plateSet(kept)).containsEntry("status", "IN_USE").containsEntry("holder_workshop_id",
+                        WarehousePrints.workshopOf(jdbc, a.id()))
                 .containsEntry("made_on", java.sql.Date.valueOf(today));
         assertThat(plateChanges(kept)).containsExactly("CREATED:-", "MADE:" + printing.id());
     }
 
     @Test
-    @DisplayName("B2.0: the coordinator starting mass printing makes the plates; another producer prints with them moved "
+    @DisplayName("B2.0: the coordinator starting mass printing makes the plates; another warehouse prints with them moved "
             + "there, or with new plates there the company bears")
     void platesMadeWhenMassPrintingStartsThenMovedOrMadeAgain() {
         UUID kept = tx.execute(s -> com.stockflow.support.PlateSetRows.notMade(jdbc, skuId()));
@@ -1225,21 +1219,22 @@ class ProductionOrderIntegrationTest {
         ProductionOrder printing = sent(waived);
         startMassPrinting(printing.id());
         assertThat(row(printing.id())).containsEntry("status", "IN_PRODUCTION");
-        assertThat(plateSet(kept)).containsEntry("status", "IN_USE").containsEntry("holder_producer_id", producer.id());
+        assertThat(plateSet(kept)).containsEntry("status", "IN_USE").containsEntry("holder_workshop_id",
+                        WarehousePrints.workshopOf(jdbc, a.id()));
 
-        // Batch 2 at another producer: the plates kept by the first are shown as kept elsewhere.
-        Producer other = producers.register(producerCode(), pdfProducer("Second workshop"));
-        ProductionOrder elsewhere = productionOrders.drawUp(orderId, 2, other.id(), coordinator);
+        // Another order at another warehouse: the plates kept by the first are shown as kept elsewhere.
+        ProductionOrder elsewhere = drawnUpAt(b);
         assertThat(elsewhere.lines()).singleElement().satisfies(l -> assertThat(l.plateSetId()).isEqualTo(kept));
-        assertThat(labels.of(List.of(elsewhere), null).plate(kept).holderDiffers(other.id())).isTrue();
+        assertThat(labels.of(List.of(elsewhere), null).plate(kept).holderDiffers(
+                WarehousePrints.workshopOf(jdbc, b.id()))).isTrue();
 
-        // A plate cost without new plates is refused; new plates at that producer are a remake the company bears.
+        // A plate cost without new plates is refused; new plates at that warehouse are a remake the company bears.
         ProductionOrder.Line line = elsewhere.lines().get(0);
         assertThatThrownBy(() -> productionOrders.edit(elsewhere.id(), elsewhere.version(), draftOf(elsewhere,
                 Map.of(line.orderLineId(), new ProductionOrder.LineEdit(line.cartons(), line.packingRequirements(),
                         ProductionOrder.PlateAction.TRANSFER, new BigDecimal("900000"))))))
                 .extracting(ProductionOrderIntegrationTest::code).isEqualTo(ErrorCode.VALIDATION_FAILED);
-        ProductionOrder.Draft remake = new ProductionOrder.Draft(elsewhere.producerId(), elsewhere.needByDate(),
+        ProductionOrder.Draft remake = new ProductionOrder.Draft(elsewhere.needByDate(),
                 elsewhere.note(), false, "Mẫu đã duyệt ở đợt 1", Map.of(line.orderLineId(),
                 new ProductionOrder.LineEdit(line.cartons(), line.packingRequirements(),
                         ProductionOrder.PlateAction.NEW_AT_PRODUCER, new BigDecimal("900000"))), coordinator);
@@ -1251,9 +1246,10 @@ class ProductionOrderIntegrationTest {
 
         ProductionOrder second = productionOrders.send(remade.id(), remade.version(), coordinator);
         startMassPrinting(second.id());
-        assertThat(plateSet(fresh)).containsEntry("status", "IN_USE").containsEntry("holder_producer_id", other.id());
-        assertThat(plateSet(kept)).as("the first producer keeps its own").containsEntry("holder_producer_id",
-                producer.id());
+        assertThat(plateSet(fresh)).containsEntry("status", "IN_USE").containsEntry("holder_workshop_id",
+                        WarehousePrints.workshopOf(jdbc, b.id()));
+        assertThat(plateSet(kept)).as("the first warehouse keeps its own").containsEntry("holder_workshop_id",
+                        WarehousePrints.workshopOf(jdbc, a.id()));
     }
 
     // ---- plate sets: SOAT-CODE-2 ---------------------------------------------------------------------------------------
@@ -1282,10 +1278,10 @@ class ProductionOrderIntegrationTest {
         return productionOrders.startProduction(fresh.id(), fresh.version(), null, coordinator);
     }
 
-    /** The test SKU's plates replaced by a kept set made at the test's producer on {@code madeOn}. */
+    /** The test SKU's plates replaced by a kept set made at warehouse A on {@code madeOn}. */
     private UUID keptSince(LocalDate madeOn) {
         UUID kept = tx.execute(s -> com.stockflow.support.PlateSetRows.notMade(jdbc, skuId()));
-        tx.executeWithoutResult(s -> com.stockflow.support.PlateSetRows.made(jdbc, kept, producer.id(), madeOn));
+        tx.executeWithoutResult(s -> com.stockflow.support.PlateSetRows.made(jdbc, kept, a.id(), madeOn));
         return kept;
     }
 
@@ -1338,7 +1334,8 @@ class ProductionOrderIntegrationTest {
         assertThat(reread(accepted.id()).lines()).singleElement()
                 .satisfies(l -> assertThat(l.plateSetId()).as("the remake takes the old set's place").isEqualTo(remade));
         started(accepted);
-        assertThat(plateSet(remade)).containsEntry("status", "IN_USE").containsEntry("holder_producer_id", producer.id());
+        assertThat(plateSet(remade)).containsEntry("status", "IN_USE").containsEntry("holder_workshop_id",
+                        WarehousePrints.workshopOf(jdbc, a.id()));
     }
 
     @Test
@@ -1404,23 +1401,23 @@ class ProductionOrderIntegrationTest {
 
     @Test
     @DisplayName("SOAT-CODE-2 #2: plates retired while another set of the SKU is kept elsewhere: the draft prints with "
-            + "that one, moved to its producer when it goes into production")
+            + "that one, moved to its warehouse when it goes into production")
     void retiredPlatesGiveWayToAnotherKeptSet() {
         UUID kept = keptSince(today.minusMonths(1));
-        Producer other = producers.register(producerCode(), pdfProducer("Second workshop"));
-        UUID second = tx.execute(s -> com.stockflow.support.PlateSetRows.keptAt(jdbc, sku.sku(), other.id(),
+        UUID second = tx.execute(s -> com.stockflow.support.PlateSetRows.keptAt(jdbc, sku.sku(), b.id(),
                 today.minusMonths(2)));
         UUID orderId = confirmedOrder();
         choose(orderId, a);
         ProductionOrder draft = drawUp(orderId, 1);
-        assertThat(draft.lines().get(0).plateSetId()).as("the set kept at the producer").isEqualTo(kept);
+        assertThat(draft.lines().get(0).plateSetId()).as("the set kept at the warehouse").isEqualTo(kept);
 
         plateSetService.retire(kept, plateVersion(kept), com.stockflow.order.internal.domain.PlateRetiredKind.WORN,
                 "Mòn", coordinator);
         assertThat(reread(draft.id()).lines().get(0).plateSetId()).isEqualTo(second);
 
         started(accepted(sent(waived(reread(draft.id())))));
-        assertThat(plateSet(second)).containsEntry("status", "IN_USE").containsEntry("holder_producer_id", producer.id());
+        assertThat(plateSet(second)).containsEntry("status", "IN_USE").containsEntry("holder_workshop_id",
+                        WarehousePrints.workshopOf(jdbc, a.id()));
     }
 
     @Test
@@ -1439,36 +1436,36 @@ class ProductionOrderIntegrationTest {
     }
 
     @Test
-    @DisplayName("SOAT-CODE-2 #8: a production order going into production at a producer that already keeps plates of "
+    @DisplayName("SOAT-CODE-2 #8: a production order going into production at a warehouse that already keeps plates of "
             + "the SKU prints with those, and the plates kept elsewhere stay where they are")
     void startedWherePlatesOfTheSkuAreKeptAlready() {
         UUID kept = tx.execute(s -> com.stockflow.support.PlateSetRows.notMade(jdbc, skuId()));
-        Producer other = producers.register(producerCode(), pdfProducer("Second workshop"));
         UUID first = confirmedOrder();
         choose(first, a);
         started(accepted(sent(waived(drawUp(first, 1)))));
-        assertThat(plateSet(kept)).containsEntry("holder_producer_id", producer.id());
+        assertThat(plateSet(kept)).containsEntry("holder_workshop_id",
+                        WarehousePrints.workshopOf(jdbc, a.id()));
 
-        UUID second = confirmedOrder();
-        choose(second, a);
-        ProductionOrder movedThere = accepted(sent(waived(productionOrders.drawUp(second, 1, other.id(), coordinator))));
+        ProductionOrder movedThere = accepted(sent(waived(drawnUpAt(b))));
         assertThat(movedThere.lines().get(0).plateSetId()).as("to be moved there at its start").isEqualTo(kept);
 
-        ProductionOrder elsewhere = productionOrders.drawUp(first, 2, other.id(), coordinator);
+        ProductionOrder elsewhere = drawnUpAt(b);
         ProductionOrder.Line line = elsewhere.lines().get(0);
         ProductionOrder remade = productionOrders.edit(elsewhere.id(), elsewhere.version(), new ProductionOrder.Draft(
-                elsewhere.producerId(), elsewhere.needByDate(), elsewhere.note(), false, "Mẫu đã duyệt ở đợt 1",
+                elsewhere.needByDate(), elsewhere.note(), false, "Mẫu đã duyệt ở đợt 1",
                 Map.of(line.orderLineId(), new ProductionOrder.LineEdit(line.cartons(), line.packingRequirements(),
                         ProductionOrder.PlateAction.NEW_AT_PRODUCER, new BigDecimal("900000"))), coordinator));
         UUID fresh = remade.lines().get(0).plateSetId();
         started(accepted(sent(remade)));
-        assertThat(plateSet(fresh)).containsEntry("status", "IN_USE").containsEntry("holder_producer_id", other.id());
+        assertThat(plateSet(fresh)).containsEntry("status", "IN_USE").containsEntry("holder_workshop_id",
+                        WarehousePrints.workshopOf(jdbc, b.id()));
 
         started(movedThere);
         assertThat(row(movedThere.id())).containsEntry("status", "IN_PRODUCTION");
         assertThat(reread(movedThere.id()).lines().get(0).plateSetId()).as("printed with the plates kept there")
                 .isEqualTo(fresh);
-        assertThat(plateSet(kept)).containsEntry("holder_producer_id", producer.id());
+        assertThat(plateSet(kept)).containsEntry("holder_workshop_id",
+                        WarehousePrints.workshopOf(jdbc, a.id()));
     }
 
     @Test
@@ -1476,20 +1473,18 @@ class ProductionOrderIntegrationTest {
             + "yet: the first makes them, the second moves them - no optimistic-lock failure")
     void twoStartsOnPlatesNotMadeYet() throws Exception {
         UUID kept = tx.execute(s -> com.stockflow.support.PlateSetRows.notMade(jdbc, skuId()));
-        Producer other = producers.register(producerCode(), pdfProducer("Second workshop"));
         UUID first = confirmedOrder();
         choose(first, a);
-        UUID second = confirmedOrder();
-        choose(second, a);
         ProductionOrder one = accepted(sent(waived(drawUp(first, 1))));
-        ProductionOrder two = accepted(sent(waived(productionOrders.drawUp(second, 1, other.id(), coordinator))));
+        ProductionOrder two = accepted(sent(waived(drawnUpAt(b))));
         assertThat(List.of(one.lines().get(0).plateSetId(), two.lines().get(0).plateSetId())).containsOnly(kept);
 
         List<Throwable> outcomes = com.stockflow.support.AdvisoryLockRace.run(dataSource, jdbc,
                 "plate-set:" + sku.sku(), List.of(() -> started(one), () -> started(two)));
 
         assertThat(outcomes).containsOnlyNulls();
-        assertThat(plateSet(kept)).containsEntry("status", "IN_USE").containsEntry("holder_producer_id", other.id());
+        assertThat(plateSet(kept)).containsEntry("status", "IN_USE").containsEntry("holder_workshop_id",
+                        WarehousePrints.workshopOf(jdbc, b.id()));
         assertThat(plateChanges(kept)).containsExactly("CREATED:-", "MADE:" + one.id(), "TRANSFERRED:" + two.id());
     }
 
@@ -1985,13 +1980,13 @@ class ProductionOrderIntegrationTest {
 
     /**
      * What the approval leaves for a revision remaking part of its parent's plates: a parent SKU A whose kept set was made
-     * at the test's producer a month ago, and the test's SKU B printing with a PARTIAL set on it - B is not on A's set.
+     * at warehouse A a month ago, and the test's SKU B printing with a PARTIAL set on it - B is not on A's set.
      */
     private PartialWorld partialWorld() {
         com.stockflow.support.CustomerSkuRows.Issued parent = com.stockflow.support.CustomerSkuRows.issue(jdbc, tx,
                 entityManager, customerId, PER_CARTON);
         UUID base = tx.execute(s -> com.stockflow.support.PlateSetRows.notMade(jdbc, parent.id()));
-        tx.executeWithoutResult(s -> com.stockflow.support.PlateSetRows.made(jdbc, base, producer.id(),
+        tx.executeWithoutResult(s -> com.stockflow.support.PlateSetRows.made(jdbc, base, a.id(),
                 today.minusMonths(1)));
         UUID partial = tx.execute(s -> com.stockflow.support.PlateSetRows.partial(jdbc, skuId(), base));
         return new PartialWorld(parent, base, partial);
@@ -2075,7 +2070,8 @@ class ProductionOrderIntegrationTest {
         ProductionOrder first = started(runs.first());
         assertThat(first.status()).isEqualTo(ProductionOrderStatus.IN_PRODUCTION);
         assertThat(plateSet(remade.id())).containsEntry("status", "IN_USE")
-                .containsEntry("holder_producer_id", producer.id());
+                .containsEntry("holder_workshop_id",
+                        WarehousePrints.workshopOf(jdbc, a.id()));
         assertThat(plateSet(world.partial())).containsEntry("status", "IN_USE");
         assertThat(plateChanges(remade.id())).containsExactly("CREATED:-", "MADE:" + first.id());
         assertThat(plateSetService.get(world.base()).partialSetIds()).as("nothing rests on the retired base")
@@ -2088,7 +2084,7 @@ class ProductionOrderIntegrationTest {
             + "remade base")
     void baseRemadeWhilePartialInUse() {
         PartialWorld world = partialWorld();
-        tx.executeWithoutResult(s -> com.stockflow.support.PlateSetRows.made(jdbc, world.partial(), producer.id(),
+        tx.executeWithoutResult(s -> com.stockflow.support.PlateSetRows.made(jdbc, world.partial(), a.id(),
                 today.minusDays(5)));
         TwoRuns runs = twoRuns(world.partial());
         plateSetService.retire(world.base(), plateVersion(world.base()),
@@ -2166,7 +2162,8 @@ class ProductionOrderIntegrationTest {
         assertThat(sent(reread(runs.second().id())).status()).isEqualTo(ProductionOrderStatus.SENT);
         ProductionOrder first = started(runs.first());
         assertThat(plateSet(full.id())).containsEntry("status", "IN_USE")
-                .containsEntry("holder_producer_id", producer.id());
+                .containsEntry("holder_workshop_id",
+                        WarehousePrints.workshopOf(jdbc, a.id()));
         assertThat(plateChanges(full.id())).containsExactly("CREATED:-", "MADE:" + first.id());
         assertThat(plateSet(world.base())).as("the retired base untouched").containsEntry("status", "RETIRED");
 
@@ -2185,7 +2182,7 @@ class ProductionOrderIntegrationTest {
 
     /** F7: the world's PARTIAL set made and worn out, then its base worn out and made again; the base remade. */
     private UUID partialWornThenBaseRemade(PartialWorld world) {
-        tx.executeWithoutResult(s -> com.stockflow.support.PlateSetRows.made(jdbc, world.partial(), producer.id(),
+        tx.executeWithoutResult(s -> com.stockflow.support.PlateSetRows.made(jdbc, world.partial(), a.id(),
                 today.minusDays(3)));
         plateSetService.retire(world.partial(), plateVersion(world.partial()),
                 com.stockflow.order.internal.domain.PlateRetiredKind.WORN, "Mòn", coordinator);
@@ -2247,7 +2244,7 @@ class ProductionOrderIntegrationTest {
             var revision = com.stockflow.support.CustomerSkuRows.issue(jdbc, tx, entityManager, customerId,
                     PER_CARTON);
             UUID base = tx.execute(s -> com.stockflow.support.PlateSetRows.notMade(jdbc, parent.id()));
-            tx.executeWithoutResult(s -> com.stockflow.support.PlateSetRows.made(jdbc, base, producer.id(),
+            tx.executeWithoutResult(s -> com.stockflow.support.PlateSetRows.made(jdbc, base, a.id(),
                     today.minusMonths(1)));
             UUID partial = tx.execute(s -> com.stockflow.support.PlateSetRows.partial(jdbc, revision.id(), base));
             assertThatThrownBy(() -> plateSetService.fullSet(partial, plateVersion(partial), customerPays,
@@ -2270,7 +2267,7 @@ class ProductionOrderIntegrationTest {
         var parent = com.stockflow.support.CustomerSkuRows.issue(jdbc, tx, entityManager, customerId, PER_CARTON);
         var revision = com.stockflow.support.CustomerSkuRows.issue(jdbc, tx, entityManager, customerId, PER_CARTON);
         UUID base = tx.execute(s -> com.stockflow.support.PlateSetRows.notMade(jdbc, parent.id()));
-        tx.executeWithoutResult(s -> com.stockflow.support.PlateSetRows.made(jdbc, base, producer.id(),
+        tx.executeWithoutResult(s -> com.stockflow.support.PlateSetRows.made(jdbc, base, a.id(),
                 today.minusMonths(1)));
         UUID partial = tx.execute(s -> com.stockflow.support.PlateSetRows.partial(jdbc, revision.id(), base));
         plateSetService.retire(base, plateVersion(base), worn, "Mòn", coordinator);

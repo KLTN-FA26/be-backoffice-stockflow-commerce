@@ -13,7 +13,7 @@ import java.util.List;
  * <p>The wall is a truncated cone. Cut along a seam and laid flat it becomes an annular sector about the cone's apex:
  * the rim edge at radius {@code R = rt * slant / (rt - rb)}, the base edge one slant length inside it, spanning the
  * angle that makes the rim's arc as long as its circumference. The printed band is that sector less the unprinted
- * offsets at rim and base; it closes exactly once round the cup, with no glue flap - the overlap is the producer's
+ * offsets at rim and base; it closes exactly once round the cup, with no glue flap - the overlap is the printer's
  * (kltn-docs 01 §4.10, owner decision 2026-12-01). A wall whose radii differ by less than half a millimetre is
  * unrolled as a rectangle instead: its apex would be metres away and the sector numerically meaningless.</p>
  */

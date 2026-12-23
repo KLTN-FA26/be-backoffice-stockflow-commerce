@@ -73,12 +73,12 @@ public final class ResultTable {
                             "assignedAt", "startedAt", "pickedAt", "packedAt"))),
             Map.entry("findGoodsReceipts", List.of(
                     Shape.of("findGoodsReceipts.receipts", "receipts", "total", "truncated", List.of(),
-                            "receiptNumber", "receiptType", "productionOrderCode", "producerName", "warehouseCode",
+                            "receiptNumber", "receiptType", "productionOrderCode", "warehouseCode",
                             "status", "receivedAt", "confirmedAt", "closedAt"))),
             Map.entry("findProductionOrders", List.of(
                     Shape.of("findProductionOrders.productionOrders", "productionOrders", "total", "truncated",
                             List.of(),
-                            "code", "status", "salesOrderNumber", "deliveryBatchSeq", "producerName", "warehouseCode",
+                            "code", "status", "salesOrderNumber", "deliveryBatchSeq", "warehouseCode",
                             "needByDate", "expectedCompletionDate", "overdue", "atRisk", "cartons", "receivedCartons",
                             "sampleStatus", "skus"))),
             Map.entry("findEInvoices", List.of(

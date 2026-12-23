@@ -99,7 +99,7 @@ UPDATE ordering.production_order SET status = 'ACCEPTED', sample_approval_requir
 UPDATE ordering.production_order_line l
    SET plate_set_id = (SELECT s.id FROM ordering.plate_set_sku k JOIN ordering.plate_set s ON s.id = k.plate_set_id
                         WHERE k.sku = l.sku AND s.status <> 'RETIRED'
-                        ORDER BY (s.holder_producer_id IS NOT DISTINCT FROM p.producer_id) DESC, s.id LIMIT 1)
+                        ORDER BY (s.holder_workshop_id IS NOT DISTINCT FROM p.workshop_id) DESC, s.id LIMIT 1)
   FROM ordering.production_order p, ordering.plate_set r
  WHERE p.id = l.production_order_id AND l.production_order_id = (SELECT id FROM qa_po)
    AND r.id = l.plate_set_id AND r.status = 'RETIRED';

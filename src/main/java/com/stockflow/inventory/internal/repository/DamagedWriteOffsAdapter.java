@@ -7,13 +7,16 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
 /**
- * {@link DamagedWriteOffs}: one statement over {@code inventory.stock_adjustment}. A production order's lot is found
+ * {@link DamagedWriteOffs}: one statement each over {@code inventory.stock_adjustment}. A production order's lot is found
  * by its production order ({@code stock_lot.production_order_id}), not by its number alone, and an adjustment belongs
  * to it by the lot's SKU and number - the pair {@code ck_stock_lot_production_order} holds to the production order's
  * code. Only a posted write-off of a whole carton counts: an adjustment of before the whole-carton rule names no
@@ -47,5 +50,24 @@ class DamagedWriteOffsAdapter implements DamagedWriteOffs {
                             rs.getString("sku"), rs.getObject("stock_package_id", UUID.class), rs.getString("lpn"),
                             posted == null ? null : posted.toInstant());
                 });
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<String, Integer> cartonsSince(Collection<String> skus, String warehouseCode, Instant since) {
+        Map<String, Integer> cartons = new HashMap<>();
+        if (skus.isEmpty()) {
+            return cartons;
+        }
+        jdbc.query("""
+                        SELECT a.sku, count(*) AS cartons
+                          FROM inventory.stock_adjustment a
+                         WHERE a.sku IN (:skus) AND split_part(a.location_code, '-', 1) = :warehouse
+                           AND a.reason_code = 'DAMAGED' AND a.status = 'POSTED' AND a.direction = 'WRITE_OFF'
+                           AND a.posted_at >= :since
+                         GROUP BY a.sku""",
+                Map.of("skus", skus, "warehouse", warehouseCode, "since", Timestamp.from(since)),
+                rs -> { cartons.put(rs.getString("sku"), rs.getInt("cartons")); });
+        return cartons;
     }
 }

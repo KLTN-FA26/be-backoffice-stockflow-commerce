@@ -1,30 +1,31 @@
 package com.stockflow.order.api;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
 /**
  * A production order as the warehouse receiving against it sees it (4A-5, kltn-docs 03 §3, §4.1): its code - which is
- * also the lot of everything received against it (BR-03) - where it is received, who makes it, and per line what it
+ * also the lot of everything received against it (BR-03) - where it is received, which workshop
+ * of that warehouse prints it, and per line what it
  * orders and what was counted in so far, in cartons of the line's standard count.
  *
  * <p>{@code receivable} says whether goods can be received against it now (03 BR-01, BR-15): IN_PRODUCTION or
  * PARTIALLY_RECEIVED, or SENT / ACCEPTED when no print sample is to be approved first. When it cannot,
  * {@code notReceivableReason} says why, in words for the receiver; null otherwise. {@code status} is the production
  * order's status by name (17 §5.3).</p>
+ *
+ * <p>{@code openHandovers}: the cartons handed over and not counted in yet, by draft receipt, then by line.</p>
  */
 public record ReceivableProductionOrder(UUID id, String code, String status, boolean receivable,
-                                        String notReceivableReason, UUID receivingWarehouseId, UUID producerId,
-                                        String producerName, List<Line> lines, String notReceivableKey) {
+                                        String notReceivableReason, UUID receivingWarehouseId,
+                                        List<Line> lines, String notReceivableKey,
+                                        Map<UUID, Map<UUID, Integer>> openHandovers, PrintedAt workshop) {
 
-    /** Without the reason's message key: the refusal reads the generic text. */
-    public ReceivableProductionOrder(UUID id, String code, String status, boolean receivable,
-                                     String notReceivableReason, UUID receivingWarehouseId, UUID producerId,
-                                     String producerName, List<Line> lines) {
-        this(id, code, status, receivable, notReceivableReason, receivingWarehouseId, producerId, producerName, lines,
-                null);
+    /** The workshop that prints it, by the name it was sent with. */
+    public record PrintedAt(UUID id, String code, String name) {
     }
 
     /**
@@ -46,6 +47,7 @@ public record ReceivableProductionOrder(UUID id, String code, String status, boo
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(code, "code");
         lines = List.copyOf(lines);
+        openHandovers = Map.copyOf(openHandovers);
     }
 
     /** The line with this id, if it is one of this production order's. */

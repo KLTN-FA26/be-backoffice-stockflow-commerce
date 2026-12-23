@@ -15,7 +15,7 @@ import java.util.UUID;
  * count again instead of running it twice.
  *
  * <p>No quantity per carton (team plan 4C-2): every carton holds the packing unit's factor, the SKU's standard count
- * (kltn-docs 03 BR-13). A carton of another count is not listed - it goes back to the producer - so there is nothing
+ * (kltn-docs 03 BR-13). A carton of another count is not listed - it goes back to be repacked - so there is nothing
  * for anyone to type.</p>
  *
  * @param receiptLineId   the goods-receipt line the cartons arrived on

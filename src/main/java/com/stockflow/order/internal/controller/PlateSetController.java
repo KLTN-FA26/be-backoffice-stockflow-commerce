@@ -98,7 +98,7 @@ class PlateSetController {
     /** "Chuyển khuôn sang". */
     @Schema(name = "PlateSetTransferRequest")
     record TransferRequest(@NotNull(message = "version is required") Long version,
-                           @NotNull(message = "producerId is required") UUID producerId,
+                           @NotNull(message = "workshopId is required") UUID workshopId,
                            @Size(max = 500, message = "note is at most 500 characters") String note) {
     }
 
@@ -116,11 +116,12 @@ class PlateSetController {
     }
 
     @GetMapping(BASE)
-    @Operation(summary = "Plate sets, the row changed last first; filter by keeper, status (NOT_MADE, IN_USE, EXPIRED, "
+    @Operation(summary = "Plate sets, the row changed last first; filter by the workshop keeping it, "
+            + "status (NOT_MADE, IN_USE, EXPIRED, "
             + "RETIRED - EXPIRED worked out now from the method's limits), expiring within N days, SKU (part of it) "
             + "and customer")
     @RequiresPermission(resource = OrderResources.PLATE_SETS, action = Action.READ)
-    public ApiResponse<PageResponse<PlateSetView>> list(@RequestParam(required = false) UUID holderId,
+    public ApiResponse<PageResponse<PlateSetView>> list(@RequestParam(required = false) UUID holderWorkshopId,
                                                         @RequestParam(required = false) String status,
                                                         @RequestParam(required = false) Integer expiringWithinDays,
                                                         @RequestParam(required = false) String sku,
@@ -130,8 +131,9 @@ class PlateSetController {
                                                         @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
         int pageSize = Math.max(1, Math.min(size == null ? Pages.DEFAULT_PAGE_SIZE : size, 100));
-        return ApiResponse.ok(plateSets.list(new PlateSetService.Filter(holderId, status, expiringWithinDays,
-                sku == null || sku.isBlank() ? null : sku, customerId), Math.max(0, page), pageSize));
+        return ApiResponse.ok(plateSets.list(new PlateSetService.Filter(holderWorkshopId, status,
+                expiringWithinDays, sku == null || sku.isBlank() ? null : sku, customerId), Math.max(0, page),
+                pageSize));
     }
 
     @GetMapping(BASE + "/{id}")
@@ -192,13 +194,13 @@ class PlateSetController {
     }
 
     @PostMapping(BASE + "/{id}/transfer")
-    @Operation(summary = "Another active producer keeps the set. 404 PRODUCER_NOT_FOUND; 409 PRODUCER_INACTIVE, "
-            + "PLATE_SET_STATE_INVALID, OPTIMISTIC_LOCK")
+    @Operation(summary = "Another workshop in use, of any warehouse, keeps the set. 404 WORKSHOP_NOT_FOUND; 409 "
+            + "WORKSHOP_INACTIVE, PLATE_SET_STATE_INVALID, OPTIMISTIC_LOCK")
     @RequiresPermission(resource = OrderResources.PLATE_SETS, action = Action.UPDATE)
     public ApiResponse<PlateSetView> transfer(@PathVariable UUID id, @Valid @RequestBody TransferRequest request,
                                               @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
-        return ApiResponse.ok(plateSets.transfer(id, request.version(), request.producerId(), request.note(),
+        return ApiResponse.ok(plateSets.transfer(id, request.version(), request.workshopId(), request.note(),
                 user.userId()));
     }
 

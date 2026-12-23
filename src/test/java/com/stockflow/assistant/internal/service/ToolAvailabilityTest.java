@@ -58,10 +58,10 @@ class ToolAvailabilityTest {
     @DisplayName("what run() checks besides the guard is listed after it, and each one lacking is named")
     void alsoRequires() {
         ToolAvailability.ToolAccess reorder = only(availability(new ReorderTool()),
-                user(DataScope.ALL, "catalog-standard-prices:CREATE", "sales-producers:READ"));
+                user(DataScope.ALL, "catalog-standard-prices:CREATE", "workshops:READ"));
 
         assertThat(codes(reorder.requires())).containsExactly("catalog-standard-prices:CREATE",
-                "reporting-reports:READ", "inventory-stock-items:READ", "sales-producers:READ");
+                "reporting-reports:READ", "inventory-stock-items:READ", "workshops:READ");
         assertThat(codes(reorder.missing())).containsExactly("reporting-reports:READ", "inventory-stock-items:READ");
         assertThat(reorder.granted()).isFalse();
     }
@@ -268,7 +268,7 @@ class ToolAvailabilityTest {
         public List<PermissionCode> alsoRequires() {
             return List.of(PermissionCode.of("reporting-reports", Action.READ),
                     PermissionCode.of("inventory-stock-items", Action.READ),
-                    PermissionCode.of("sales-producers", Action.READ));
+                    PermissionCode.of("workshops", Action.READ));
         }
 
         @Override

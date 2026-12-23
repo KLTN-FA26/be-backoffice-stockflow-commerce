@@ -27,8 +27,8 @@ import java.util.UUID;
 /**
  * The Production Coordinator's step of a pricing request (owner decision 20/12, HOP-DONG-API §3, §4.1): the
  * confirmation that the delivery schedule can be met, and the facts the Accountant costs from - which list every
- * active producer able to print each line and every active warehouse, so they are behind
- * {@code production-pricing-routes:READ} (the coordinator and the Accountant) and never reach Sales (D10). The
+ * active warehouse and those that print each line - behind
+ * {@code production-pricing-routes:READ} (the coordinator and the Accountant) and never sent to Sales (D10). The
  * resource keeps its code from the routing step it replaced. Staff only.
  */
 @RestController
@@ -58,7 +58,7 @@ class PricingFeasibilityController {
     @PostMapping("/api/v1/pricing-requests/{id}/feasibility-confirmation")
     @Operation(summary = "The coordinator confirms the delivery schedule can be met (AWAITING_ROUTE → AWAITING_COST); "
             + "with the costs of an identical earlier request in force they are reused and the request is COSTED. "
-            + "No producer or warehouse is chosen. 404 PRICING_REQUEST_NOT_FOUND; 409 PRICING_REQUEST_NO_PRODUCER, "
+            + "No warehouse is chosen. 404 PRICING_REQUEST_NOT_FOUND; 409 PRICING_REQUEST_NO_WAREHOUSE, "
             + "PRICING_REQUEST_STATE_INVALID, OPTIMISTIC_LOCK; 400 VALIDATION_FAILED")
     @RequiresPermission(resource = OrderResources.PRICING_ROUTES, action = Action.UPDATE)
     public ApiResponse<PricingRequestViews.Detail> confirm(@PathVariable UUID id, @Valid @RequestBody ConfirmBody body,
@@ -70,7 +70,7 @@ class PricingFeasibilityController {
 
     @GetMapping("/api/v1/pricing-requests/{id}/costing-facts")
     @Operation(summary = "\"Thông số tính giá\": everything the Accountant costs from, read only - with every active "
-            + "warehouse and, per line, every active producer that prints its method - and the whole block as plain "
+            + "warehouse and, per line, those that print its method - and the whole block as plain "
             + "text (copyText). 404 PRICING_REQUEST_NOT_FOUND")
     @RequiresPermission(resource = OrderResources.PRICING_ROUTES, action = Action.READ)
     public ApiResponse<PricingRequestViews.CostingFacts> costingFacts(@PathVariable UUID id,

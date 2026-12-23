@@ -1,13 +1,11 @@
 package com.stockflow.order.internal.service;
 
-import com.stockflow.common.api.PageResponse;
 import com.stockflow.common.config.SellerProperties;
 import com.stockflow.common.domain.Sku;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.id.Identifiers;
 import com.stockflow.common.security.AssignedWarehouses;
-import com.stockflow.common.security.SignedLinks;
 import com.stockflow.common.security.WarehouseScope;
 import com.stockflow.common.storage.Checksums;
 import com.stockflow.common.storage.DownloadLink;
@@ -24,9 +22,6 @@ import com.stockflow.design.api.DesignArtifactRole;
 import com.stockflow.design.api.DesignPrint;
 import com.stockflow.design.api.DesignPrints;
 import com.stockflow.design.api.DesignService;
-import com.stockflow.design.api.FulfillmentArtifact;
-import com.stockflow.design.api.FulfillmentAsset;
-import com.stockflow.design.api.FulfillmentSourceFile;
 import com.stockflow.design.api.ImageRightsCommitment;
 import com.stockflow.identity.api.IdentityService;
 import com.stockflow.identity.api.StaffUser;
@@ -34,14 +29,8 @@ import com.stockflow.inventory.api.PackagingRequest;
 import com.stockflow.inventory.api.PackagingSpec;
 import com.stockflow.inventory.api.PackagingSpecResolver;
 import com.stockflow.inventory.api.WarehouseOccupancy;
-import com.stockflow.notification.api.DeliveryAttemptSummary;
-import com.stockflow.notification.api.NotificationService;
-import com.stockflow.notification.api.ProductionOrderMail;
-import com.stockflow.notification.api.ProductionOrderResends;
 import com.stockflow.order.internal.domain.OrderId;
 import com.stockflow.order.internal.domain.OrderRepository;
-import com.stockflow.order.internal.domain.Producer;
-import com.stockflow.order.internal.domain.ProducerRepository;
 import com.stockflow.order.internal.domain.ProductionOrder;
 import com.stockflow.order.internal.domain.ProductionOrderRepository;
 import com.stockflow.order.internal.domain.ProductionOrderSlip;
@@ -49,13 +38,13 @@ import com.stockflow.order.internal.domain.ProductionOrderSlipRepository;
 import com.stockflow.order.internal.domain.ProductionOrderStatus;
 import com.stockflow.order.internal.domain.SalesContract;
 import com.stockflow.order.internal.domain.SalesContractRepository;
+import com.stockflow.order.internal.domain.Workshop;
 import com.stockflow.product.api.CustomerSku;
 import com.stockflow.product.api.CustomerSkus;
 import com.stockflow.warehouse.api.WarehouseService;
 import com.stockflow.warehouse.api.WarehouseView;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -70,8 +59,6 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
-import java.time.Clock;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -85,7 +72,9 @@ import java.util.UUID;
 import java.util.function.Supplier;
 
 /**
- * Sending a production order to its producer (4A-3, kltn-docs 17 §4.3 steps 7, 10, 12-13, BR-23; 00 §6).
+ * What a production order is sent with (17 §4.3 step 7): its slip and the dossier of each line, for staff only. Nothing
+ * leaves the system - no e-mail, no link that opens without signing in (decided 2026-12-22, design of printing at the
+ * warehouse §6).
  *
  * <ul>
  *   <li><b>The coordinator sends it.</b> Before the send's transaction, the slip is drawn from what was read and kept
@@ -93,18 +82,8 @@ import java.util.function.Supplier;
  *       in the transaction, once the production order is SENT, the slip is recorded and {@link ProductionOrderSent}
  *       published ({@link #sent}). The send re-checks the version it read, so the slip is of the production order as
  *       sent; when the transaction fails, the stored file goes with it.</li>
- *   <li><b>The producer is told</b> by notification, through the producer's channel: e-mailed with links to the slip,
- *       the print files, the customer's original images and the rest of each design's dossier (its technical spec,
- *       production instruction, preview and source files - each only when the design holds it, task 3.3), or nothing
- *       for a producer the coordinator hands the slip.
- *       What the message says is read when it is written ({@link #mail}, behind
- *       {@code notification.api.ProductionOrderDirectory}).</li>
- *   <li><b>"Sample approved, print the batch"</b> ({@link #sampleApproved}, called by 4A-4) and <b>"stop"</b>
- *       ({@link #stopped}: a sent production order cancelled or closed) go the same way.</li>
- *   <li><b>The links</b> work for {@code stockflow.order.production-order.file-links-valid-for} and are checked again on
- *       every use ({@link #openSlip}, {@link #openPrintFile}, {@link #openDocument}, {@link #openOriginal},
- *       {@link #openSourceFile}): the signature, the production order still open, the file's digest still the
- *       approved one. Only then is a presigned URL of minutes handed out - never logged.</li>
+ *   <li><b>"Sample approved, print the batch"</b> ({@link #sampleApproved}) and <b>"stop"</b> ({@link #stopped}: a sent
+ *       production order cancelled or closed) are published for whoever shows the order's progress.</li>
  *   <li><b>What "checksum checked on download" checks.</b> The digest the object store keeps for the object (computed
  *       from its bytes when it was stored), against the one recorded when it was sent; the bytes are hashed only when
  *       the store kept no digest. It catches another object put under the key, not a change to the bytes that left the
@@ -117,7 +96,6 @@ import java.util.function.Supplier;
 public class ProductionOrderDispatch {
 
     private static final Logger log = LoggerFactory.getLogger(ProductionOrderDispatch.class);
-    private static final String FILES = "/api/v1/production-order-files/";
 
     /** The slip as stored before the send commits: adopted by it, or deleted when it does not. */
     public static final class PreparedSlip implements AutoCloseable {
@@ -142,11 +120,6 @@ public class ProductionOrderDispatch {
         }
     }
 
-    /** What a production order's dispatch looks like: its producer's channel, its slip and every message attempted. */
-    public record DispatchView(String channel, ProductionOrderSlip slip, PageResponse<DeliveryAttemptSummary> messages,
-                               List<DeliveryAttemptSummary> latest) {
-    }
-
     /** What one file of a dossier is. */
     public enum DossierFileKind {
         SLIP, PRINT_READY, TECHNICAL_SPEC, PRODUCTION_INSTRUCTION, CUSTOMER_PREVIEW, ORIGINAL_IMAGE, SOURCE_FILE
@@ -169,7 +142,7 @@ public class ProductionOrderDispatch {
     }
 
     /**
-     * Everything a producer is handed for one line of a production order (task 3.4): the slip (once sent), the files
+     * Everything a line of a production order is printed from (task 3.4): the slip (once sent), the files
      * of the approved bundle, the customer's original images and the source files - each only when it exists - and
      * who confirmed holding the rights to its images ({@code imageRights}, null for a design approved before
      * submissions recorded the commitment). {@code missing} names what the store no longer holds.
@@ -181,7 +154,6 @@ public class ProductionOrderDispatch {
 
     private final ProductionOrderRepository productionOrders;
     private final ProductionOrderSlipRepository slips;
-    private final ProducerRepository producers;
     private final SalesContractRepository contracts;
     private final SellerProperties seller;
     private final IdentityService identity;
@@ -190,36 +162,27 @@ public class ProductionOrderDispatch {
     private final PackagingSpecResolver packaging;
     private final WarehouseOccupancy occupancy;
     private final DesignService designs;
-    private final NotificationService notifications;
-    private final ProductionOrderResends resends;
     private final ProductionOrderSlipDocument document;
     private final FileTransfers files;
     private final FileStorage storage;
-    private final SignedLinks links;
     private final ApplicationEventPublisher events;
-    private final Clock clock;
-    private final Duration linksValidFor;
     private final TransactionTemplate readOnly;
     private final OrderRepository orders;
     private final DesignPrints prints;
 
     ProductionOrderDispatch(ProductionOrderRepository productionOrders, ProductionOrderSlipRepository slips,
-                            ProducerRepository producers, SalesContractRepository contracts,
+                            SalesContractRepository contracts,
                             SellerProperties seller, IdentityService identity, WarehouseService warehouses,
                             CustomerSkus customerSkus, PackagingSpecResolver packaging, DesignService designs,
-                            NotificationService notifications, ProductionOrderResends resends,
                             ProductionOrderSlipDocument document,
-                            FileTransfers files, FileStorage storage, SignedLinks links,
-                            ApplicationEventPublisher events, Clock clock, PlatformTransactionManager transactions,
-                            @Value("${stockflow.order.production-order.file-links-valid-for:P30D}")
-                            Duration linksValidFor, WarehouseOccupancy occupancy, OrderRepository orders,
+                            FileTransfers files, FileStorage storage, ApplicationEventPublisher events,
+                            PlatformTransactionManager transactions, WarehouseOccupancy occupancy, OrderRepository orders,
                             DesignPrints prints) {
         this.prints = prints;
         this.occupancy = occupancy;
         this.orders = orders;
         this.productionOrders = productionOrders;
         this.slips = slips;
-        this.producers = producers;
         this.contracts = contracts;
         this.seller = seller;
         this.identity = identity;
@@ -227,51 +190,15 @@ public class ProductionOrderDispatch {
         this.customerSkus = customerSkus;
         this.packaging = packaging;
         this.designs = designs;
-        this.notifications = notifications;
-        this.resends = resends;
         this.document = document;
         this.files = files;
         this.storage = storage;
-        this.links = links;
         this.events = events;
-        this.clock = clock;
-        if (linksValidFor == null || linksValidFor.isNegative() || linksValidFor.isZero()) {
-            throw new IllegalStateException("stockflow.order.production-order.file-links-valid-for must be positive");
-        }
-        this.linksValidFor = linksValidFor;
         this.readOnly = new TransactionTemplate(transactions);
         this.readOnly.setReadOnly(true);
     }
 
-    /** The route serving a production order's slip by a signed link. */
-    public static String slipPath(UUID productionOrderId) {
-        return FILES + productionOrderId + "/slip";
-    }
-
-    /** The route serving the print file of one of a production order's designs by a signed link. */
-    public static String printFilePath(UUID productionOrderId, UUID designSnapshotId) {
-        return FILES + productionOrderId + "/print-files/" + designSnapshotId;
-    }
-
-    /** The route serving one of the customer's original images of one of a production order's designs. */
-    public static String originalPath(UUID productionOrderId, UUID designSnapshotId, UUID assetId) {
-        return printFilePath(productionOrderId, designSnapshotId) + "/originals/" + assetId;
-    }
-
-    /**
-     * The route serving one more file of the approved bundle of one of a production order's designs (task 3.3): its
-     * technical spec, production instruction or preview. The print file keeps its own route ({@link #printFilePath}).
-     */
-    public static String documentPath(UUID productionOrderId, UUID designSnapshotId, DesignArtifactRole role) {
-        return printFilePath(productionOrderId, designSnapshotId) + "/documents/" + role.name();
-    }
-
-    /** The route serving one of the source files frozen with one of a production order's designs (task 3.3). */
-    public static String sourceFilePath(UUID productionOrderId, UUID designSnapshotId, UUID sourceFileId) {
-        return printFilePath(productionOrderId, designSnapshotId) + "/source-files/" + sourceFileId;
-    }
-
-    /** The files of a bundle with a route of their own beside the print file, in the order a producer reads them. */
+    /** The files of a bundle beside the print file, in the order a printer reads them. */
     private static final List<DesignArtifactRole> DOCUMENTS = List.of(DesignArtifactRole.PRODUCTION_INSTRUCTION,
             DesignArtifactRole.TECHNICAL_SPEC, DesignArtifactRole.CUSTOMER_PREVIEW);
 
@@ -285,9 +212,9 @@ public class ProductionOrderDispatch {
      * @return the stored slip; close it when the send is done - it deletes the file unless the send adopted it
      */
     @Transactional(propagation = org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
-    public PreparedSlip prepareSlip(ProductionOrder production, Instant at) {
+    public PreparedSlip prepareSlip(ProductionOrder production, Workshop workshop, Instant at) {
         // Read in one short read-only transaction - the aggregates are mapped inside it - then drawn and stored outside.
-        Slip facts = readOnly.execute(status -> slipFacts(production, at));
+        Slip facts = readOnly.execute(status -> slipFacts(production, workshop, at));
         byte[] pdf = document.render(facts.facts());
         PreparedFiles stored = files.prepare(FileCategory.DOCUMENT, new FileUpload(
                 ProductionOrderSlip.fileName(production.code()), "application/pdf", pdf.length,
@@ -300,10 +227,8 @@ public class ProductionOrderDispatch {
     private record Slip(ProductionOrderSlipDocument.Facts facts, BigDecimal volumeM3) {
     }
 
-    private Slip slipFacts(ProductionOrder production, Instant at) {
+    private Slip slipFacts(ProductionOrder production, Workshop workshop, Instant at) {
         Map<String, PackagingSpec.CartonSpec> sizes = cartonSizes(production);
-        Producer producer = producers.findById(production.producerId()).orElseThrow(() -> new BusinessException(
-                ErrorCode.PRODUCER_NOT_FOUND, "No producer " + production.producerId()));
         Optional<WarehouseView> warehouse = warehouses.findWarehouse(production.receivingWarehouseId());
         // The slip no longer prints the delivery batch (design 2026-11-19), but sending a production order whose
         // batch is gone from the live contract is still refused, as it was when the slip printed its window.
@@ -326,10 +251,10 @@ public class ProductionOrderDispatch {
                     rightsOf.get(line.designSnapshotId())));
         }
         var coordinator = identity.user(production.drawnUpBy());
-        return new Slip(new ProductionOrderSlipDocument.Facts(production.code(), at, seller.name(), producer.code(),
-                producer.name(), contact(producer),
+        return new Slip(new ProductionOrderSlipDocument.Facts(production.code(), at, seller.name(),
                 warehouse.map(WarehouseView::name).orElse(production.receivingWarehouseId().toString()),
-                warehouse.map(WarehouseView::address).orElse(null), production.needByDate(),
+                warehouse.map(WarehouseView::address).orElse(null), workshop.name(), workshop.managerName(),
+                workshop.managerPhone(), production.needByDate(),
                 production.sampleApprovalRequired(), production.note(), person(coordinator), coordinator.email(),
                 lines), volume(production,
                 occupancy.cartonVolumesM3(production.lines().stream().map(ProductionOrder.Line::sku).toList())));
@@ -337,7 +262,7 @@ public class ProductionOrderDispatch {
 
     /**
      * In the send's transaction, once {@code production} is SENT: keeps its slip and publishes
-     * {@link ProductionOrderSent}, so its producer and the receiving warehouse's managers are told after commit.
+     * {@link ProductionOrderSent}, so the receiving warehouse's managers are told after commit.
      */
     @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
     public void sent(ProductionOrder production, PreparedSlip slip) {
@@ -354,8 +279,8 @@ public class ProductionOrderDispatch {
     }
 
     /**
-     * Tells the producer of {@code production} that the customer approved its print sample, so mass printing starts
-     * (17 §4.3 steps 9-10, B31), in the caller's transaction - the one moving it to IN_PRODUCTION (4A-4).
+     * Publishes that the customer approved the print sample of {@code production}, so mass printing starts (17 §4.3
+     * steps 9-10, B31), in the caller's transaction - the one moving it to IN_PRODUCTION (4A-4).
      *
      * @throws BusinessException {@code PRODUCTION_ORDER_STATUS_INVALID} unless it is IN_PRODUCTION with a sample
      *         required
@@ -363,8 +288,8 @@ public class ProductionOrderDispatch {
     @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
     public void sampleApproved(ProductionOrder production, Instant at) {
         if (production.status() != ProductionOrderStatus.IN_PRODUCTION || !production.sampleApprovalRequired()) {
-            throw new BusinessException(ErrorCode.PRODUCTION_ORDER_STATUS_INVALID, ("Production order %s is %s: its "
-                    + "producer is told of an approved sample when it goes into production after one")
+            throw new BusinessException(ErrorCode.PRODUCTION_ORDER_STATUS_INVALID, ("Production order %s is %s: an "
+                    + "approved sample is announced when it goes into production after one")
                     .formatted(production.code(), production.status()));
         }
         events.publishEvent(new ProductionOrderSampleApproved(Identifiers.newId(), production.id(), production.code(),
@@ -372,8 +297,8 @@ public class ProductionOrderDispatch {
     }
 
     /**
-     * Tells the producer to stop, in the caller's transaction, when {@code production} was sent and has just been
-     * cancelled or closed (17 §4.3 steps 12-13); a production order never sent has no producer to tell.
+     * Publishes that {@code production} stopped, in the caller's transaction, when it was sent and has just been
+     * cancelled or closed (17 §4.3 steps 12-13); one never sent stops nothing.
      */
     @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
     public void stopped(ProductionOrder production) {
@@ -390,35 +315,6 @@ public class ProductionOrderDispatch {
                 production.status().name(), at));
     }
 
-    /**
-     * Sends the producer of a production order still open its latest message again, with links fresh from now: the way
-     * back after the automatic retries gave up, the coordinator corrected the producer's address, or the links died
-     * (expired, or the links key was rotated). Notification decides which message and refuses one still on its way.
-     *
-     * @throws BusinessException {@code PRODUCTION_ORDER_NOT_FOUND} (also outside a warehouse-bound caller's
-     *         warehouses); {@code PRODUCTION_ORDER_RESEND_NOT_ALLOWED} when it is not sent or no longer open, its
-     *         producer is handed the slip by the coordinator, or its latest message is still being sent
-     */
-    public ProductionOrderResends.Resend resend(UUID id) {
-        ProductionOrder production = visible(id);
-        if (!production.sentAndOpen()) {
-            throw new BusinessException(ErrorCode.PRODUCTION_ORDER_RESEND_NOT_ALLOWED, ("Production order %s is %s: "
-                    + "only a sent production order still open is sent again").formatted(production.code(),
-                    production.status()));
-        }
-        Producer producer = producers.findById(production.producerId()).orElseThrow(() -> new BusinessException(
-                ErrorCode.PRODUCER_NOT_FOUND, "No producer " + production.producerId()));
-        if (producer.channel() != Producer.Channel.EMAIL) {
-            throw new BusinessException(ErrorCode.PRODUCTION_ORDER_RESEND_NOT_ALLOWED, ("Production order %s: its "
-                    + "producer is handed the slip by the coordinator, nothing is e-mailed").formatted(
-                    production.code()));
-        }
-        ProductionOrderResends.Resend resend = resends.resend(id, clock.instant());
-        log.info("Production order {}: its {} message goes to the producer again (generation {})", production.code(),
-                resend.message(), resend.generation());
-        return resend;
-    }
-
     // ---- reading ----------------------------------------------------------------------------------------------------
 
     /** A link of minutes to the slip a production order was sent with, for staff who may see it. */
@@ -428,19 +324,9 @@ public class ProductionOrderDispatch {
         return intactSlipLink(production);
     }
 
-    /** The producer's channel, the slip and the messages to the producer, newest first. */
-    @Transactional(readOnly = true)
-    public DispatchView dispatch(UUID id, int page, int size) {
-        ProductionOrder production = visible(id);
-        String channel = producers.findById(production.producerId()).map(p -> p.channel().name()).orElse(null);
-        return new DispatchView(channel, slips.find(id).orElse(null),
-                notifications.productionOrderDeliveries(id, page, size),
-                notifications.productionOrderLatestDeliveries(id));
-    }
-
     /**
      * The whole dossier of one line of a production order (task 3.4), for staff who may see its dispatch: a link of
-     * minutes to each file, each issued only after the check its producer's link makes - the slip's digest the one sent,
+     * minutes to each file, each issued only after its check - the slip's digest the one sent,
      * the bundle adding up to the line's checksum, each file's or image's stored digest the approved one. A manifest of
      * links rather than one archive: the bytes go from the store to the browser, never through the application, as
      * every other file here does; an archive streamed by the server would hold a request - and its transaction - for
@@ -532,224 +418,10 @@ public class ProductionOrderDispatch {
         }
     }
 
-    /**
-     * The production order as its producer reads it, with links valid for the configured time from {@code issuedAt};
-     * empty when there is none. For {@code notification.api.ProductionOrderDirectory}: read when a message is written,
-     * so an address or a text is never stored on the way.
-     */
-    @Transactional(readOnly = true)
-    public Optional<ProductionOrderMail> mail(UUID id, Instant issuedAt) {
-        return productionOrders.findById(id).map(production -> {
-            Producer producer = producers.findById(production.producerId()).orElseThrow();
-            Optional<WarehouseView> warehouse = warehouses.findWarehouse(production.receivingWarehouseId());
-            Map<String, PackagingSpec.CartonSpec> sizes = cartonSizes(production);
-            Map<String, String> names = names(production);
-            Map<UUID, DesignPrint> printOf = printsOf(production);
-            List<ProductionOrderMail.Line> lines = production.lines().stream().map(line ->
-                    new ProductionOrderMail.Line(line.sku(), names.get(line.sku()), line.cartons(),
-                            line.unitsPerCarton(), line.totalUnits(), size(sizes.get(line.sku())),
-                            line.packingRequirements(), new ProductionOrderMail.File(line.sku() + " print file",
-                            printFilePath(id, line.designSnapshotId())), originals(id, line.designSnapshotId()),
-                            mailPrint(printOf.get(line.designSnapshotId())), documents(id, line.designSnapshotId()),
-                            sourceFiles(id, line.designSnapshotId())))
-                    .toList();
-            ProductionOrderMail.File slip = slips.find(id).map(found -> new ProductionOrderMail.File(
-                    ProductionOrderSlip.fileName(production.code()), slipPath(id))).orElse(null);
-            String stopReason = switch (production.status()) {
-                case CANCELLED -> production.cancellationReason();
-                case CLOSED -> production.closingReason();
-                default -> null;
-            };
-            return new ProductionOrderMail(id, production.code(), producer.name(), producer.channel().name(),
-                    producer.email(), production.drawnUpBy(), production.status().name(), production.needByDate(),
-                    warehouse.map(WarehouseView::name).orElse(production.receivingWarehouseId().toString()),
-                    warehouse.map(WarehouseView::address).orElse(null), production.sampleApprovalRequired(),
-                    production.note(), stopReason, lines, slip, issuedAt.plus(linksValidFor));
-        });
-    }
-
-    /** A link route for each original image the design places, named as the customer uploaded it. */
-    private List<ProductionOrderMail.File> originals(UUID id, UUID designSnapshotId) {
-        return designs.confirmedAssets(designSnapshotId).stream().map(asset -> new ProductionOrderMail.File(
-                asset.originalName(), originalPath(id, designSnapshotId, asset.assetId()))).toList();
-    }
-
-    /**
-     * A link route for each file of the bundle beside the print file that the design's manifest lists (plan §10.1
-     * V10): a demo snapshot, or one of the staff workflow, lists the print file alone and gets none. Named by role; the
-     * message words the role.
-     */
-    private List<ProductionOrderMail.File> documents(UUID id, UUID designSnapshotId) {
-        Set<DesignArtifactRole> held = Set.copyOf(designs.confirmedRoles(designSnapshotId));
-        return DOCUMENTS.stream().filter(held::contains).map(role -> new ProductionOrderMail.File(role.name(),
-                documentPath(id, designSnapshotId, role))).toList();
-    }
-
-    /** A link route for each source file frozen with the design, named as the customer uploaded it. */
-    private List<ProductionOrderMail.File> sourceFiles(UUID id, UUID designSnapshotId) {
-        return designs.confirmedSourceFiles(designSnapshotId).stream().map(file -> new ProductionOrderMail.File(
-                file.originalName(), sourceFilePath(id, designSnapshotId, file.sourceFileId()))).toList();
-    }
-
     /** The print facts of every line's design, in one batch. */
     private Map<UUID, DesignPrint> printsOf(ProductionOrder production) {
         return prints.ofSnapshots(production.lines().stream().map(ProductionOrder.Line::designSnapshotId)
                 .filter(java.util.Objects::nonNull).distinct().toList());
-    }
-
-    /** What the producer's message says of a design's print; null when it could not be read. */
-    private static ProductionOrderMail.Print mailPrint(DesignPrint print) {
-        if (print == null) {
-            return null;
-        }
-        return new ProductionOrderMail.Print(print.methodName(), print.layout(), print.colourCount(),
-                print.plateCount(), print.overLimitReason(), print.inks().stream()
-                .map(DesignPrint.Ink::phrase).toList());
-    }
-
-    /**
-     * The production order as a stop message needs it: its code, status, reason and producer only. Nothing about its
-     * lines is read - a SKU whose item or packaging went missing must not keep the producer from being told to stop.
-     */
-    @Transactional(readOnly = true)
-    public Optional<ProductionOrderMail> stopMail(UUID id) {
-        return productionOrders.findById(id).map(production -> {
-            Producer producer = producers.findById(production.producerId()).orElseThrow();
-            String stopReason = switch (production.status()) {
-                case CANCELLED -> production.cancellationReason();
-                case CLOSED -> production.closingReason();
-                default -> null;
-            };
-            return new ProductionOrderMail(id, production.code(), producer.name(), producer.channel().name(),
-                    producer.email(), production.drawnUpBy(), production.status().name(), production.needByDate(),
-                    null, null, production.sampleApprovalRequired(), null, stopReason, List.of(), null, null);
-        });
-    }
-
-    /**
-     * The slip as sent, to attach to the message that sends it (for {@code notification.api.ProductionOrderDirectory}):
-     * the stored bytes, hashed and compared with the digest recorded when it was sent, as a link checks them on every
-     * use.
-     * Empty when there is no slip or the stored one changed - the producer then gets the links, which refuse it too.
-     */
-    @Transactional(readOnly = true)
-    public Optional<byte[]> slipPdf(UUID id) {
-        return slips.find(id).flatMap(slip -> {
-            byte[] pdf;
-            try (InputStream in = storage.download(slip.storageKey())) {
-                pdf = in.readAllBytes();
-            } catch (IOException unreadable) {
-                throw new UncheckedIOException("Could not read the slip of production order " + id, unreadable);
-            }
-            if (!slip.sha256().equals(Checksums.sha256Hex(pdf))) {
-                log.error("Production order {}: the stored slip no longer matches what was sent; not attached", id);
-                return Optional.empty();
-            }
-            return Optional.of(pdf);
-        });
-    }
-
-    // ---- the producer's links ---------------------------------------------------------------------------------------
-
-    /**
-     * The slip, by a link its producer was sent: the signature, the production order still open, the stored slip still
-     * the one sent; then a presigned URL of minutes.
-     *
-     * @throws BusinessException {@code PRODUCTION_ORDER_LINK_INVALID}; {@code PRODUCTION_ORDER_LINK_EXPIRED} (also once
-     *         the production order is no longer open); {@code PRODUCTION_ORDER_SLIP_NOT_FOUND};
-     *         {@code PRODUCTION_ORDER_SLIP_MISMATCH}
-     */
-    @Transactional(readOnly = true)
-    public DownloadLink openSlip(UUID id, long expires, String signature) {
-        return intactSlipLink(linked(slipPath(id), id, expires, signature));
-    }
-
-    /**
-     * The print file of one of the production order's designs, by a link its producer was sent: the signature, the
-     * production order still open, the design one of its lines', its print files still the approved ones; then a
-     * presigned URL of minutes.
-     *
-     * @throws BusinessException {@code PRODUCTION_ORDER_LINK_INVALID}; {@code PRODUCTION_ORDER_LINK_EXPIRED};
-     *         {@code PRINT_FILE_MISMATCH}; {@code NOT_FOUND} when the design has no print file
-     */
-    @Transactional(readOnly = true)
-    public DownloadLink openPrintFile(UUID id, UUID designSnapshotId, long expires, String signature) {
-        return openBundleFile(printFilePath(id, designSnapshotId), id, designSnapshotId, DesignArtifactRole.PRINT_READY,
-                expires, signature);
-    }
-
-    /**
-     * Another file of the approved bundle of one of the production order's designs - its technical spec, production
-     * instruction or preview (task 3.3) - by a link its producer was sent, checked exactly as {@link #openPrintFile}
-     * checks the print file.
-     *
-     * @throws BusinessException {@code PRODUCTION_ORDER_LINK_INVALID}; {@code PRODUCTION_ORDER_LINK_EXPIRED};
-     *         {@code PRINT_FILE_MISMATCH}; {@code NOT_FOUND} when the design holds no such file
-     */
-    @Transactional(readOnly = true)
-    public DownloadLink openDocument(UUID id, UUID designSnapshotId, DesignArtifactRole role, long expires,
-                                     String signature) {
-        return openBundleFile(documentPath(id, designSnapshotId, role), id, designSnapshotId, role, expires, signature);
-    }
-
-    private DownloadLink openBundleFile(String path, UUID id, UUID designSnapshotId, DesignArtifactRole role,
-                                        long expires, String signature) {
-        ProductionOrder production = linked(path, id, expires, signature);
-        ProductionOrder.Line line = lineOf(production, designSnapshotId);
-        FulfillmentArtifact file = checked(production, designSnapshotId, () -> designs.fulfillmentDownload(
-                designSnapshotId, line.printFileChecksum(), role));
-        log.info("Production order {}: {} of design {} handed out by link", production.code(), role,
-                designSnapshotId);
-        return new DownloadLink(file.url(), file.expiresAt());
-    }
-
-    /**
-     * One of the customer's original images of one of the production order's designs, by a link its producer was sent
-     * (kltn-docs 12 §3, FE request 2026-11-18 BE-6): checked as {@link #openPrintFile} checks the print file - the
-     * signature, the production order still open, the design one of its lines', the image still the approved one and
-     * the bundle still adding up to the line's checksum; then a presigned URL of minutes.
-     *
-     * @throws BusinessException {@code PRODUCTION_ORDER_LINK_INVALID}; {@code PRODUCTION_ORDER_LINK_EXPIRED};
-     *         {@code PRINT_FILE_MISMATCH}; {@code NOT_FOUND} when the design places no such image
-     */
-    @Transactional(readOnly = true)
-    public DownloadLink openOriginal(UUID id, UUID designSnapshotId, UUID assetId, long expires, String signature) {
-        ProductionOrder production = linked(originalPath(id, designSnapshotId, assetId), id, expires, signature);
-        ProductionOrder.Line line = lineOf(production, designSnapshotId);
-        FulfillmentAsset file = checked(production, designSnapshotId, () -> designs.assetDownload(designSnapshotId,
-                line.printFileChecksum(), assetId));
-        log.info("Production order {}: original image {} of design {} handed out by link", production.code(), assetId,
-                designSnapshotId);
-        return new DownloadLink(file.url(), file.expiresAt());
-    }
-
-    /**
-     * One of the source files frozen with one of the production order's designs (task 3.3), by a link its producer was
-     * sent: checked as {@link #openOriginal} checks an image - the signature, the production order still open, the
-     * design one of its lines', the bundle still adding up to the line's checksum and the original still the one frozen
-     * at approval; then a presigned URL of minutes.
-     *
-     * @throws BusinessException {@code PRODUCTION_ORDER_LINK_INVALID}; {@code PRODUCTION_ORDER_LINK_EXPIRED};
-     *         {@code PRINT_FILE_MISMATCH}; {@code NOT_FOUND} when the design froze no such file
-     */
-    @Transactional(readOnly = true)
-    public DownloadLink openSourceFile(UUID id, UUID designSnapshotId, UUID sourceFileId, long expires,
-                                       String signature) {
-        ProductionOrder production = linked(sourceFilePath(id, designSnapshotId, sourceFileId), id, expires,
-                signature);
-        ProductionOrder.Line line = lineOf(production, designSnapshotId);
-        FulfillmentSourceFile file = checked(production, designSnapshotId, () -> designs.sourceFileDownload(
-                designSnapshotId, line.printFileChecksum(), sourceFileId));
-        log.info("Production order {}: source file {} of design {} handed out by link", production.code(),
-                sourceFileId, designSnapshotId);
-        return new DownloadLink(file.url(), file.expiresAt());
-    }
-
-    /** The line of {@code production} printed to {@code designSnapshotId}; a link naming another design is invalid. */
-    private static ProductionOrder.Line lineOf(ProductionOrder production, UUID designSnapshotId) {
-        return production.lines().stream()
-                .filter(candidate -> designSnapshotId.equals(candidate.designSnapshotId())).findFirst()
-                .orElseThrow(() -> invalidLink("not a design of production order " + production.code()));
     }
 
     /**
@@ -768,24 +440,6 @@ public class ProductionOrderDispatch {
             }
             throw refused;
         }
-    }
-
-    private ProductionOrder linked(String path, UUID id, long expires, String signature) {
-        switch (links.verify(path, expires, signature, clock.instant())) {
-            case INVALID -> throw invalidLink("the signature does not match");
-            case EXPIRED -> throw new BusinessException(ErrorCode.PRODUCTION_ORDER_LINK_EXPIRED,
-                    "This link has expired");
-            case VALID -> {
-                // checked below
-            }
-        }
-        ProductionOrder production = productionOrders.findById(id)
-                .orElseThrow(() -> invalidLink("no production order " + id));
-        if (!production.sentAndOpen()) {
-            throw new BusinessException(ErrorCode.PRODUCTION_ORDER_LINK_EXPIRED, ("Production order %s is %s: its "
-                    + "files are no longer handed out").formatted(production.code(), production.status()));
-        }
-        return production;
     }
 
     /** The slip's presigned link, after checking the store's digest of the object is still the one sent. */
@@ -843,7 +497,7 @@ public class ProductionOrderDispatch {
      * for (Q7, Q10), measured as now - so a contract signed before the company changed carton is packed as signed, not
      * in the variant's new carton. A line whose order line names no carton (older data) falls back to the packing rule
      * chain of load planning, the variant's active carton. A SKU with no measured carton is absent. Advisory: the
-     * producer packs to the line's units per carton.
+     * goods are packed to the line's units per carton.
      */
     private Map<String, PackagingSpec.CartonSpec> cartonSizes(ProductionOrder production) {
         Map<UUID, UUID> signed = new HashMap<>();
@@ -878,7 +532,7 @@ public class ProductionOrderDispatch {
      * The volume of every carton in cubic metres (three decimals), or null when a SKU's carton has no size. Measured by
      * the carton spec of inventory (BE1), the measure the warehouse capacity board counts what is coming by, so the m³
      * the warehouse manager is told are the m³ the board adds to its incoming column - not by the packing rule chain of
-     * load planning ({@link #cartonSizes(ProductionOrder)}), which only advises the producer on the slip.
+     * load planning ({@link #cartonSizes(ProductionOrder)}), which only advises whoever packs, on the slip.
      *
      * @param cartonVolumes one carton of each SKU, m³ ({@code WarehouseOccupancy.cartonVolumesM3})
      */
@@ -899,22 +553,8 @@ public class ProductionOrderDispatch {
                 carton.heightMm());
     }
 
-    private static String contact(Producer producer) {
-        List<String> parts = new ArrayList<>();
-        for (String part : new String[] {producer.contactName(), producer.contactPhone(), producer.email()}) {
-            if (part != null && !part.isBlank()) {
-                parts.add(part);
-            }
-        }
-        return parts.isEmpty() ? null : String.join(" - ", parts);
-    }
-
     /** A staff member's name as the slip prints it: an account named on a production order exists (its foreign key). */
     private static String person(StaffUser user) {
         return user.fullName() == null || user.fullName().isBlank() ? user.username() : user.fullName();
-    }
-
-    private static BusinessException invalidLink(String why) {
-        return new BusinessException(ErrorCode.PRODUCTION_ORDER_LINK_INVALID, "This link is not valid: " + why);
     }
 }

@@ -18,8 +18,7 @@ import java.util.ResourceBundle;
 /**
  * Words and addresses the staff and invitation mail, and hands it to the {@link EmailTransport} - which provider that
  * is (Resend, SMTP, the test recorder) is configuration, not this class's concern. The purchase order mail and its
- * supplier API channel went with purchasing (4A-8); the producer's messages of a production order are
- * {@link ProductionOrderMessages}'.
+ * supplier API channel went with purchasing (4A-8).
  *
  * <p>Customer messages about an order are not here: they are rendered from templates and recorded per message by
  * {@link CustomerEmailDelivery}. What stays here is plain text, as it always was.</p>

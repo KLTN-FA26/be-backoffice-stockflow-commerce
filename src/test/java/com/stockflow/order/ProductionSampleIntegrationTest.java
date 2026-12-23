@@ -20,14 +20,12 @@ import com.stockflow.order.internal.domain.Order;
 import com.stockflow.order.internal.domain.OrderLine;
 import com.stockflow.order.internal.domain.OrderNumber;
 import com.stockflow.order.internal.domain.OrderRepository;
-import com.stockflow.order.internal.domain.Producer;
 import com.stockflow.order.internal.domain.ProductionOrder;
 import com.stockflow.order.internal.domain.ProductionOrderRepository.HistoryEntry;
 import com.stockflow.order.internal.domain.ProductionOrderStatus;
 import com.stockflow.order.internal.domain.ReprintReason;
 import com.stockflow.order.internal.domain.SampleRound;
 import com.stockflow.order.internal.domain.SampleRounds;
-import com.stockflow.order.internal.service.ProducerService;
 import com.stockflow.order.internal.service.ProductionOrderService;
 import com.stockflow.order.internal.service.ProductionSampleService;
 import com.stockflow.order.internal.service.ProductionSampleService.RoundsView;
@@ -39,6 +37,7 @@ import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.PrintSamples;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.TestPdfs;
+import com.stockflow.support.WarehousePrints;
 import com.stockflow.support.WithCurrentUser;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
@@ -73,7 +72,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * 4A-4 against the real database (kltn-docs 17 §4.3 steps 8-10, §5.3, BR-24; 13 §4.3 step 5, BR-03, BR-13; 14 BR-18):
- * the producer's acceptance with its expected completion day; the coordinator's start of mass printing when no print
+ * its acceptance with its expected completion day; the coordinator's start of mass printing when no print
  * sample is to be approved; and the print sample rounds - uploaded by the coordinator, answered once by the customer
  * who owns the production order, counted against the contract's free rounds.
  *
@@ -107,7 +106,6 @@ class ProductionSampleIntegrationTest {
 
     @Autowired ProductionOrderService productionOrders;
     @Autowired ProductionSampleService samples;
-    @Autowired ProducerService producers;
     @Autowired SalesContracts contracts;
     @Autowired OrderService orders;
     @Autowired OrderRepository orderRepository;
@@ -124,7 +122,6 @@ class ProductionSampleIntegrationTest {
     private UUID customerId;
     private UUID customerUser;
     private IssuedSku sku;
-    private Producer producer;
     private LocalDate today;
 
     @BeforeEach
@@ -140,8 +137,6 @@ class ProductionSampleIntegrationTest {
         customerId = customer("Print Sample Co");
         customerUser = PrintSamples.portalUser(jdbc, tx, entityManager, customerId);
         sku = issueSku();
-        producer = producers.register("PO-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT),
-                new Producer.Details("Sample workshop", null, null, null, Producer.Channel.PDF, 14, null));
         today = LocalDate.now(VIETNAM);
     }
 
@@ -192,6 +187,7 @@ class ProductionSampleIntegrationTest {
             jdbc.update("""
                     INSERT INTO warehouse.bin (id, level_id, location_id, code, x, y, width, length, rotation, type)
                     VALUES (?, ?, ?, 'A', 0, 0, 5, 1.2, 0, 'PALLET')""", Identifiers.newId(), level, location);
+            com.stockflow.support.WarehousePrints.everyMethod(jdbc, id);
         });
         return new Warehouse(id, code, bin);
     }
@@ -295,7 +291,7 @@ class ProductionSampleIntegrationTest {
 
     /** Drawn up for the order's batch and sent by the coordinator: SENT, a print sample wanted (BR-24). */
     private ProductionOrder sent(UUID orderId) {
-        ProductionOrder draft = productionOrders.drawUp(orderId, 1, producer.id(), coordinator);
+        ProductionOrder draft = productionOrders.drawUp(orderId, 1, ProductionOrderService.WorkshopChoice.NONE, coordinator);
         return productionOrders.send(draft.id(), draft.version(), coordinator);
     }
 
@@ -335,13 +331,13 @@ class ProductionSampleIntegrationTest {
     // ---- scenarios --------------------------------------------------------------------------------------------------
 
     @Test
-    @DisplayName("17 §4.3 steps 8, 10: accepted with the producer's day; started by hand only with no sample (BR-24)")
+    @DisplayName("17 §4.3 steps 8, 10: accepted with its expected day; started by hand only with no sample (BR-24)")
     void acceptedAndStartedByHand() {
         UUID orderId = confirmedOrder(null);
         ProductionOrder sent = sent(orderId);
         assertThat(sent.sampleApprovalRequired()).as("a SKU never produced wants a sample").isTrue();
         assertThatThrownBy(() -> productionOrders.expectCompletion(sent.id(), sent.version(), today.plusDays(9)))
-                .as("no day before the producer accepted").extracting(ProductionSampleIntegrationTest::code)
+                .as("no day before it was accepted").extracting(ProductionSampleIntegrationTest::code)
                 .isEqualTo(ErrorCode.PRODUCTION_ORDER_STATUS_INVALID);
 
         ProductionOrder accepted = productionOrders.accept(sent.id(), sent.version(), today.plusDays(14), null, coordinator);
@@ -370,11 +366,11 @@ class ProductionSampleIntegrationTest {
                 .isEqualTo(ErrorCode.PRODUCTION_ORDER_SAMPLE_REQUIRED);
         assertThat(reread(moved.id()).status()).isEqualTo(ProductionOrderStatus.ACCEPTED);
 
-        // Waived: the coordinator starts it when the producer says so, with a new day.
+        // Waived: the coordinator starts it by hand, with a new day.
         UUID otherOrder = confirmedOrder(null);
-        ProductionOrder draft = productionOrders.drawUp(otherOrder, 1, producer.id(), coordinator);
+        ProductionOrder draft = productionOrders.drawUp(otherOrder, 1, ProductionOrderService.WorkshopChoice.NONE, coordinator);
         ProductionOrder waived = productionOrders.edit(draft.id(), draft.version(), new ProductionOrder.Draft(
-                draft.producerId(), draft.needByDate(), null, false, "A re-run of a tested design", null));
+                draft.needByDate(), null, false, "A re-run of a tested design", null));
         ProductionOrder sentWaived = productionOrders.send(waived.id(), waived.version(), coordinator);
         assertThatThrownBy(() -> samples.open(sentWaived.id(), null, null, PrintSamples.photos(1), coordinator))
                 .extracting(ProductionSampleIntegrationTest::code)
@@ -449,7 +445,7 @@ class ProductionSampleIntegrationTest {
         assertThat(printingStartedAt(orderId)).as("4A-6, BR-11: printing started recorded on the sales order")
                 .isEqualTo(java.sql.Timestamp.from(printing.productionStartedAt()));
         assertThat(events.stream(ProductionOrderSampleApproved.class))
-                .as("B31: the producer is told to print the batch").singleElement()
+                .as("B31: the batch is to be printed").singleElement()
                 .satisfies(e -> {
                     assertThat(e.productionOrderId()).isEqualTo(accepted.id());
                     assertThat(e.code()).isEqualTo(accepted.code());
@@ -498,7 +494,7 @@ class ProductionSampleIntegrationTest {
                 .isEqualTo(ErrorCode.VALIDATION_FAILED);
         RoundsView defect = samples.open(accepted.id(), ReprintReason.PRINT_DEFECT, null, PrintSamples.photos(1),
                 coordinator);
-        assertThat(defect.allowance().counted()).as("the producer's defect is not the customer's round").isEqualTo(1);
+        assertThat(defect.allowance().counted()).as("a printing defect is not the customer's round").isEqualTo(1);
         assertThat(defect.allowance().exceeded()).isFalse();
         RoundsView photographed = samples.physicalSampleSent(accepted.id(), waiting(defect), today);
         assertThat(photographed.rounds().latest().orElseThrow().physicalSampleSentOn()).isEqualTo(today);
@@ -555,10 +551,10 @@ class ProductionSampleIntegrationTest {
         assertThatThrownBy(() -> tx.executeWithoutResult(s -> {
             jdbc.update(insertRound, roundId, sent.id(), 1, null, coordinator);
             jdbc.update(insertMedia, Identifiers.newId(), roundId, "print-samples/x/" + roundId + ".jpg", coordinator);
-        })).as("round 1 before the producer accepted").hasMessageContaining("accepted");
+        })).as("round 1 before it was accepted").hasMessageContaining("accepted");
         assertThatThrownBy(() -> sql("""
                 UPDATE ordering.production_order SET status = 'ACCEPTED', version = version + 1 WHERE id = ?""",
-                sent.id())).as("accepted without the producer's day").hasMessageContaining("ck_production_order_accepted");
+                sent.id())).as("accepted without its expected day").hasMessageContaining("ck_production_order_accepted");
         assertThatThrownBy(() -> sql("""
                 UPDATE ordering.production_order SET status = 'IN_PRODUCTION', production_started_at = NOW()
                  WHERE id = ?""", sent.id())).as("BR-24: from SENT with a sample to approve")
@@ -632,13 +628,13 @@ class ProductionSampleIntegrationTest {
     void theQueueIsTouchedLastFirst() throws Exception {
         ProductionOrder older = accepted(confirmedOrder(null));
         ProductionOrder newer = accepted(confirmedOrder(null));
-        java.util.function.Supplier<List<UUID>> all = () -> samples.queue(null, null, customerId, 0, 20).items()
+        java.util.function.Supplier<List<UUID>> all = () -> samples.queue(null, customerId, 0, 20).items()
                 .stream().map(item -> item.order().id()).toList();
         assertThat(all.get()).as("the one accepted last").first().isEqualTo(newer.id());
 
         RoundsView opened = samples.open(older.id(), null, null, PrintSamples.photos(1), coordinator);
         assertThat(all.get()).as("a round opened on the older one").first().isEqualTo(older.id());
-        assertThat(samples.queue(ProductionSampleService.QueueState.AWAITING_CUSTOMER, null, customerId, 0, 20)
+        assertThat(samples.queue(ProductionSampleService.QueueState.AWAITING_CUSTOMER, customerId, 0, 20)
                 .items()).first().satisfies(item -> assertThat(item.order().id()).isEqualTo(older.id()));
 
         samples.open(newer.id(), null, null, PrintSamples.photos(1), coordinator);
@@ -659,7 +655,7 @@ class ProductionSampleIntegrationTest {
         assertThat(accepted.lines()).hasSize(2);
         UUID cupLine = accepted.lines().stream().filter(l -> l.sku().equals(sku.sku())).findFirst().orElseThrow().id();
         UUID lidLine = accepted.lines().stream().filter(l -> l.sku().equals(lid.sku())).findFirst().orElseThrow().id();
-        assertThat(samples.queue(ProductionSampleService.QueueState.NEEDS_ROUND, null, customerId, 0, 20).items())
+        assertThat(samples.queue(ProductionSampleService.QueueState.NEEDS_ROUND, customerId, 0, 20).items())
                 .extracting(item -> item.order().id()).contains(accepted.id());
         assertThatThrownBy(() -> samples.open(accepted.id(), null, null, PrintSamples.photos(1), coordinator))
                 .as("a photo of a two-SKU order names its SKU").extracting(ProductionSampleIntegrationTest::code)
@@ -673,13 +669,13 @@ class ProductionSampleIntegrationTest {
         assertThat(events.stream(SampleRoundChanged.class).filter(e -> e.roundId().equals(round)))
                 .extracting(SampleRoundChanged::change).contains(SampleRoundChanged.OPENED);
         // Audit P1: the lid has no photo yet - the round waits for the coordinator, not only for the customer.
-        assertThat(samples.queue(ProductionSampleService.QueueState.NEEDS_MEDIA, null, customerId, 0, 20)
+        assertThat(samples.queue(ProductionSampleService.QueueState.NEEDS_MEDIA, customerId, 0, 20)
                 .items()).filteredOn(item -> item.order().id().equals(accepted.id())).singleElement()
                 .satisfies(item -> {
                     assertThat(item.latest().id()).isEqualTo(round);
                     assertThat(item.daysWaiting()).isZero();
                 });
-        assertThat(samples.queue(ProductionSampleService.QueueState.AWAITING_CUSTOMER, null, customerId, 0, 20)
+        assertThat(samples.queue(ProductionSampleService.QueueState.AWAITING_CUSTOMER, customerId, 0, 20)
                 .items()).as("not awaiting the customer while a SKU has nothing to show")
                 .noneMatch(item -> item.order().id().equals(accepted.id()));
 
@@ -691,10 +687,10 @@ class ProductionSampleIntegrationTest {
         assertThat(events.stream(SampleRoundChanged.class).filter(e -> e.roundId().equals(round)))
                 .extracting(SampleRoundChanged::change).as("more photos tell the customer")
                 .contains(SampleRoundChanged.MEDIA_ADDED);
-        assertThat(samples.queue(ProductionSampleService.QueueState.AWAITING_CUSTOMER, null, customerId, 0, 20)
+        assertThat(samples.queue(ProductionSampleService.QueueState.AWAITING_CUSTOMER, customerId, 0, 20)
                 .items()).as("every SKU shown now: the customer's turn")
                 .anyMatch(item -> item.order().id().equals(accepted.id()));
-        assertThat(samples.queue(ProductionSampleService.QueueState.NEEDS_MEDIA, null, customerId, 0, 20)
+        assertThat(samples.queue(ProductionSampleService.QueueState.NEEDS_MEDIA, customerId, 0, 20)
                 .items()).noneMatch(item -> item.order().id().equals(accepted.id()));
 
         // The reminder: a round waiting past the allowed days, once a day.
@@ -750,7 +746,7 @@ class ProductionSampleIntegrationTest {
                 .containsExactlyInAnyOrder(sku.sku() + ":APPROVED:-", lid.sku() + ":REPRINT_REQUESTED:Darker blue");
         assertThat(jdbc.queryForObject("SELECT result FROM ordering.production_order_sample_round WHERE id = ?",
                 String.class, round)).as("closed: a SKU sent back").isEqualTo("REPRINT_REQUESTED");
-        assertThat(samples.queue(ProductionSampleService.QueueState.REPRINT_REQUESTED, null, customerId, 0, 20)
+        assertThat(samples.queue(ProductionSampleService.QueueState.REPRINT_REQUESTED, customerId, 0, 20)
                 .items()).extracting(item -> item.order().id()).contains(accepted.id());
 
         assertThatThrownBy(() -> samples.open(accepted.id(), ReprintReason.CUSTOMER_CHANGE, null,

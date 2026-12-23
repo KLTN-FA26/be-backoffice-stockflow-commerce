@@ -10,6 +10,7 @@ import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.DemoData;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
+import com.stockflow.support.PresigningStorage;
 import com.stockflow.support.RedisContainer;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.SalesOwners;
@@ -40,13 +41,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * every case, and why the warehouse cannot be changed now; a change from one warehouse to another publishes
  * {@link OrderShippingWarehouseChanged} once, the first choice and the same warehouse again nothing.
  *
- * <p>Annotated as {@code ProductionOrderFileLinksSecurityIntegrationTest} is, so the two share one application context;
- * the orders, producer and production orders are {@link ProductionOrderDispatchFixtures}'.</p>
+ * <p>Annotated as {@code ProductionOrderDispatchSecurityIntegrationTest} is, so the two share one application context;
+ * the orders and production orders are {@link ProductionOrderDispatchFixtures}'.</p>
  */
 @IntegrationTest
 @AutoConfigureMockMvc
-@Import({PostgresContainer.class, RedisContainer.class,
-        ProductionOrderFileLinksSecurityIntegrationTest.PresigningStorageConfig.class})
+@Import({PostgresContainer.class, RedisContainer.class, PresigningStorage.Config.class})
 @TestPropertySource(properties = {"stockflow.security.enabled=true", "stockflow.upload-inspection.enabled=false",
         "stockflow.notification.email.customer.enabled=false"})
 @RecordApplicationEvents
@@ -108,10 +108,10 @@ class ShippingWarehouseOptionsIntegrationTest extends ProductionOrderDispatchFix
     }
 
     @Test
-    @DisplayName("W-1 changeLock PRODUCTION_ORDER_SENT: a production order of the order sent to its producer locks the "
+    @DisplayName("W-1 changeLock PRODUCTION_ORDER_SENT: a production order of the order sent locks the "
             + "warehouse it delivers to")
     void changeLockProductionOrderSent() throws Exception {
-        UUID orderId = sent(producer).salesOrderId();
+        UUID orderId = sent().salesOrderId();
         assertThat(options(Role.SALES_STAFF, new SalesOwners(context).salesperson(), orderId).path("changeLock")
                 .asText()).isEqualTo("PRODUCTION_ORDER_SENT");
     }

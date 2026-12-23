@@ -23,12 +23,13 @@ import java.util.UUID;
  * The Production Coordinator's step before costing (owner decision 20/12, replacing the route lock of 18/12): they
  * confirm the delivery schedule can be met, with an optional note, or return the request to Sales
  * ({@link PricingRequestService#returnToSales}). Nothing is chosen, marked or locked: which plant is free is a fact of
- * the moment only the coordinator knows, and the base price must not depend on it. The warehouse and each production
- * order's producer are chosen once the order is confirmed ({@code ShippingWarehouseService},
- * {@code ProductionOrderService}).
+ * the moment only the coordinator knows, and the base price must not depend on it. The warehouse is
+ * chosen once the order is confirmed ({@code ShippingWarehouseService}).
  *
- * <p>Confirming is refused while a line's print method is printed by no ACTIVE producer
- * ({@code PRICING_REQUEST_NO_PRODUCER}; {@link PrintingProducers}): the coordinator then returns it to Sales. At the end,
+ * <p>Confirming is refused while no single ACTIVE warehouse prints every line - the whole order is printed in one
+ * (owner 22/12)
+ * ({@code PRICING_REQUEST_NO_WAREHOUSE}; {@link PrintingWarehouses}): the coordinator then returns it to Sales, who
+ * split it. At the end,
  * in the same transaction, the costs of an identical earlier request are reused (D13, {@link PricingCostReuse}). Lock
  * order: the request's row, then the sheets it writes.</p>
  */
@@ -45,13 +46,13 @@ public class PricingFeasibilityService {
     private final PricingRequestService requestService;
     private final PricingRequestQueries queries;
     private final PricingCostReuse reuse;
-    private final PrintingProducers printing;
+    private final PrintingWarehouses printing;
     private final MarginPolicyReader policies;
     private final ApplicationEventPublisher events;
     private final Clock clock;
 
     PricingFeasibilityService(PricingRequestRepository requests, PricingRequestService requestService,
-                              PricingRequestQueries queries, PricingCostReuse reuse, PrintingProducers printing,
+                              PricingRequestQueries queries, PricingCostReuse reuse, PrintingWarehouses printing,
                               MarginPolicyReader policies, ApplicationEventPublisher events, Clock clock) {
         this.requests = requests;
         this.requestService = requestService;
@@ -68,7 +69,7 @@ public class PricingFeasibilityService {
      * are in force and reused.
      *
      * @throws com.stockflow.common.error.BusinessException {@code PRICING_REQUEST_NOT_FOUND}, {@code OPTIMISTIC_LOCK},
-     *         {@code PRICING_REQUEST_STATE_INVALID}, {@code PRICING_REQUEST_NO_PRODUCER}, {@code VALIDATION_FAILED}
+     *         {@code PRICING_REQUEST_STATE_INVALID}, {@code PRICING_REQUEST_NO_WAREHOUSE}, {@code VALIDATION_FAILED}
      */
     @Transactional
     public PricingRequestViews.Detail confirm(CurrentUser user, UUID id, Confirm command) {

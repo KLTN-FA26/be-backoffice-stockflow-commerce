@@ -44,8 +44,7 @@ import java.util.function.Function;
 /**
  * Sends again the customer messages whose last attempt failed in a way worth retrying, once their back-off has passed.
  *
- * <p>The same shape as {@link ProductionOrderMailRetry} (and the purchase order retry before it, 4A-8): the
- * incomplete publications of {@link OrderNotificationListener}'s, {@link ReturnNotificationListener}'s and
+ * <p>The incomplete publications of {@link OrderNotificationListener}'s, {@link ReturnNotificationListener}'s and
  * {@link EInvoiceIssuedNotificationListener}'s and {@link EInvoiceErrorNoticeNotificationListener}'s handlers are
  * read a bounded page at a time
  * ({@link PendingPublicationReader}) and

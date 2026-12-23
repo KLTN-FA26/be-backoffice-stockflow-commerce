@@ -9,7 +9,8 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * Goods receipts against production orders (4A-5, kltn-docs 03 §4.1): {@link #createForProductionOrder}, then
+ * Goods receipts against production orders (4A-5, kltn-docs 03 §4.1): {@link #handOver} by the production coordinator
+ * - or, until the warehouse app moves to handovers, {@link #createForProductionOrder} by the warehouse - then
  * {@link #replaceLines}, {@link #confirm} or {@link #cancel} - whole cartons of each production order line's standard
  * count, the production order's code as the lot, nothing over what is ordered. There is no quality check at the
  * warehouse (kltn-docs 03 BR-07): a confirmed receipt goes straight to putaway.
@@ -25,8 +26,19 @@ import java.util.UUID;
  */
 public interface GoodsReceipts {
 
-    /** 4A-5: goods delivered by a producer against one production order (kltn-docs 03 §4.1 step 1). */
+    /** 4A-5: printed goods received against one production order (kltn-docs 03 §4.1 step 1). */
     record CreateForProductionOrder(UUID productionOrderId, String deliveryNote, String note) {
+    }
+
+    /** Finished cartons the production coordinator hands over to the warehouse, by production order line. */
+    record HandOver(UUID productionOrderId, List<HandedOver> lines, String note) {
+    }
+
+    record HandedOver(UUID productionOrderLineId, int cartons) {
+    }
+
+    /** A line handed over, and what the warehouse has counted of it on this receipt so far. */
+    record HandoverLineView(UUID productionOrderLineId, String sku, int handedOverCartons, int countedCartons) {
     }
 
     /**
@@ -106,26 +118,28 @@ public interface GoodsReceipts {
     }
 
     /**
-     * The names next to the ids are for display (SCRUM-464); a name is null when its row is gone. {@code productionOrder*},
-     * {@code producer*}: the production order of a PRODUCTION receipt (4A-5).
+     * The names next to the ids are for display (SCRUM-464); a name is null when its row is gone. {@code productionOrder*}:
+     * the production order of a PRODUCTION receipt (4A-5), and {@code workshop*} the workshop that printed it. {@code
+     * handover}: the lines handed over, the most the warehouse counts; empty on a receipt started without a handover.
      */
     record ReceiptView(UUID id, String number, UUID warehouseId, String warehouseCode, String warehouseName,
                        GoodsReceiptStatus status, String deliveryNote, String note, Instant receivedAt,
                        UUID receivedBy, String receivedByName, Instant confirmedAt, UUID confirmedBy,
                        String confirmedByName, Instant closedAt, List<LineView> lines,
                        GoodsReceiptType receiptType, UUID productionOrderId, String productionOrderCode,
-                       String productionOrderStatus, UUID producerId, String producerName) {
+                       String productionOrderStatus, List<HandoverLineView> handover, UUID workshopId,
+                       String workshopCode, String workshopName) {
     }
 
     /**
-     * {@code receiptType}, {@code productionOrder*}, {@code producerName}: 4A-5. {@code cartons}: the cartons labelled on
+     * {@code receiptType}, {@code productionOrder*}: 4A-5. {@code cartons}: the cartons labelled on
      * it, voided ones left out (#526).
      */
     record Row(UUID id, String number, UUID warehouseId, String warehouseCode, String warehouseName,
                GoodsReceiptStatus status, String deliveryNote, Instant receivedAt, UUID receivedBy,
                String receivedByName, Instant confirmedAt, UUID confirmedBy, String confirmedByName,
                Instant closedAt, GoodsReceiptType receiptType, UUID productionOrderId, String productionOrderCode,
-               String producerName, int cartons) {
+               int cartons, int handedOverCartons, UUID workshopId, String workshopCode, String workshopName) {
     }
 
     /**
@@ -138,6 +152,25 @@ public interface GoodsReceipts {
      *         not assigned to
      */
     ReceiptView createForProductionOrder(CreateForProductionOrder command, UUID userId);
+
+    /**
+     * The coordinator hands finished cartons over: a DRAFT receipt for the warehouse to count, that says how many of
+     * each line came. Never more than the production order still has to make; the figures are not changed afterwards -
+     * a wrong handover is withdrawn, or cancelled by the warehouse, and made again.
+     *
+     * @throws com.stockflow.common.error.BusinessException as {@link #createForProductionOrder};
+     *         {@code HANDOVER_EXCEEDS_PRODUCTION_ORDER}, {@code RECEIPT_LINE_NOT_ON_PRODUCTION_ORDER},
+     *         {@code DUPLICATE_RECEIPT_LINE} or {@code VALIDATION_FAILED}, naming every line at fault
+     */
+    ReceiptView handOver(HandOver command, UUID userId);
+
+    /**
+     * The coordinator takes a handover back before the warehouse counts a line of it.
+     *
+     * @throws com.stockflow.common.error.BusinessException {@code GOODS_RECEIPT_NOT_FOUND} for a receipt that is no
+     *         handover; {@code INVALID_RECEIPT_TRANSITION} once settled; {@code HANDOVER_COUNTING_STARTED}
+     */
+    ReceiptView withdrawHandover(UUID receiptId);
 
     /**
      * Replace the whole count of a DRAFT production receipt, and label, recount or void each line's cartons to match it

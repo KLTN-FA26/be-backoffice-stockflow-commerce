@@ -68,8 +68,8 @@ import java.util.stream.Collectors;
  * only because status history written before that change carries them.</p>
  *
  * <p><b>Waiting for stock</b> (4A-6, 17 §4.2 step 5, §5.1, BR-04). An order of a contract whose next delivery batch is
- * short at its shipping warehouse waits {@link #AWAITING_STOCK} once a production order for that batch is sent to a
- * producer. READY_TO_FULFILL keeps meaning "released" here ({@code ck_order_release_status}, fulfillment opens a task
+ * short at its shipping warehouse waits {@link #AWAITING_STOCK} once a production order for that batch is
+ * sent. READY_TO_FULFILL keeps meaning "released" here ({@code ck_order_release_status}, fulfillment opens a task
  * only for it), so the order leaves AWAITING_STOCK when it is released with every carton held, as a CONFIRMED order
  * does - not the moment the last carton is put away.</p>
  *
@@ -116,8 +116,8 @@ public enum OrderStatus {
 
     /**
      * 4A-6 (kltn-docs 17 §4.2 step 5, §4.4 step 15, §5.1 "Awaiting Stock", BR-04): an order of a contract short of
-     * finished goods for its next delivery batch at its shipping warehouse, with a production order for that batch sent
-     * to a producer. What is available there is held for it and topped up as goods are put away; it is released once
+     * finished goods for its next delivery batch at its shipping warehouse, with a production order for that batch
+     * sent. What is available there is held for it and topped up as goods are put away; it is released once
      * every carton of its next delivery batch is held (4B-8 releases batch by batch). The customer sees "Đang chờ hàng"
      * (17 §5.2).
      */

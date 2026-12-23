@@ -63,10 +63,10 @@ class OrderProgressStepsTest {
     private static final OrderBatchProgress.Payment DUE_ON_SIGNING = new OrderBatchProgress.Payment(1, 0, true,
             LocalDate.parse("2026-12-03"), null);
 
-    private static OrderBatchProgress.Production production(int orders, int drafts, int atProducer, int atDock,
+    private static OrderBatchProgress.Production production(int orders, int drafts, int inPrinting, int atDock,
                                                             int finished, int closedShort, Instant arrived,
                                                             Instant dockSince, Instant receivedInFull) {
-        return new OrderBatchProgress.Production(orders, drafts, atProducer, atDock, finished, closedShort, "PO-1",
+        return new OrderBatchProgress.Production(orders, drafts, inPrinting, atDock, finished, closedShort, "PO-1",
                 at(3), NEED_BY, LocalDate.parse("2026-12-08"), 40, 0, arrived, dockSince, receivedInFull);
     }
 
@@ -201,10 +201,10 @@ class OrderProgressStepsTest {
                 O.confirmed(), B.awaitingStock().state("READY").held(40), List.of(), List.of(),
                 Key.PRODUCTION, is(State.SKIPPED), Key.RECEIVING, is(State.SKIPPED), Key.PICKING, is(State.TODO)));
         // #2: several production orders.
-        rows.add(row("two production orders, one received and one at its producer: the producer holds it",
+        rows.add(row("two production orders, one received and one in printing: the warehouse holds it",
                 O.confirmed().status("AWAITING_STOCK", true), B.awaitingStock().held(20)
                         .production(production(2, 0, 1, 0, 1, 0, null, null, null)), List.of(), List.of(),
-                Key.PRODUCTION, current(Party.PRODUCER), Key.RECEIVING, is(State.TODO)));
+                Key.PRODUCTION, current(Party.WAREHOUSE), Key.RECEIVING, is(State.TODO)));
         rows.add(row("one sent, one still a draft: the coordinator, who has a draft to send",
                 O.confirmed().status("AWAITING_STOCK", true),
                 B.awaitingStock().production(production(2, 1, 1, 0, 0, 0, null, null, null)), List.of(), List.of(),
@@ -214,11 +214,11 @@ class OrderProgressStepsTest {
                 B.awaitingStock().held(20).production(production(2, 0, 0, 1, 1, 0, at(12), at(12), null)),
                 List.of(), List.of(),
                 Key.PRODUCTION, is(State.DONE), Key.RECEIVING, current(Party.WAREHOUSE)));
-        rows.add(row("several receipts: received in part, nothing at the dock - the producer still owes the rest",
+        rows.add(row("several receipts: received in part, nothing at the dock - the warehouse still prints the rest",
                 O.confirmed().status("AWAITING_STOCK", true),
                 B.awaitingStock().held(20).production(production(1, 0, 1, 0, 0, 0, null, null, null)), List.of(),
                 List.of(),
-                Key.PRODUCTION, current(Party.PRODUCER), Key.RECEIVING, is(State.TODO)));
+                Key.PRODUCTION, current(Party.WAREHOUSE), Key.RECEIVING, is(State.TODO)));
         // #3: closed short.
         rows.add(row("closed short, nothing replaces it: the coordinator again, nothing received in full",
                 O.confirmed().status("AWAITING_STOCK", true),
@@ -226,11 +226,11 @@ class OrderProgressStepsTest {
                 List.of(), List.of(),
                 Key.PRODUCTION, current(Party.PRODUCTION_COORDINATOR, OrderProgressSteps.PRODUCTION_CLOSED_SHORT),
                 Key.RECEIVING, is(State.TODO)));
-        rows.add(row("closed short and redrawn: the new one is at its producer",
+        rows.add(row("closed short and redrawn: the new one is in printing",
                 O.confirmed().status("AWAITING_STOCK", true),
                 B.awaitingStock().held(30).production(production(2, 0, 1, 0, 1, 1, null, null, null)), List.of(),
                 List.of(),
-                Key.PRODUCTION, current(Party.PRODUCER), Key.RECEIVING, is(State.TODO)));
+                Key.PRODUCTION, current(Party.WAREHOUSE), Key.RECEIVING, is(State.TODO)));
         rows.add(row("closed short but the stock covers the rest: received",
                 O.confirmed(), B.awaitingStock().state("READY").held(40)
                         .production(production(1, 0, 0, 0, 1, 1, at(10), null, at(11))), List.of(), List.of(),
@@ -270,10 +270,10 @@ class OrderProgressStepsTest {
                 O.confirmed().hold("ADDRESS"), B.inDelivery().state("READY"), List.of(CHECKED),
                 List.of(boarded(DRIVER_B, "Tài xế B")),
                 Key.DEPARTED, current(Party.SALES, "HOLD_ADDRESS")));
-        rows.add(row("held while the producer makes the goods: the producer goes on",
+        rows.add(row("held while the goods are printed: the printing goes on",
                 O.confirmed().hold("CUSTOMER"), B.awaitingStock().production(production(1, 0, 1, 0, 0, 0, null,
                         null, null)), List.of(), List.of(),
-                Key.PRODUCTION, current(Party.PRODUCER, "HOLD_CUSTOMER")));
+                Key.PRODUCTION, current(Party.WAREHOUSE, "HOLD_CUSTOMER")));
         rows.add(row("held after its goods left: nothing of this batch is stopped",
                 O.confirmed().hold("OTHER"), B.inDelivery(), List.of(CHECKED),
                 List.of(onTheWay(DRIVER_A, "Tài xế A", false)),
@@ -396,7 +396,7 @@ class OrderProgressStepsTest {
     }
 
     @Test
-    @DisplayName("a hold's step waits since the hold; the producer's step since it was sent, by its expected day")
+    @DisplayName("a hold's step waits since the hold; the printing's step since it was sent, by its expected day")
     void moments() {
         OrderBatchProgress.Batch b = B.awaitingStock().build();
         Step held = step(OrderProgressSteps.of(O.confirmed().hold("CREDIT").build(b), b, List.of(), List.of()),
@@ -405,10 +405,10 @@ class OrderProgressStepsTest {
 
         OrderBatchProgress.Batch making = B.awaitingStock().production(production(1, 0, 1, 0, 0, 0, null, null,
                 null)).build();
-        Step producer = step(OrderProgressSteps.of(O.confirmed().build(making), making, List.of(), List.of()),
+        Step printing = step(OrderProgressSteps.of(O.confirmed().build(making), making, List.of(), List.of()),
                 Key.PRODUCTION);
-        assertThat(producer.at()).isEqualTo(at(3));
-        assertThat(producer.expectedAt()).isEqualTo(LocalDate.parse("2026-12-08"));
+        assertThat(printing.at()).isEqualTo(at(3));
+        assertThat(printing.expectedAt()).isEqualTo(LocalDate.parse("2026-12-08"));
     }
 
     @Test

@@ -74,7 +74,7 @@ public record WarehouseFloor(
     /**
      * A production order on its way to this warehouse.
      *
-     * @param reason          LATE (past its need-by day), PRODUCER_OVERDUE (past the producer's day), AT_RISK,
+     * @param reason          LATE (past its need-by day), PRINTING_OVERDUE (past the expected day), AT_RISK,
      *                        DUE_SOON: the follow-up rules of the production order screens
      * @param daysLate        days past the day it was due; null when not late
      * @param cartons         cartons ordered

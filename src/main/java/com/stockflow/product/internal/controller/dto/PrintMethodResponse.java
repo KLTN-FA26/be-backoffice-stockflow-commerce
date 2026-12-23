@@ -8,7 +8,7 @@ import java.util.UUID;
 
 /**
  * A print method with its matrix and its usage. {@code usage.designs}, {@code usage.pendingReviews} and
- * {@code usage.producers} are null while the module that knows them does not answer: unknown, not 0.
+ * {@code usage.warehouses} are null while the module that knows them does not answer: unknown, not 0.
  */
 public record PrintMethodResponse(
         UUID id,
@@ -50,6 +50,6 @@ public record PrintMethodResponse(
     }
 
     /** @param variants the variants whose active template offers the method */
-    public record Usage(long variants, Long designs, Long pendingReviews, Long producers) {
+    public record Usage(long variants, Long designs, Long pendingReviews, Long warehouses) {
     }
 }

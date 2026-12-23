@@ -23,11 +23,9 @@ import com.stockflow.order.internal.domain.Order;
 import com.stockflow.order.internal.domain.OrderLine;
 import com.stockflow.order.internal.domain.OrderNumber;
 import com.stockflow.order.internal.domain.OrderRepository;
-import com.stockflow.order.internal.domain.Producer;
 import com.stockflow.order.internal.domain.ProductionOrder;
 import com.stockflow.order.internal.domain.ProductionOrderRepository.HistoryEntry;
 import com.stockflow.order.internal.domain.ProductionOrderStatus;
-import com.stockflow.order.internal.service.ProducerService;
 import com.stockflow.order.internal.service.ProductionOrderService;
 import com.stockflow.order.internal.repository.ProductionOrderTouch;
 import com.stockflow.order.internal.service.ProductionScheduleService;
@@ -50,6 +48,7 @@ import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.PrintSamples;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.TestPdfs;
+import com.stockflow.support.WarehousePrints;
 import com.stockflow.support.WithCurrentUser;
 import com.stockflow.warehouse.api.PutawayTaskView;
 import com.stockflow.warehouse.api.PutawayTasks;
@@ -134,7 +133,6 @@ class ProductionReceiptIntegrationTest {
     @Autowired ProductionScheduleService schedule;
     @Autowired ProductionOrderTouch productionOrderTouch;
     @Autowired GoodsReceiptTouch goodsReceiptTouch;
-    @Autowired ProducerService producers;
     @Autowired SalesContracts contracts;
     @Autowired OrderService orders;
     @Autowired OrderRepository orderRepository;
@@ -152,15 +150,13 @@ class ProductionReceiptIntegrationTest {
     private UUID clerk;
     private UUID customerId;
     private IssuedSku sku;
-    private Producer producer;
     private LocalDate today;
 
     @BeforeEach
     void setUp() throws Exception {
-        if (a == null || !exists(a) || !exists(b)) {
-            a = warehouse();
-            b = warehouse();
-        }
+        // Warehouses of each test's own: what is listed at one is what that test made.
+        a = warehouse();
+        b = warehouse();
         UUID salesUser = tx.execute(s -> ReferenceRows.user(entityManager));
         sales = new CurrentUser(salesUser, "sales-" + salesUser, Set.of(Role.SALES_STAFF), Set.of(), DataScope.ALL,
                 Set.of(), Set.of());
@@ -180,17 +176,10 @@ class ProductionReceiptIntegrationTest {
                     Identifiers.newId(), customerId);
         });
         sku = issueSku();
-        producer = producers.register("PR-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT),
-                new Producer.Details("Receiving test workshop", null, null, null, Producer.Channel.PDF, 14, null));
         today = LocalDate.now(VIETNAM);
     }
 
     // ---- fixtures ---------------------------------------------------------------------------------------------------
-
-    private boolean exists(Warehouse warehouse) {
-        return jdbc.queryForObject("SELECT count(*) FROM warehouse.warehouse WHERE id = ?", Long.class,
-                warehouse.id()) == 1;
-    }
 
     /** An active warehouse with a RECEIVING area and one active, pickable bin that takes putaways. */
     private Warehouse warehouse() {
@@ -233,6 +222,7 @@ class ProductionReceiptIntegrationTest {
             jdbc.update("""
                     INSERT INTO warehouse.bin (id, level_id, location_id, code, x, y, width, length, rotation, type)
                     VALUES (?, ?, ?, 'A', 0, 0, 5, 1.2, 0, 'PALLET')""", Identifiers.newId(), level, location);
+            com.stockflow.support.WarehousePrints.everyMethod(jdbc, id);
         });
         return new Warehouse(id, code, receivingArea, bin);
     }
@@ -318,16 +308,16 @@ class ProductionReceiptIntegrationTest {
 
     /** Drawn up for {@code batch} and sent by the coordinator: SENT, a print sample to approve first. */
     private ProductionOrder sentWithSample(UUID orderId, int batch) {
-        ProductionOrder draft = productionOrders.drawUp(orderId, batch, producer.id(), coordinator);
+        ProductionOrder draft = productionOrders.drawUp(orderId, batch, ProductionOrderService.WorkshopChoice.NONE, coordinator);
         assertThat(draft.sampleApprovalRequired()).as("BR-24: a SKU never produced wants a sample").isTrue();
         return productionOrders.send(draft.id(), draft.version(), coordinator);
     }
 
     /** As {@link #sentWithSample}, the sample waived with a reason: goods can be received while it is SENT. */
     private ProductionOrder sentWithoutSample(UUID orderId, int batch) {
-        ProductionOrder draft = productionOrders.drawUp(orderId, batch, producer.id(), coordinator);
+        ProductionOrder draft = productionOrders.drawUp(orderId, batch, ProductionOrderService.WorkshopChoice.NONE, coordinator);
         ProductionOrder waived = productionOrders.edit(draft.id(), draft.version(), new ProductionOrder.Draft(
-                draft.producerId(), draft.needByDate(), draft.note(), false,
+                draft.needByDate(), draft.note(), false,
                 "The customer approved the same print on paper", null));
         ProductionOrder sent = productionOrders.send(waived.id(), waived.version(), coordinator);
         assertThat(sent.status()).isEqualTo(ProductionOrderStatus.SENT);
@@ -409,8 +399,6 @@ class ProductionReceiptIntegrationTest {
         assertThat(receipt.productionOrderId()).isEqualTo(production.id());
         assertThat(receipt.productionOrderCode()).isEqualTo(production.code());
         assertThat(receipt.productionOrderStatus()).isEqualTo("SENT");
-        assertThat(receipt.producerId()).isEqualTo(producer.id());
-        assertThat(receipt.producerName()).isEqualTo("Receiving test workshop");
         assertThat(receipt.warehouseId()).as("BR-01: at the warehouse it is received at").isEqualTo(a.id());
         assertThat(receipt.number()).matches("GR-\\d{8}-\\d{4,}");
         assertThat(receipt.lines()).isEmpty();
@@ -426,7 +414,6 @@ class ProductionReceiptIntegrationTest {
                     assertThat(row.id()).isEqualTo(receipt.id());
                     assertThat(row.receiptType()).isEqualTo(GoodsReceiptType.PRODUCTION);
                     assertThat(row.productionOrderCode()).isEqualTo(production.code());
-                    assertThat(row.producerName()).isEqualTo("Receiving test workshop");
                 });
         assertThat(receipts.list(null, a.id(), null, null, null, null, GoodsReceiptType.PRODUCTION, 0,
                 100, null).items()).extracting(GoodsReceipts.Row::id).contains(receipt.id());
@@ -445,7 +432,7 @@ class ProductionReceiptIntegrationTest {
                 .hasMessageContaining("print sample");
         assertThat(ErrorCode.PRODUCTION_ORDER_NOT_RECEIVABLE.httpStatus()).isEqualTo(409);
 
-        ProductionOrder draft = productionOrders.drawUp(orderId, 2, producer.id(), coordinator);
+        ProductionOrder draft = productionOrders.drawUp(orderId, 2, ProductionOrderService.WorkshopChoice.NONE, coordinator);
         assertThatThrownBy(() -> start(draft)).as("a DRAFT is not sent yet")
                 .satisfies(e -> assertThat(code(e)).isEqualTo(ErrorCode.PRODUCTION_ORDER_NOT_RECEIVABLE))
                 .hasMessageContaining("DRAFT");
@@ -809,7 +796,7 @@ class ProductionReceiptIntegrationTest {
 
     @Test
     @DisplayName("B2.0: goods received before anyone recorded the start make the production order's plates at its "
-            + "producer, in the receipt's transaction")
+            + "warehouse, in the receipt's transaction")
     void goodsBeforeTheStartMakeThePlates() {
         UUID kept = tx.execute(s -> com.stockflow.support.PlateSetRows.notMade(jdbc, sku.sku()));
         UUID orderId = confirmedOrderAtA();
@@ -821,8 +808,9 @@ class ProductionReceiptIntegrationTest {
         receipts.confirm(receipt.id(), clerk);
 
         assertThat(reread(production.id()).status()).isEqualTo(ProductionOrderStatus.PARTIALLY_RECEIVED);
-        assertThat(jdbc.queryForMap("SELECT status, holder_producer_id FROM ordering.plate_set WHERE id = ?", kept))
-                .containsEntry("status", "IN_USE").containsEntry("holder_producer_id", producer.id());
+        assertThat(jdbc.queryForMap("SELECT status, holder_workshop_id FROM ordering.plate_set WHERE id = ?", kept))
+                .containsEntry("status", "IN_USE").containsEntry("holder_workshop_id",
+                        WarehousePrints.workshopOf(jdbc, a.id()));
         assertThat(jdbc.queryForList("SELECT action || ':' || production_order_id || ':' || changed_by FROM "
                 + "ordering.plate_set_change WHERE plate_set_id = ? AND action = 'MADE'", String.class, kept))
                 .containsExactly("MADE:" + production.id() + ":" + clerk);
@@ -836,7 +824,7 @@ class ProductionReceiptIntegrationTest {
             + "order on both paths, so both end - the goods are received and printed with the new plates")
     void remakeRacingTheReceiptBothEnd() throws Exception {
         UUID kept = tx.execute(s -> com.stockflow.support.PlateSetRows.notMade(jdbc, sku.sku()));
-        tx.executeWithoutResult(s -> com.stockflow.support.PlateSetRows.made(jdbc, kept, producer.id(),
+        tx.executeWithoutResult(s -> com.stockflow.support.PlateSetRows.made(jdbc, kept, a.id(),
                 today.minusMonths(1)));
         UUID orderId = confirmedOrderAtA();
         ProductionOrder production = sentWithoutSample(orderId, 1);
@@ -858,9 +846,10 @@ class ProductionReceiptIntegrationTest {
         UUID remade = jdbc.queryForObject("SELECT plate_set_id FROM ordering.production_order_line WHERE id = ?",
                 UUID.class, lineId(production));
         assertThat(remade).isNotEqualTo(kept);
-        assertThat(jdbc.queryForMap("SELECT status, holder_producer_id, based_on_set_id FROM ordering.plate_set "
+        assertThat(jdbc.queryForMap("SELECT status, holder_workshop_id, based_on_set_id FROM ordering.plate_set "
                 + "WHERE id = ?", remade)).containsEntry("status", "IN_USE")
-                .containsEntry("holder_producer_id", producer.id()).containsEntry("based_on_set_id", kept);
+                .containsEntry("holder_workshop_id",
+                        WarehousePrints.workshopOf(jdbc, a.id())).containsEntry("based_on_set_id", kept);
         assertThat(reread(production.id()).status()).isEqualTo(ProductionOrderStatus.PARTIALLY_RECEIVED);
     }
 
@@ -869,7 +858,7 @@ class ProductionReceiptIntegrationTest {
             + "draft until the plates are made again")
     void wornPlatesStopGoodsBeforeTheStart() {
         UUID kept = tx.execute(s -> com.stockflow.support.PlateSetRows.notMade(jdbc, sku.sku()));
-        tx.executeWithoutResult(s -> com.stockflow.support.PlateSetRows.made(jdbc, kept, producer.id(),
+        tx.executeWithoutResult(s -> com.stockflow.support.PlateSetRows.made(jdbc, kept, a.id(),
                 today.minusMonths(1)));
         UUID orderId = confirmedOrderAtA();
         ProductionOrder production = sentWithoutSample(orderId, 1);
@@ -909,11 +898,11 @@ class ProductionReceiptIntegrationTest {
         ReceiptView open = start(reread(other.id()));
         ProductionOrder partly = reread(other.id());
         assertThat(partly.status()).isEqualTo(ProductionOrderStatus.PARTIALLY_RECEIVED);
-        assertThatThrownBy(() -> productionOrders.close(partly.id(), partly.version(), "The producer stops",
+        assertThatThrownBy(() -> productionOrders.close(partly.id(), partly.version(), "Printing stops",
                 coordinator)).extracting(ProductionReceiptIntegrationTest::code)
                 .isEqualTo(ErrorCode.PRODUCTION_ORDER_HAS_DRAFT_RECEIPTS);
         receipts.cancel(open.id());
-        ProductionOrder closed = productionOrders.close(partly.id(), partly.version(), "The producer stops",
+        ProductionOrder closed = productionOrders.close(partly.id(), partly.version(), "Printing stops",
                 coordinator);
         assertThat(closed.status()).as("BR-10: closed short by the coordinator only").isEqualTo(
                 ProductionOrderStatus.CLOSED);
@@ -959,12 +948,12 @@ class ProductionReceiptIntegrationTest {
     // ---- WF03: the step just done is first in the next page's list ---------------------------------------------------
 
     private UUID firstScheduled() {
-        return schedule.schedule(producer.id(), null, null, null, false).productionOrders().getFirst().production()
+        return schedule.schedule(a.id(), null, null, false).productionOrders().getFirst().production()
                 .productionOrderId();
     }
 
     private UUID firstListed() {
-        return productionOrders.list(null, null, producer.id(), null, false, 0, 20, null).items().getFirst().id();
+        return productionOrders.list(a.id(), null, null, null, false, 0, 20, null).items().getFirst().id();
     }
 
     private void assertOnTop(ProductionOrder production, String step) {
@@ -1060,7 +1049,7 @@ class ProductionReceiptIntegrationTest {
         count(counted, lineId(closed), cartons(2));
         receipts.confirm(counted.id(), clerk);
         ProductionOrder partly = reread(closed.id());
-        productionOrders.close(partly.id(), partly.version(), "The producer stops", coordinator);
+        productionOrders.close(partly.id(), partly.version(), "Printing stops", coordinator);
         assertThat(reread(closed.id()).status()).isEqualTo(ProductionOrderStatus.CLOSED);
         Instant closedBefore = stamp("ordering.production_order", closed.id());
         tx.executeWithoutResult(s -> productionOrderTouch.touch(closed.id()));
@@ -1074,7 +1063,7 @@ class ProductionReceiptIntegrationTest {
 
     @Test
     @DisplayName("17 BR-07: the sales order cancelled while a draft receipt is open - the last draft settled, the "
-            + "production order is stopped and the producer told to stop, once")
+            + "production order is stopped and its warehouse told, once")
     void cancelledOrderStopsItsProductionOrderWhenTheLastDraftSettles() {
         UUID orderId = confirmedOrderAtA();
         ProductionOrder production = sentWithoutSample(orderId, 1);
@@ -1090,14 +1079,14 @@ class ProductionReceiptIntegrationTest {
 
         assertThat(reread(production.id()).status()).as("the last draft settled: received from, so closed, not cancelled")
                 .isEqualTo(ProductionOrderStatus.CLOSED);
-        Await.until("the producer is told to stop", Duration.ofSeconds(20),
+        Await.until("the warehouse is told of the stop", Duration.ofSeconds(20),
                 () -> stoppedNotices(production.id()) >= 1);
         assertThat(stoppedNotices(production.id())).as("exactly once").isEqualTo(1);
     }
 
     @Test
     @DisplayName("17 BR-07: the last draft receipt cancelled with no one to name: the production order of a cancelled "
-            + "sales order is left open for the coordinator, and no producer is told yet")
+            + "sales order is left open for the coordinator, and nobody is told yet")
     void cancelledDraftWithNoActorLeavesItToTheCoordinator() {
         UUID orderId = confirmedOrderAtA();
         ProductionOrder production = sentWithoutSample(orderId, 1);
@@ -1115,10 +1104,10 @@ class ProductionReceiptIntegrationTest {
     }
 
     @Test
-    @DisplayName("17 BR-07: a production order never sent, its sales order cancelled: stopped, and no producer is told")
-    void neverSentIsStoppedWithoutTellingTheProducer() {
+    @DisplayName("17 BR-07: a production order never sent, its sales order cancelled: stopped, and nobody is told")
+    void neverSentIsStoppedWithoutTellingAnyone() {
         UUID orderId = confirmedOrderAtA();
-        ProductionOrder draft = productionOrders.drawUp(orderId, 1, producer.id(), coordinator);
+        ProductionOrder draft = productionOrders.drawUp(orderId, 1, ProductionOrderService.WorkshopChoice.NONE, coordinator);
 
         asSales(() -> orders.cancel(orderId, new CancelOrderCommand(CancellationReasonCode.CUSTOMER_REQUEST,
                 "Customer changed supplier", null, sales.userId())));
@@ -1126,7 +1115,7 @@ class ProductionReceiptIntegrationTest {
         Await.until("the unsent production order is stopped", Duration.ofSeconds(20),
                 () -> !reread(draft.id()).status().open());
         assertThat(reread(draft.id()).status()).isEqualTo(ProductionOrderStatus.CANCELLED);
-        assertThat(stoppedNotices(draft.id())).as("it was never sent: nothing to stop at the producer").isZero();
+        assertThat(stoppedNotices(draft.id())).as("it was never sent: nothing to stop").isZero();
     }
 
     private long stoppedNotices(UUID productionOrderId) {
@@ -1140,7 +1129,7 @@ class ProductionReceiptIntegrationTest {
     void databaseHoldsTheRules() {
         UUID orderId = confirmedOrderAtA();
         ProductionOrder production = sentWithoutSample(orderId, 1);
-        ProductionOrder draftOrder = productionOrders.drawUp(orderId, 2, producer.id(), coordinator);
+        ProductionOrder draftOrder = productionOrders.drawUp(orderId, 2, ProductionOrderService.WorkshopChoice.NONE, coordinator);
         ReceiptView receipt = start(production);
         UUID countedLine = count(receipt, lineId(production), cartons(4)).lines().getFirst().id();
         UUID area = jdbc.queryForObject("SELECT id FROM warehouse.storage_location WHERE location_code = ?",

@@ -9,7 +9,7 @@ import java.util.UUID;
  * @param status       {@code ACTIVE} or {@code INACTIVE}
  * @param customerNote     the short note shown to the customer, or null
  * @param minOrderQuantity the method's default minimum order quantity in pieces, or null when not declared; shown,
- *                         never priced or enforced. A producer may state its own (order module)
+ *                         never priced or enforced. A warehouse may state its own (order module)
  * @param leadTimeDays     the method's default lead time in working days, or null when not declared; shown only
  * @param plateReuse       {@code REUSABLE} (a plate set is kept to print again) or {@code PER_RUN} (made for every run,
  *                         never expires); the order module's plate sets read it

@@ -115,11 +115,13 @@ UPDATE inventory.uom_conversions SET active = FALSE
 INSERT INTO inventory.uom_conversions (id, variant_id, unit_of_measure, factor, length_cm, width_cm, height_cm, weight_kg)
 VALUES (md5('qa96:carton')::uuid, (SELECT variant_id FROM inventory.inventory_items WHERE sku = 'LY-GIAY-DEMO-12OZ-XANH'), 'CARTON10', 10, 60, 40, 50, 12);
 SET LOCAL session_replication_role = replica;
-INSERT INTO ordering.production_order (id, code, sales_order_id, delivery_batch_id, customer_id, producer_id,
-                                       receiving_warehouse_id, need_by_date, status, sample_approval_required,
+INSERT INTO ordering.production_order (id, code, sales_order_id, delivery_batch_id, customer_id,
+                                       receiving_warehouse_id, workshop_id, workshop_name, need_by_date, status, sample_approval_required,
                                        sample_required_by_default, drawn_up_by, sent_by, sent_at)
 VALUES (md5('qa96:prod')::uuid, 'PRD-20261109-9601', md5('qa96:so')::uuid, md5('qa96:batch')::uuid,
-        md5('qa96:cust')::uuid, md5('qa96:producer')::uuid, md5('demo:wh:HCM')::uuid, CURRENT_DATE + 30, 'SENT', FALSE,
+        md5('qa96:cust')::uuid, md5('demo:wh:HCM')::uuid,
+           (SELECT k.id FROM ordering.workshop k WHERE k.warehouse_id = md5('demo:wh:HCM')::uuid),
+           (SELECT k.name FROM ordering.workshop k WHERE k.warehouse_id = md5('demo:wh:HCM')::uuid), CURRENT_DATE + 30, 'SENT', FALSE,
         FALSE, md5('demo:user:editor')::uuid, md5('demo:user:editor')::uuid, NOW());
 INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku, cartons, units_per_carton,
                                             design_snapshot_id, print_file_checksum, plate_set_id)

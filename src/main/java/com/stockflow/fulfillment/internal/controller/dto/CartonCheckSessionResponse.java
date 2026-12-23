@@ -57,7 +57,7 @@ public record CartonCheckSessionResponse(UUID taskId, UUID orderId, String order
                        int missingUnits) { }
 
     /**
-     * One shipping carton - the LPN carton the producer packed (08 BR-02).
+     * One shipping carton - the LPN carton packed when it was printed (08 BR-02).
      *
      * @param packageId    null for a carton the session has not received yet (read before it started)
      * @param status       {@code TO_CHECK}, {@code CHECKED}, {@code LABELED} or {@code REMOVED}

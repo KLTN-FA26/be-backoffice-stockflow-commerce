@@ -29,18 +29,16 @@ import java.util.UUID;
 /**
  * A cancelled sales order stops its production orders (4A-6; kltn-docs 17 §4.8 steps 30 and 32, §5.3, BR-06, BR-09):
  * those not mass printing yet (DRAFT, SENT, ACCEPTED, SAMPLE_PENDING) are cancelled; those printing
- * (IN_PRODUCTION) or partly received are closed - what the producer already made and still delivers is received as the
+ * (IN_PRODUCTION) or partly received are closed - what was already printed is received as the
  * customer's surplus (BR-07). Each with the order's cancellation as its reason and who cancelled the order as its actor.
  * The rest of a sales order closed stops them the same way (17 §4.8 step 33, WF4-CLOSE-REST 2026-11-13).
- * A production order already sent tells its producer to stop through {@code ProductionOrderService.cancel} and
- * {@code close} (4A-3).
  *
  * <p>After the order's commit, like every reaction to {@code OrderCancelled}. One transaction per production order,
  * each locking the sales order first and then the production order - the lock order of every write to a production
  * order - so one refused does not undo the others. A production order that refuses because goods are being received
  * against it (a draft goods receipt, {@code PRODUCTION_ORDER_HAS_DRAFT_RECEIPTS}, 4A-5) is passed by here: it is
  * stopped when its last draft is confirmed or cancelled ({@code ProductionOrderReceivingService}), in that receipt's
- * transaction, so it is not left open whatever the event registry does next, and its producer is told there too.
+ * transaction, so it is not left open whatever the event registry does next.
  * Any other failure is raised once the rest were tried, so the event stays incomplete and is delivered again; a redelivery skips what was
  * stopped already - a production order received, cancelled or closed is left as it is.</p>
  *
@@ -58,8 +56,8 @@ class SalesOrderCancellationListener {
     /** 4A-5's refusal while a goods receipt against the production order is a draft; by name, as it is 4A-5's code. */
     static final String DRAFT_RECEIPTS = "PRODUCTION_ORDER_HAS_DRAFT_RECEIPTS";
 
-    /** Who writes to the producers (the production coordinator): holders are told, not a role name. */
-    static final String TELLS_PRODUCERS = "production-orders:UPDATE";
+    /** Who follows the printing (the production coordinator): holders are told, not a role name. */
+    static final String FOLLOWS_PRINTING = "production-orders:UPDATE";
 
     private final ProductionOrderService service;
     private final ProductionOrderRepository productionOrders;
@@ -163,16 +161,16 @@ class SalesOrderCancellationListener {
 
     /**
      * WF4-F4 (kltn-docs 17 §4.8): a production order closed because its sales order was cancelled is a production
-     * already printing, so the coordinator - who writes to the producers - is told in the app to make the producer
-     * stop. In the production order's own transaction, so the notice exists exactly when the closing does; once per
+     * already printing, so the coordinator - who follows it - is told in the app to have it
+     * stopped. In the production order's own transaction, so the notice exists exactly when the closing does; once per
      * production order per recipient.
      */
     private void tellCoordinators(ProductionOrder production, String orderNumber) {
-        List<UUID> coordinators = identities.notificationRecipientsHolding(TELLS_PRODUCERS, null).stream()
+        List<UUID> coordinators = identities.notificationRecipientsHolding(FOLLOWS_PRINTING, null).stream()
                 .map(StaffContact::userId).distinct().toList();
         if (coordinators.isEmpty()) {
             log.warn("Production order {} was closed by the cancellation of order {} and nobody holds {}",
-                    production.code(), orderNumber, TELLS_PRODUCERS);
+                    production.code(), orderNumber, FOLLOWS_PRINTING);
             return;
         }
         ResourceBundle texts = ResourceBundle.getBundle("i18n.messages", Locale.forLanguageTag("vi"));

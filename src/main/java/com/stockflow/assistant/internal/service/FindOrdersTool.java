@@ -104,7 +104,7 @@ class FindOrdersTool implements AssistantTool {
                     + "PENDING_PAYMENT (an instalment due on signing not paid yet) and those ON_HOLD for PAYMENT or "
                     + "CREDIT: ask for each. Rows carry no payments: the amount awaited and an order whose goods may "
                     + "not leave until an instalment is paid are findOrder's, for one given order - say so. Orders "
-                    + "waiting for goods a producer is printing are AWAITING_STOCK; IN_PRODUCTION is legacy (in-house "
+                    + "waiting for goods being printed are AWAITING_STOCK; IN_PRODUCTION is legacy (in-house "
                     + "printing, removed): no order enters it any more, so never send a question about printing to it. "
                     + "Orders still being drawn up from an accepted quote (DRAFT, contract not sent) are never listed. "
                     + "total counts every match; when it is above the orders returned "

@@ -62,7 +62,7 @@ class DesignPreflightTest {
 
     @Test
     void aBlankPageWithoutBleedPassesCleanly() throws Exception {
-        // No bleed is asked of a design file (owner decision 2026-12-01): the producer adds it.
+        // No bleed is asked of a design file (owner decision 2026-12-01): the printer adds it.
         var report = inspect(pdf(document -> document.addPage(new PDPage(PDRectangle.A4))), "application/pdf");
 
         assertThat(report.passed()).isTrue();

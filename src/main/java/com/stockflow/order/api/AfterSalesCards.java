@@ -10,7 +10,7 @@ import java.util.UUID;
  * What the chat's after-sales cards show (CHAT-HOP-DONG D11.1-D11.3): a cancellation request, a return request and a
  * delivery-failure case as the customer may see them - read from the order module when the card is drawn, never built
  * from the event that said something moved. Nothing here acts: the decisions are the order module's (16 BR-03), and no
- * internal note, carton list or producer is shown.
+ * internal note, or carton list is shown.
  */
 public interface AfterSalesCards {
 

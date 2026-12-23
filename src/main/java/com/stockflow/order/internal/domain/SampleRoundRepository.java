@@ -40,7 +40,7 @@ public interface SampleRoundRepository {
      * ({@code AWAITING_CUSTOMER}), those whose latest round came back with SKUs to print again
      * ({@code REPRINT_REQUESTED}). Every filter is optional; {@code warehouseIds} null is every warehouse.
      */
-    IdPage queue(String state, UUID producerId, UUID customerId, Collection<UUID> warehouseIds, int page, int size);
+    IdPage queue(String state, UUID customerId, Collection<UUID> warehouseIds, int page, int size);
 
     /** A round just opened, with its SKUs and its photos and videos. */
     void insert(SampleRound round);

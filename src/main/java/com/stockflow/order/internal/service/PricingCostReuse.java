@@ -23,7 +23,7 @@ import java.util.UUID;
 /**
  * D13 (owner 18/12): a request asking exactly what an earlier request of the same customer asked - the same lines,
  * cartons, batches and split, the same delivery address ({@link PricingRequest#fingerprint}); the delivery dates are not
- * compared, and no producer or warehouse is part of it (owner 20/12) - takes that request's costs while they are in force, so the Accountant is not
+ * compared, and no warehouse is part of it (owner 20/12) - takes that request's costs while they are in force, so the Accountant is not
  * asked twice for the same figures. Each line's sheet is copied as REUSED, nobody's entry, from today to the earlier
  * sheet's last day; the request is COSTED naming the earlier one.
  *

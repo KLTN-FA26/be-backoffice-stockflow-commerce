@@ -17,7 +17,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * 4A-2 (kltn-docs 17 §5.3, BR-06, BR-23, BR-24, B33): a production order's life, decided by the aggregate - the
- * coordinator sends a draft straight to its producer, with no approval step (owner, 2026-11-20); 4A-5
+ * coordinator sends a draft straight into printing, with no approval step (owner, 2026-11-20); 4A-5
  * (kltn-docs 03 BR-01, BR-02, BR-10, BR-15; 17 §4.3 step 11): what can be received against it, and what a receipt
  * does to it.
  */
@@ -29,6 +29,7 @@ class ProductionOrderTest {
     /** A Sales Manager of before 2026-11-20, on the historical rows restored below. */
     private static final UUID MANAGER = UUID.randomUUID();
     private static final UUID LINE = UUID.randomUUID();
+    private static final String WORKSHOP = "Xưởng in";
     private static final UUID LINE_A = UUID.randomUUID();
     private static final UUID LINE_B = UUID.randomUUID();
     private static final UUID RECEIVER = UUID.randomUUID();
@@ -45,7 +46,7 @@ class ProductionOrderTest {
     }
 
     private static ProductionOrder.Draft draft(ProductionOrder order, int cartons, boolean sample, String waiver) {
-        return new ProductionOrder.Draft(order.producerId(), LocalDate.of(2026, 11, 28),
+        return new ProductionOrder.Draft(LocalDate.of(2026, 11, 28),
                 "deliver before noon", sample, waiver, Map.of(LINE, new ProductionOrder.LineEdit(cartons, "label A")));
     }
 
@@ -105,19 +106,19 @@ class ProductionOrderTest {
         assertThat(order.sampleApprovalRequired()).isFalse();
         assertThat(order.needByDate()).isEqualTo(LocalDate.of(2026, 11, 28));
 
-        order.send(COORDINATOR, NOW);
+        order.send(WORKSHOP, COORDINATOR, NOW);
         assertThatThrownBy(() -> order.edit(draft(order, 5, true, null), Map.of(LINE, 8)))
                 .as("B33: settled once sent").extracting(ProductionOrderTest::code)
                 .isEqualTo(ErrorCode.PRODUCTION_ORDER_STATUS_INVALID);
     }
 
     @Test
-    @DisplayName("17 §4.3 step 7: the coordinator sends a draft to its producer - who sent it and when, no approval")
+    @DisplayName("17 §4.3 step 7: the coordinator sends a draft - who sent it and when, no approval")
     void sendMovesADraftToSentAndRecordsWhoSentIt() {
         ProductionOrder order = drawn(false);
         order.pullChanges();
 
-        order.send(SENDER, NOW.plusSeconds(120));
+        order.send(WORKSHOP, SENDER, NOW.plusSeconds(120));
 
         assertThat(order.status()).isEqualTo(ProductionOrderStatus.SENT);
         assertThat(order.sentBy()).isEqualTo(SENDER);
@@ -135,7 +136,7 @@ class ProductionOrderTest {
     }
 
     @Test
-    @DisplayName("17 §4.3 step 8: accepting keeps the coordinator's note, trimmed - who at the producer said it")
+    @DisplayName("17 §4.3 step 8: accepting keeps the coordinator's note, trimmed - who said it")
     void acceptKeepsATrimmedNote() {
         ProductionOrder order = stored(ProductionOrderStatus.SENT, false);
 
@@ -173,13 +174,13 @@ class ProductionOrderTest {
     @DisplayName("only a draft is sent: a sent one, or one pending approval from before 2026-11-20, is refused")
     void sendRefusesAnOrderThatIsNotADraft() {
         ProductionOrder order = drawn(false);
-        order.send(SENDER, NOW);
-        assertThatThrownBy(() -> order.send(SENDER, NOW.plusSeconds(60))).extracting(ProductionOrderTest::code)
+        order.send(WORKSHOP, SENDER, NOW);
+        assertThatThrownBy(() -> order.send(WORKSHOP, SENDER, NOW.plusSeconds(60))).extracting(ProductionOrderTest::code)
                 .isEqualTo(ErrorCode.PRODUCTION_ORDER_STATUS_INVALID);
         assertThat(order.sentAt()).as("the first sending stays").isEqualTo(NOW);
 
         ProductionOrder pending = stored(ProductionOrderStatus.PENDING_APPROVAL, false);
-        assertThatThrownBy(() -> pending.send(SENDER, NOW)).extracting(ProductionOrderTest::code)
+        assertThatThrownBy(() -> pending.send(WORKSHOP, SENDER, NOW)).extracting(ProductionOrderTest::code)
                 .isEqualTo(ErrorCode.PRODUCTION_ORDER_STATUS_INVALID);
         assertThat(pending.status()).isEqualTo(ProductionOrderStatus.PENDING_APPROVAL);
         assertThat(pending.sentBy()).isNull();
@@ -189,7 +190,7 @@ class ProductionOrderTest {
     @DisplayName("BR-23 rewritten: the coordinator who drew it up sends it - no second person")
     void theCoordinatorWhoDrewItUpMaySendIt() {
         ProductionOrder order = drawn(false);
-        order.send(order.drawnUpBy(), NOW);
+        order.send(WORKSHOP, order.drawnUpBy(), NOW);
         assertThat(order.status()).isEqualTo(ProductionOrderStatus.SENT);
         assertThat(order.sentBy()).isEqualTo(COORDINATOR);
     }
@@ -204,8 +205,8 @@ class ProductionOrderTest {
         assertThat(order.followWindow(LocalDate.of(2026, 12, 20))).isTrue();
         assertThat(order.needByDate()).isEqualTo(LocalDate.of(2026, 12, 20));
 
-        order.send(COORDINATOR, NOW);
-        assertThat(order.followWindow(LocalDate.of(2027, 1, 5))).as("sent: the coordinator tells the producer")
+        order.send(WORKSHOP, COORDINATOR, NOW);
+        assertThat(order.followWindow(LocalDate.of(2027, 1, 5))).as("sent: the coordinator moves it")
                 .isFalse();
         assertThat(order.needByDate()).isEqualTo(LocalDate.of(2026, 12, 20));
     }
@@ -214,7 +215,7 @@ class ProductionOrderTest {
     @DisplayName("BR-06: cancelled before mass printing, closed after it - both with a reason")
     void cancelledOrClosed() {
         ProductionOrder sent = drawn(false);
-        sent.send(COORDINATOR, NOW);
+        sent.send(WORKSHOP, COORDINATOR, NOW);
         assertThatThrownBy(() -> sent.close("stopped", COORDINATOR, NOW)).extracting(ProductionOrderTest::code)
                 .isEqualTo(ErrorCode.PRODUCTION_ORDER_STATUS_INVALID);
         assertThatThrownBy(() -> sent.cancel(null, COORDINATOR, NOW)).extracting(ProductionOrderTest::code)
@@ -224,14 +225,15 @@ class ProductionOrderTest {
         assertThat(sent.outstandingCartons(LINE)).as("nothing more on its way").isZero();
 
         ProductionOrder printing = new ProductionOrder(UUID.randomUUID(), "PRD-20261109-0002", UUID.randomUUID(),
-                UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), LocalDate.of(2026, 12, 1),
+                UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), WORKSHOP,
+                LocalDate.of(2026, 12, 1),
                 ProductionOrderStatus.IN_PRODUCTION, false, false, null, null, COORDINATOR, NOW, MANAGER,
                 NOW, null, NOW, MANAGER, NOW, null, null, null, null, null, null, List.of(), 3L);
         assertThatThrownBy(() -> printing.cancel("too late", COORDINATOR, NOW)).extracting(ProductionOrderTest::code)
                 .isEqualTo(ErrorCode.PRODUCTION_ORDER_STATUS_INVALID);
-        printing.close("the producer stopped before delivering anything", COORDINATOR, NOW);
+        printing.close("printing stopped before delivering anything", COORDINATOR, NOW);
         assertThat(printing.status()).isEqualTo(ProductionOrderStatus.CLOSED);
-        assertThat(printing.closingReason()).isEqualTo("the producer stopped before delivering anything");
+        assertThat(printing.closingReason()).isEqualTo("printing stopped before delivering anything");
     }
 
     /**
@@ -243,7 +245,8 @@ class ProductionOrderTest {
         boolean started = status == ProductionOrderStatus.IN_PRODUCTION
                 || status == ProductionOrderStatus.PARTIALLY_RECEIVED || status == ProductionOrderStatus.RECEIVED;
         return new ProductionOrder(UUID.randomUUID(), "PRD-20261109-0003", UUID.randomUUID(), UUID.randomUUID(),
-                UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), LocalDate.of(2026, 12, 1), status, sample,
+                UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), sent ? WORKSHOP : null,
+                LocalDate.of(2026, 12, 1), status, sample,
                 sample, null, null, COORDINATOR, sent ? NOW : null, sent ? MANAGER : null,
                 sent ? NOW : null, null, sent ? NOW : null, sent ? MANAGER : null, started ? NOW : null, null, null,
                 null, null, null, null,
@@ -384,14 +387,17 @@ class ProductionOrderTest {
     }
 
     @Test
-    @DisplayName("the order's shipping warehouse moved: received there while not yet sent")
+    @DisplayName("the order's shipping warehouse moved: printed at a workshop of it and received there, while not yet sent")
     void receivedWhereTheOrderShipsFrom() {
         ProductionOrder order = drawn(false);
         UUID elsewhere = UUID.randomUUID();
-        assertThat(order.receiveAt(elsewhere)).isTrue();
+        UUID workshop = UUID.randomUUID();
+        order.moveTo(elsewhere, workshop);
         assertThat(order.receivingWarehouseId()).isEqualTo(elsewhere);
-        order.send(COORDINATOR, NOW);
-        assertThat(order.receiveAt(UUID.randomUUID())).as("sent: delivered where it was sent to").isFalse();
+        assertThat(order.workshopId()).isEqualTo(workshop);
+        order.send(WORKSHOP, COORDINATOR, NOW);
+        assertThatThrownBy(() -> order.moveTo(UUID.randomUUID(), UUID.randomUUID())).as("sent: it stays where it was sent")
+                .extracting(ProductionOrderTest::code).isEqualTo(ErrorCode.PRODUCTION_ORDER_STATUS_INVALID);
         assertThat(order.receivingWarehouseId()).isEqualTo(elsewhere);
     }
 
@@ -436,10 +442,10 @@ class ProductionOrderTest {
         assertThat(drawn(false).maxCartons(Map.of(LINE, 5))).as("a standard one: what the batch lacks")
                 .containsEntry(LINE, 5);
 
-        assertThatThrownBy(() -> order.edit(new ProductionOrder.Draft(order.producerId(), order.needByDate(), null,
+        assertThatThrownBy(() -> order.edit(new ProductionOrder.Draft(order.needByDate(), null,
                 false, null, Map.of(LINE, new ProductionOrder.LineEdit(3, null))), Map.of(LINE, 5)))
                 .extracting(ProductionOrderTest::code).isEqualTo(ErrorCode.PRODUCTION_ORDER_EXCEEDS_WRITE_OFFS);
-        order.edit(new ProductionOrder.Draft(order.producerId(), order.needByDate(), null, false, null,
+        order.edit(new ProductionOrder.Draft(order.needByDate(), null, false, null,
                 Map.of(LINE, new ProductionOrder.LineEdit(2, null))), order.maxCartons(Map.of(LINE, 5)));
         assertThat(order.lines().getFirst().cartons()).isEqualTo(2);
     }

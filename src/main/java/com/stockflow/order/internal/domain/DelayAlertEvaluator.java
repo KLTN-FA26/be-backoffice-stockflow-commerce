@@ -19,12 +19,12 @@ import java.util.UUID;
  * 48, BR-30). Pure: the facts are read by the caller, so every rule is a unit test away.
  *
  * <ul>
- *   <li><b>AT_RISK</b> - a production order the producer accepted and is still making ({@link #AT_RISK_STATUSES}:
+ *   <li><b>AT_RISK</b> - a production order accepted and still being made ({@link #AT_RISK_STATUSES}:
  *       ACCEPTED onward, not yet received in full) has an expected completion day after its need-by day. The day is
- *       given when the producer accepts (17 §4.3 step 8), so a SENT order has none to compare.</li>
+ *       given at its acceptance (17 §4.3 step 8), so a SENT order has none to compare.</li>
  *   <li><b>PRODUCTION_LATE</b> - the need-by day is past (today is after it) and the production order is sent but not
  *       received in full ({@link #LATE_STATUSES}: SENT to PARTIALLY_RECEIVED). A draft or one waiting for approval is
- *       not with a producer, so it cannot be late; one received, closed or cancelled no longer brings anything.</li>
+ *       not in printing, so it cannot be late; one received, closed or cancelled no longer brings anything.</li>
  *   <li><b>PO_NEEDED</b> - an order whose shortage is followed ({@link Facts#shortageFollowed}) has a batch with a
  *       window that still lacks cartons no open production order brings (the production order's own count of what a
  *       batch lacks - held stock first, then what open production orders bring, the earliest batch first), and the
@@ -76,12 +76,16 @@ public final class DelayAlertEvaluator {
      *
      * @param uncoveredCartons what it still lacks once held stock and open production orders are counted
      * @param handedOver       every carton of it handed over (or closed)
+     * @param leadDays         the standard lead time PO_NEEDED counts it with (B44)
      */
     public record Batch(UUID id, LocalDate windowStart, LocalDate windowEnd, int uncoveredCartons,
-                        boolean handedOver) {
+                        boolean handedOver, int leadDays) {
 
         public Batch {
             Objects.requireNonNull(id, "id");
+            if (leadDays < 0) {
+                throw new IllegalArgumentException("A lead time is not negative");
+            }
             if ((windowStart == null) != (windowEnd == null)) {
                 throw new IllegalArgumentException("A delivery window has both its days or neither");
             }
@@ -98,25 +102,24 @@ public final class DelayAlertEvaluator {
      *                         (confirmed, waiting for stock): before it, nothing is held yet; after release, what is
      *                         consumed no longer counts as held
      * @param deliveryFollowed whether the order still has goods to hand over (confirmed up to partly fulfilled)
-     * @param leadDays         the standard lead time PO_NEEDED counts with (B44)
      * @param needByLeadDays   how many days before its window a batch's goods are needed by
      *                         ({@code stockflow.order.production.need-by-lead-days})
      */
     public record Facts(List<Production> productions, List<Batch> batches, boolean shortageFollowed,
-                        boolean deliveryFollowed, int leadDays, int needByLeadDays) {
+                        boolean deliveryFollowed, int needByLeadDays) {
 
         public Facts {
             productions = List.copyOf(productions);
             batches = List.copyOf(batches);
-            if (leadDays < 0 || needByLeadDays < 0) {
+            if (needByLeadDays < 0) {
                 throw new IllegalArgumentException("A lead time is not negative");
             }
         }
 
         /** Goods needed on the first day of the window. */
         public Facts(List<Production> productions, List<Batch> batches, boolean shortageFollowed,
-                     boolean deliveryFollowed, int leadDays) {
-            this(productions, batches, shortageFollowed, deliveryFollowed, leadDays, 0);
+                     boolean deliveryFollowed) {
+            this(productions, batches, shortageFollowed, deliveryFollowed, 0);
         }
     }
 
@@ -150,7 +153,7 @@ public final class DelayAlertEvaluator {
             }
             if (facts.shortageFollowed() && !batch.handedOver() && batch.uncoveredCartons() > 0
                     && ChronoUnit.DAYS.between(today, batch.windowStart()) - facts.needByLeadDays()
-                    <= facts.leadDays()) {
+                    <= batch.leadDays()) {
                 holding.add(new Condition(DelayAlertType.PO_NEEDED, batch.id()));
             }
             if (facts.deliveryFollowed() && !batch.handedOver() && today.isAfter(batch.windowEnd())) {

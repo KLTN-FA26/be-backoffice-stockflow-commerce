@@ -6,7 +6,7 @@
 --   - told on or before the period's last day; the day is the Vietnam day of the moment;
 --   - append-only.
 -- Each rule is attacked by the statement that breaks only it (expect_fail names the constraint or trigger). Uses the
--- demo customer's two SKUs (DO, XANH) and a demo producer. Rolled back.
+-- demo customer's two SKUs (DO, XANH) and a demo workshop. Rolled back.
 -- =============================================================================
 \set ON_ERROR_STOP on
 BEGIN;
@@ -51,14 +51,14 @@ END $$;
 -- 10:00 in Vietnam on a day of 2031, far from any day a run of the application or a test writes.
 CREATE TEMP TABLE qa_ref ON COMMIT DROP AS
 SELECT (SELECT id FROM identity.app_user ORDER BY created_at, id LIMIT 1) AS user_id,
-       (SELECT id FROM ordering.producer ORDER BY code LIMIT 1) AS producer_a,
+       (SELECT id FROM ordering.workshop ORDER BY code LIMIT 1) AS workshop_a,
        TIMESTAMPTZ '2031-03-04 10:00:00+07' AS at, DATE '2031-03-04' AS day;
 
-SELECT pg_temp.expect_true('X0 the references this script needs', (SELECT user_id IS NOT NULL AND producer_a IS NOT NULL
+SELECT pg_temp.expect_true('X0 the references this script needs', (SELECT user_id IS NOT NULL AND workshop_a IS NOT NULL
     FROM qa_ref) AND EXISTS (SELECT 1 FROM product.customer_skus WHERE sku = 'LY-GIAY-DEMO-12OZ-DO')
     AND EXISTS (SELECT 1 FROM product.customer_skus WHERE sku = 'LY-GIAY-DEMO-12OZ-XANH'));
 
--- A kept FLEXO set of DO made at producer A (its MADE history row, then IN_USE), and one of XANH not made.
+-- A kept FLEXO set of DO made at workshop A (its MADE history row, then IN_USE), and one of XANH not made.
 SELECT pg_temp.expect_ok('X1 a kept set of DO in use, a kept set of XANH not made', $q$
     INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
                                     origin_snapshot_id, status, entered_by, entered_at)
@@ -68,8 +68,8 @@ SELECT pg_temp.expect_ok('X1 a kept set of DO in use, a kept set of XANH not mad
     INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku)
     SELECT md5('qa-pen:do')::uuid, c.id, c.sku FROM product.customer_skus c WHERE c.sku = 'LY-GIAY-DEMO-12OZ-DO';
     INSERT INTO ordering.plate_set_change (id, plate_set_id, action, holder_after, changed_by, changed_at)
-    SELECT gen_random_uuid(), md5('qa-pen:do')::uuid, 'MADE', producer_a, user_id, NOW() FROM qa_ref;
-    UPDATE ordering.plate_set SET status = 'IN_USE', holder_producer_id = (SELECT producer_a FROM qa_ref),
+    SELECT gen_random_uuid(), md5('qa-pen:do')::uuid, 'MADE', workshop_a, user_id, NOW() FROM qa_ref;
+    UPDATE ordering.plate_set SET status = 'IN_USE', holder_workshop_id = (SELECT workshop_a FROM qa_ref),
            made_on = CURRENT_DATE WHERE id = md5('qa-pen:do')::uuid;
     INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
                                     origin_snapshot_id, status, entered_by, entered_at)

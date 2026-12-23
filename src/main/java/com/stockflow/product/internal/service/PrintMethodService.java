@@ -25,7 +25,7 @@ import com.stockflow.product.internal.domain.PrintToneMode;
 import com.stockflow.product.internal.domain.SeamMode;
 import com.stockflow.product.internal.domain.TaperedCupArtwork;
 import com.stockflow.product.spi.PrintMethodDesigns;
-import com.stockflow.product.spi.PrintMethodProducers;
+import com.stockflow.product.spi.PrintMethodWarehouses;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -49,7 +49,7 @@ import java.util.stream.Collectors;
  * <p>A save locks the method's row first ({@code FOR UPDATE}) and checks the version the editor read: two Sales Managers
  * saving the same method are served one after the other, and the second is told it changed (409
  * {@code OPTIMISTIC_LOCK}) rather than overwriting it. A method is never deleted (plan §3.4): switched off, the drafts
- * on it choose again and approved designs keep what they froze; nothing is refused because designs or producers use
+ * on it choose again and approved designs keep what they froze; nothing is refused because designs or warehouses use
  * it - the counts are shown ({@link Usage}), the decision is the editor's.</p>
  */
 @Service
@@ -62,17 +62,17 @@ public class PrintMethodService {
     /** Absent where the design module is not: then the counts are unknown (null), never 0. */
     private final ObjectProvider<PrintMethodDesigns> designs;
     /** Absent where the order module is not, or before it implements the count. */
-    private final ObjectProvider<PrintMethodProducers> producers;
+    private final ObjectProvider<PrintMethodWarehouses> warehouses;
 
     PrintMethodService(PrintMethodRepository methods, PrintProductTypeRepository types, PrintRuleHistory history,
                        PrintOptionService options, ObjectProvider<PrintMethodDesigns> designs,
-                       ObjectProvider<PrintMethodProducers> producers) {
+                       ObjectProvider<PrintMethodWarehouses> warehouses) {
         this.methods = methods;
         this.types = types;
         this.history = history;
         this.options = options;
         this.designs = designs;
-        this.producers = producers;
+        this.warehouses = warehouses;
     }
 
     /**
@@ -102,12 +102,12 @@ public class PrintMethodService {
     }
 
     /**
-     * Who a method touches. {@code designs}, {@code pendingReviews} and {@code producers} are null while the module
+     * Who a method touches. {@code designs}, {@code pendingReviews} and {@code warehouses} are null while the module
      * that knows them does not answer ({@code product :: spi}).
      *
      * @param variants the variants whose active template offers the method
      */
-    public record Usage(long variants, Long designs, Long pendingReviews, Long producers) {
+    public record Usage(long variants, Long designs, Long pendingReviews, Long warehouses) {
     }
 
     /** A method with the codes and shapes of the types its cells name, and its usage. */
@@ -491,16 +491,16 @@ public class PrintMethodService {
         PrintMethodDesigns designCounter = designs.getIfAvailable();
         Map<String, PrintMethodDesigns.Usage> designUsage = designCounter == null ? null
                 : designCounter.countByMethod(found.stream().map(PrintMethod::code).toList());
-        PrintMethodProducers producerCounter = producers.getIfAvailable();
-        Map<UUID, Long> producerUsage = producerCounter == null ? null
-                : producerCounter.countByMethod(found.stream().map(PrintMethod::id).toList());
+        PrintMethodWarehouses warehouseCounter = warehouses.getIfAvailable();
+        Map<UUID, Long> warehouseUsage = warehouseCounter == null ? null
+                : warehouseCounter.countByMethod(found.stream().map(PrintMethod::id).toList());
         List<View> views = new ArrayList<>();
         for (PrintMethod method : found) {
             PrintMethodDesigns.Usage d = designUsage == null ? null
                     : designUsage.getOrDefault(method.code(), new PrintMethodDesigns.Usage(0, 0));
             Usage usage = new Usage(offering.getOrDefault(method.id(), 0L),
                     d == null ? null : d.designs(), d == null ? null : d.pendingReview(),
-                    producerUsage == null ? null : producerUsage.getOrDefault(method.id(), 0L));
+                    warehouseUsage == null ? null : warehouseUsage.getOrDefault(method.id(), 0L));
             views.add(new View(method, byId, usage));
         }
         return views;

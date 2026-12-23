@@ -17,16 +17,15 @@ import java.util.stream.Stream;
  * it ({@code GET /api/v1/goods-receipts}), through {@link GoodsReceiptQueries}, which reads the list that screen reads.
  * Its warehouse rule is therefore the screen's: a warehouse-bound user sees only their warehouses' receipts.
  *
- * <p><b>A receipt is against a production order</b> since the rescope (ADR-0010, kltn-docs 03): printed goods come back
- * from the producer in whole cartons, within what the order asks for, so nothing waits for approval and there is no QC
- * step (03 BR-02, BR-07). Where it stands is its status: counted but not confirmed (DRAFT), waiting to be put away
+ * <p><b>A receipt is against a production order</b> since the rescope (ADR-0010, kltn-docs 03): the printed goods come in
+ * whole cartons, within what the order asks for, so nothing waits for approval and there is no QC
+ * step (03 BR-02, BR-07). Where it stands is its status: being counted or handed over to be counted (DRAFT), waiting to be put away
  * (IN_PUTAWAY), finished (CLOSED), abandoned (CANCELLED). PENDING_APPROVAL is not offered: no row can hold it any more
  * ({@code ck_goods_receipts_status}), so {@link GoodsReceiptQueries#STATUSES} leaves it out. A row carries no lines, so
  * it does not say how many cartons are left to put away.</p>
  *
  * <p><b>What a row leaves out</b>: who received and who confirmed it (staff names) and the delivery-note reference,
- * typed by hand. The producer is named as on the screen, a long company name cut so that fifty rows fit in one result;
- * the receipt list holds no contact of it.</p>
+ * typed by hand.</p>
  */
 @Component
 class FindGoodsReceiptsTool implements AssistantTool {
@@ -41,17 +40,17 @@ class FindGoodsReceiptsTool implements AssistantTool {
             GoodsReceiptQueries.STATUSES.stream().filter(status -> !"CONFIRMED".equals(status))).toList();
 
     private static final ToolSpec SPEC = new ToolSpec("findGoodsReceipts",
-            "Goods receipts (printed goods back from a producer, counted in whole cartons against a production "
+            "Goods receipts (printed goods, counted in whole cartons against a production "
                     + "order), most recently received first: receipt number, receiptType (PRODUCTION; PURCHASE only "
                     + "for a legacy receipt from before purchasing was dropped), the production order code, the "
-                    + "producer, warehouse, status, when it was received, confirmed and closed. status: DRAFT counted "
-                    + "but not confirmed yet; IN_PUTAWAY confirmed, its cartons waiting to be put away on the shelves; "
+                    + "warehouse, status, when it was received, confirmed and closed. status: DRAFT waiting "
+                    + "to be counted or being counted, not confirmed yet; IN_PUTAWAY confirmed, its cartons waiting to be put away on the shelves; "
                     + "CLOSED finished (every carton put away); CANCELLED abandoned before confirming. There is no QC "
                     + "step and nothing waits for approval. OPEN asks for DRAFT and IN_PUTAWAY together, the work "
                     + "still to do. "
                     + "A row has no lines: it does not say how many cartons are left to put away. Only receipts of the "
                     + "warehouses the user may see. Filter by status and by text in the receipt number; there is no "
-                    + "filter by production order, producer or warehouse, so when a question is about one of those, "
+                    + "filter by production order or warehouse, so when a question is about one of those, "
                     + "use only a list that is not truncated, and otherwise say what the count covers. total counts "
                     + "every match; when it is above the receipts returned (truncated), say how many were left out.",
             ToolSchema.object()
@@ -106,20 +105,11 @@ class FindGoodsReceiptsTool implements AssistantTool {
     record Answer(List<Row> receipts, long total, boolean truncated) {
     }
 
-    /**
-     * @param producerName as the list shows it, cut to {@value #MAX_PRODUCER_NAME} characters and an ellipsis: enough
-     *                     to tell producers apart, and fifty rows of long company names still fit in one result
-     */
-    record Row(String receiptNumber, String receiptType, String productionOrderCode, String producerName,
-               String warehouseCode, String status, Instant receivedAt, Instant confirmedAt, Instant closedAt) {
-
-        static final int MAX_PRODUCER_NAME = 60;
+    record Row(String receiptNumber, String receiptType, String productionOrderCode, String warehouseCode,
+               String status, Instant receivedAt, Instant confirmedAt, Instant closedAt) {
 
         static Row of(GoodsReceiptSummary receipt) {
-            String producer = receipt.producerName();
             return new Row(receipt.number(), receipt.receiptType(), receipt.productionOrderCode(),
-                    producer != null && producer.length() > MAX_PRODUCER_NAME
-                            ? producer.substring(0, MAX_PRODUCER_NAME) + "…" : producer,
                     receipt.warehouseCode(), receipt.status(), receipt.receivedAt(), receipt.confirmedAt(),
                     receipt.closedAt());
         }

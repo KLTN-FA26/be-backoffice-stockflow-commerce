@@ -1,7 +1,9 @@
 package com.stockflow.order.internal.domain;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -20,10 +22,27 @@ public interface ProductionOrderReceiptRepository {
     record Registered(UUID productionOrderId, UUID receiptId, String receiptNumber, Status status) {
     }
 
+    /** A draft receipt that says what was handed over: cartons by production order line. */
+    record OpenHandover(UUID productionOrderId, UUID receiptId, String receiptNumber, Instant openedAt,
+                        Map<UUID, Integer> cartonsByLine) {
+    }
+
     Optional<Registered> find(UUID productionOrderId, UUID receiptId);
 
     /** Registers a draft receipt of the production order. */
     void open(UUID productionOrderId, UUID receiptId, String receiptNumber, Instant at);
+
+    /** Writes, once, the cartons of each production order line handed over with a registered draft. */
+    void handOver(UUID receiptId, Map<UUID, Integer> cartonsByLine);
+
+    /** The handovers of these production orders the warehouse has not settled, by receipt number. */
+    List<OpenHandover> openHandovers(Collection<UUID> productionOrderIds);
+
+    /** What was handed over with a receipt, by production order line; empty for one started without a handover. */
+    Map<UUID, Integer> handedOver(UUID receiptId);
+
+    /** The cartons handed over with each of these receipts, all lines together; one without a handover is left out. */
+    Map<UUID, Integer> cartonsHandedOver(Collection<UUID> receiptIds);
 
     /** Settles a draft: {@code CONFIRMED} or {@code CANCELLED}. */
     void settle(UUID productionOrderId, UUID receiptId, Status status, Instant at);

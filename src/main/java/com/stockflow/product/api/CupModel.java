@@ -3,7 +3,7 @@ package com.stockflow.product.api;
 /**
  * A paper or PET cup: a truncated cone whose wall is printed on one band, unrolled flat into an annular sector (or a
  * rectangle, when the wall is nearly straight) that closes exactly once round the cup. No glue flap: the shop describes
- * where the artwork sits, the producer builds the print file - die-line, overlap and bleed included (kltn-docs 01
+ * where the artwork sits, the printer builds the print file - die-line, overlap and bleed included (kltn-docs 01
  * §4.10, owner decision 2026-12-01).
  *
  * @param topDiameterMm      diameter at the rim

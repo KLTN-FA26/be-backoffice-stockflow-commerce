@@ -1,7 +1,7 @@
 -- =============================================================================
 -- Adversarial checks + happy paths: production order slips (V20261110000200, team plan 4A-3; kltn-docs 17 §4.3
 -- step 7, BR-23): one slip per production order, only once it is sent, kept as it was sent. The fixtures are QA 21's
--- (a confirmed order of a signed contract shipping from HCM, a producer). Needs the demo seed (demo.editor draws up
+-- (a confirmed order of a signed contract shipping from HCM). Needs the demo seed (demo.editor draws up
 -- and sends, V20261213000100). Rolled back at the end.
 -- =============================================================================
 \set ON_ERROR_STOP on
@@ -134,17 +134,16 @@ UPDATE ordering.customer_order o SET status = 'CONFIRMED', contract_signed_at = 
        shipping_warehouse_chosen_at = NOW(), shipping_warehouse_chosen_by = md5('demo:user:editor')::uuid
   FROM warehouse.warehouse w WHERE w.prefix = 'HCM' AND o.id = md5('qa30:order')::uuid;
 SET LOCAL session_replication_role = origin;
-INSERT INTO ordering.producer (id, code, name, channel, email)
-VALUES (md5('qa30:producer')::uuid, 'QA-XUONG-SLP', 'QA xuong in', 'EMAIL', 'don@qa-xuong.vn');
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
 
 CREATE FUNCTION pg_temp.draft(po_id UUID, warehouse_prefix TEXT, sample_default BOOLEAN, sample BOOLEAN, waiver TEXT,
                               po_code TEXT) RETURNS void LANGUAGE sql AS $$
-    INSERT INTO ordering.production_order (id, code, sales_order_id, delivery_batch_id, customer_id, producer_id,
-                                           receiving_warehouse_id, need_by_date, status, sample_approval_required,
+    INSERT INTO ordering.production_order (id, code, sales_order_id, delivery_batch_id, customer_id,
+                                           receiving_warehouse_id, workshop_id, need_by_date, status, sample_approval_required,
                                            sample_required_by_default, sample_waiver_reason, drawn_up_by)
-    SELECT po_id, po_code, o.id, md5('qa30:b2')::uuid, o.customer_id, md5('qa30:producer')::uuid, w.id,
+    SELECT po_id, po_code, o.id, md5('qa30:b2')::uuid, o.customer_id, w.id,
+           (SELECT k.id FROM ordering.workshop k WHERE k.warehouse_id = w.id),
            CURRENT_DATE + 44, 'DRAFT', sample, sample_default, waiver, md5('demo:user:editor')::uuid
       FROM ordering.customer_order o, warehouse.warehouse w
      WHERE o.id = md5('qa30:order')::uuid AND w.prefix = warehouse_prefix
@@ -173,7 +172,7 @@ SELECT pg_temp.expect_fail('SL1 a slip for a draft', $q$
     SELECT pg_temp.slip(md5('qa30:po1')::uuid, 'documents/2026/11/10/a.pdf', repeat('a', 64), 2048) $q$);
 -- (SL2, a slip for a production order awaiting approval, went with the approval step: V20261213000100.)
 SELECT pg_temp.expect_ok('SL3 sent by the coordinator', $q$
-    UPDATE ordering.production_order SET status = 'SENT', sent_by = md5('demo:user:editor')::uuid, sent_at = NOW()
+    UPDATE ordering.production_order SET status = 'SENT', sent_by = md5('demo:user:editor')::uuid, workshop_name = 'Xuong QA', sent_at = NOW()
      WHERE id = md5('qa30:po1')::uuid $q$);
 
 \echo '--- what a slip is: a PDF kept in the documents category, with its SHA-256'
@@ -201,12 +200,12 @@ SELECT pg_temp.expect_fail('SL10 its file replaced', $q$
 SELECT pg_temp.expect_fail('SL11 removed', $q$
     DELETE FROM ordering.production_order_slip WHERE production_order_id = md5('qa30:po1')::uuid $q$);
 SELECT pg_temp.expect_fail('SL12 another production order''s slip naming the same file', $q$
-    UPDATE ordering.production_order SET status = 'SENT', sent_by = md5('demo:user:editor')::uuid, sent_at = NOW()
+    UPDATE ordering.production_order SET status = 'SENT', sent_by = md5('demo:user:editor')::uuid, workshop_name = 'Xuong QA', sent_at = NOW()
      WHERE id = md5('qa30:po2')::uuid;
     SELECT pg_temp.slip(md5('qa30:po2')::uuid, 'documents/2026/11/10/a.pdf', repeat('a', 64), 2048) $q$);
 SELECT pg_temp.expect_ok('SL13 the slip written before the sending, in the same transaction (checked at commit)', $q$
     SELECT pg_temp.slip(md5('qa30:po2')::uuid, 'documents/2026/11/10/c.pdf', repeat('c', 64), 4096);
-    UPDATE ordering.production_order SET status = 'SENT', sent_by = md5('demo:user:editor')::uuid, sent_at = NOW()
+    UPDATE ordering.production_order SET status = 'SENT', sent_by = md5('demo:user:editor')::uuid, workshop_name = 'Xuong QA', sent_at = NOW()
      WHERE id = md5('qa30:po2')::uuid $q$);
 SELECT pg_temp.expect_true('SL14 each sent production order has its one slip',
     (SELECT count(*) FROM ordering.production_order_slip

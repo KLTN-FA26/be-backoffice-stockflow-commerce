@@ -12,6 +12,7 @@ import com.stockflow.support.RedisContainer;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.SecuredMvc;
 import com.stockflow.support.StaffFixtures;
+import com.stockflow.support.WarehousePrints;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -111,15 +112,14 @@ class CustomerPlateKeepIntegrationTest {
     }
 
     @Test
-    @DisplayName("Decision of 19/12: kept at two producers, the day is the one the back office shows - the set the SKU "
+    @DisplayName("Decision of 19/12: kept at two warehouses, the day is the one the back office shows - the set the SKU "
             + "prints with - never the latest of the two")
-    void twoProducersShowTheDayTheBackOfficeShows() throws Exception {
+    void twoWarehousesShowTheDayTheBackOfficeShows() throws Exception {
         String sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 10).sku();
         UUID first = tx.execute(s -> PlateSetRows.notMade(jdbc, sku));
         LocalDate madeOn = LocalDate.now().minusMonths(2);
         made(first, madeOn);
-        UUID other = jdbc.queryForObject("SELECT id FROM ordering.producer WHERE code <> 'INDN' AND status = 'ACTIVE' "
-                + "ORDER BY code LIMIT 1", UUID.class);
+        UUID other = com.stockflow.support.DemoData.WAREHOUSE_HCM;
         tx.executeWithoutResult(s -> PlateSetRows.keptAt(jdbc, sku, other, LocalDate.now()));
 
         LocalDate expected = madeOn.plusMonths(idleMonths);
@@ -173,16 +173,16 @@ class CustomerPlateKeepIntegrationTest {
         return "/api/v1/customer-skus/me/" + sku + "/plate-keep";
     }
 
-    /** Made at a demo producer on {@code madeOn}, as the first production order going into production makes it. */
+    /** Made at a demo warehouse on {@code madeOn}, as the first production order going into production makes it. */
     private void made(UUID set, LocalDate madeOn) {
-        UUID producer = jdbc.queryForObject("SELECT id FROM ordering.producer WHERE code = 'INDN'", UUID.class);
+        UUID warehouse = jdbc.queryForObject("SELECT id FROM warehouse.warehouse WHERE prefix = 'DNI'", UUID.class);
         tx.executeWithoutResult(s -> {
             jdbc.update("""
                     INSERT INTO ordering.plate_set_change (id, plate_set_id, action, holder_after, changed_by,
                                                            changed_at)
-                    VALUES (gen_random_uuid(), ?, 'MADE', ?, ?, NOW())""", set, producer, coordinator);
-            jdbc.update("UPDATE ordering.plate_set SET status = 'IN_USE', holder_producer_id = ?, made_on = ? "
-                    + "WHERE id = ?", producer, madeOn, set);
+                    VALUES (gen_random_uuid(), ?, 'MADE', ?, ?, NOW())""", set, WarehousePrints.workshopOf(jdbc, warehouse), coordinator);
+            jdbc.update("UPDATE ordering.plate_set SET status = 'IN_USE', holder_workshop_id = ?, made_on = ? "
+                    + "WHERE id = ?", WarehousePrints.workshopOf(jdbc, warehouse), madeOn, set);
         });
     }
 

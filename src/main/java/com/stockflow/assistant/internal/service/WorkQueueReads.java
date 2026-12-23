@@ -105,7 +105,7 @@ public class WorkQueueReads {
         return orderRows(ordersIn(OrderStatus.PENDING_PAYMENT, narrowing));
     }
 
-    /** {@code GET /api/v1/orders?status=AWAITING_STOCK}: waiting for goods a producer is printing. */
+    /** {@code GET /api/v1/orders?status=AWAITING_STOCK}: waiting for goods being printed. */
     @RequiresPermission(resource = ToolPermissions.SALES_ORDERS, action = Action.READ)
     public Read awaitingStock(Narrowing narrowing) {
         return orderRows(ordersIn(OrderStatus.AWAITING_STOCK, narrowing));
@@ -162,14 +162,11 @@ public class WorkQueueReads {
         ScopeGuards.requireBackOffice(narrowing.user());
         PageResponse<ProductionOrderQueries.FollowUp> page = productionOrders.followUps(narrowing.today(), null,
                 narrowing.warehouseId(), ITEMS);
-        // G-2 / B6: the producer's name only for production-dispatch:READ, as the production order screens send it.
-        boolean namesProducers = narrowing.user() != null
-                && narrowing.user().can(ToolPermissions.PRODUCTION_DISPATCH, Action.READ);
         List<Item> items = page.items().stream().map(followUp -> new Item(followUp.order().code(),
                 join(label("FollowUpReason", followUp.reason().name()), followUp.daysLate() == null ? null
                                 : messages.get("assistant.workQueue.daysLate", "{0} days late",
                                 String.valueOf(followUp.daysLate())),
-                        namesProducers ? followUp.order().producerName() : null), null,
+                        followUp.order().receivingWarehouseCode()), null,
                 WorkLinks.productionOrder(followUp.order().id()))).toList();
         boolean late = !page.items().isEmpty()
                 && page.items().getFirst().reason() == ProductionOrderQueries.FollowUpReason.LATE;

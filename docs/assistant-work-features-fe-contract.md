@@ -352,7 +352,7 @@ carton lookup answers; an unknown LPN **404 `STOCK_PACKAGE_NOT_FOUND`**). Determ
   when it is still being received or nothing moved it since its receipt. `detail` is in the user's language, the
   carton's and the stock's status included ("trạng thái trong kho", not `IN_STOCK`).
 
-### 3.3 Production follow-ups - `GET /production-follow-ups` and `POST /production-follow-ups/{id}/message-draft`
+### 3.3 Production follow-ups - `GET /production-follow-ups`
 
 The Production Coordinator's list of production orders to chase, the most urgent first, with the delivery batch and
 customer each holds up. Permission `production-orders:READ`, under the production orders screen's warehouse rule.
@@ -363,7 +363,6 @@ GET  -> { today, total, truncated,
                     daysLate|null, cartons, receivedCartons,
                     affects: [{ orderNumber|null, batchSeq|null, customerName|null, windowStart|null, windowEnd|null }],
                     priority: "HIGH"|"MEDIUM"|"LOW", href }] }      (at most 50)
-POST -> { draft: Draft }
 ```
 
 - On the list: production orders with the producer (SENT, ACCEPTED, SAMPLE_PENDING, IN_PRODUCTION,
@@ -373,12 +372,6 @@ POST -> { draft: Draft }
   read on today's dates rather than on alerts recomputed overnight.
 - `affects` is the one batch it was drawn up for (one production order per batch). `orderNumber` and `customerName`
   only for a user with `sales-orders:READ`, as the order list names them.
-- The draft needs `production-orders:UPDATE` (the production order's send, acceptance and progress actions: the
-  Production Coordinator's); Sales and warehouse managers who read the list get 403 - show the button only with it.
-- The draft is to the **producer**: built from the production order's code, status, SKUs with cartons ordered and
-  received, dates (`dd/MM/yyyy`) and the latest print sample round - never a customer, an order number or a price. 404
-  `PRODUCTION_ORDER_NOT_FOUND` (also another warehouse's), 409 `PRODUCTION_ORDER_STATUS_INVALID` for one not with its
-  producer, 503 `ASSISTANT_UNAVAILABLE`, 429 sharing the questions' limit. `sources` holds the production order.
 
 ## 4. Help when the system says no
 
@@ -449,5 +442,5 @@ Counts per feature key, role and day. Permission `assistant-usage:READ` (System 
   content is stored. Kept 400 days.
 - Feature keys: `chat` (a question answered in the panel), `today` (the "today" card), `next-steps`, `reply-draft`,
   `chat-summary`, `price-review`, `match-suggestions`, `collections`, `reminder-draft`, `work-queue`,
-  `carton-investigation`, `production-follow-ups`, `producer-message-draft`, `error-explanation`. Each endpoint counts
+  `carton-investigation`, `production-follow-ups`, `error-explanation`. Each endpoint counts
   its own key after it answered (`AssistantTelemetry.featureUsed`), so a refused or failed call is not a use.

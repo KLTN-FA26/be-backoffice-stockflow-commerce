@@ -6,7 +6,7 @@ import java.util.UUID;
 
 /**
  * What approved design snapshots are printed with, by snapshot id: a production order line names the snapshot it is
- * printed to, not a SKU, and its producer's capability, its slip and its producer's e-mail read the snapshot's print
+ * printed to, not a SKU, and its warehouse's capability and its slip read the snapshot's print
  * facts (design-3d-print plan §3.6, §5.3). Read-only.
  */
 public interface DesignPrints {

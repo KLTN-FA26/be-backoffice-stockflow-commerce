@@ -17,6 +17,7 @@ import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.RedisContainer;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.TestUsers;
+import com.stockflow.support.WarehousePrints;
 import com.stockflow.support.WithCurrentUser;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.AfterEach;
@@ -105,6 +106,8 @@ class FulfillmentTaskContextIntegrationTest {
                                                  version, created_at)
                 VALUES (?, 'Second warehouse', 'ACTIVE', ?, 'Somewhere', 'M', 50, 50, 0, NOW())""",
                 hn, "F" + UUID.randomUUID().toString().substring(0, 6).toUpperCase(Locale.ROOT)));
+        // A warehouse ships only what it prints (ADR-0023), so one an order is given needs a workshop.
+        tx.executeWithoutResult(s -> WarehousePrints.everyMethod(jdbc, hn));
         coordinator = staff("SYSTEM_ADMIN");
         managerHcm = staff("WAREHOUSE_MANAGER", HCM);
         managerHn = staff("WAREHOUSE_MANAGER", hn);

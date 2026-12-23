@@ -41,7 +41,7 @@ import java.util.UUID;
  * Sales' pricing requests (quote rework 18/12, HOP-DONG-API §2): "Chốt yêu cầu" confirms one and forwards it to the
  * coordinator; the queues every role reads (the coordinator's step ROUTING, the Accountant's COSTING); a revision, a
  * cancellation, and the coordinator's return from routing. No cost is ever in these answers (costs: §4.3, behind
- * {@code sales-cost-sheets}); producers are hidden from Sales (D10). Staff only.
+ * {@code sales-cost-sheets}). Staff only.
  */
 @RestController
 @Tag(name = "Pricing requests", description = "Sales' confirmed requests for a price, confirmed feasible and costed")
@@ -145,7 +145,7 @@ class PricingRequestController {
     }
 
     @GetMapping("/api/v1/pricing-requests/{id}")
-    @Operation(summary = "One pricing request: no cost and no producer in it. 404 PRICING_REQUEST_NOT_FOUND")
+    @Operation(summary = "One pricing request: no cost in it. 404 PRICING_REQUEST_NOT_FOUND")
     @RequiresPermission(resource = OrderResources.PRICING_REQUESTS, action = Action.READ)
     public ApiResponse<PricingRequestViews.Detail> get(@PathVariable UUID id, @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);

@@ -20,10 +20,9 @@ import java.util.stream.Stream;
 
 /**
  * The production orders screen as a list ({@code GET /api/v1/production-orders}, 4A-2, kltn-docs 17 §4.3, §5.3):
- * "LSX của đơn SO-… tới đâu rồi?", "lệnh sản xuất nào đang trễ?", "nhà sản xuất đã giao đủ chưa?". Since the rescope
- * printing is done by producers outside the system, one production order per delivery batch, and the order waits
- * AWAITING_STOCK while it is made; the sales order's own status does not say how far the producer is, so this is where
- * the answer is.
+ * "LSX của đơn SO-… tới đâu rồi?", "lệnh sản xuất nào đang trễ?", "kho đã in xong chưa?". The order's
+ * warehouse prints what it lacks, one production order per delivery batch, and the order waits AWAITING_STOCK while it
+ * is made; the sales order's own status does not say how far the printing is, so this is where the answer is.
  *
  * <p><b>Same rules as the screen.</b> The rows come from {@link ProductionOrderQueries}, which applies the screen's
  * warehouse rule (a warehouse-bound caller sees the production orders received at their warehouses), and the screen's
@@ -36,8 +35,8 @@ import java.util.stream.Stream;
  * none of it says how far the work is.</p>
  *
  * <p><b>Late, worked out here.</b> A small model compares dates badly, and "which are late?" is the question asked.
- * {@code overdue} (still open and the need-by day has passed, in Vietnam) and {@code atRisk} (the producer expects
- * the goods after the need-by day, the AT_RISK of 4A-7) are two comparisons of the row's own dates, made once here.</p>
+ * {@code overdue} (still open and the need-by day has passed, in Vietnam) and {@code atRisk} (the goods
+ * are expected after the need-by day, the AT_RISK of 4A-7) are two comparisons of the row's own dates, made once here.</p>
  */
 @Component
 class FindProductionOrdersTool implements AssistantTool {
@@ -47,8 +46,6 @@ class FindProductionOrdersTool implements AssistantTool {
      * of the longest still fit well under the result limit, where fifty would not.
      */
     static final int MAX_ROWS = 30;
-    /** A producer's registered name can be long; thirty rows of it must still fit in one result. */
-    static final int MAX_PRODUCER_NAME = 40;
     /** The SKUs of one production order, joined; a longer list is cut with an ellipsis. */
     static final int MAX_SKUS = 3;
 
@@ -60,23 +57,22 @@ class FindProductionOrdersTool implements AssistantTool {
     private static final int MAX_NUMBER = 32;
 
     private static final ToolSpec SPEC = new ToolSpec("findProductionOrders",
-            "Production orders (lệnh sản xuất): printed goods ordered from an outside producer for one delivery batch "
+            "Production orders (lệnh sản xuất): goods the warehouse prints for one delivery batch "
                     + "of a customer order, most recently drawn up first. Each row: code, status, the customer order "
                     + "number (salesOrderNumber, only for a user who may read orders or who filtered by it), "
-                    + "deliveryBatchSeq, the producer and its standard lead time in days (producerLeadDays: both "
-                    + "null for a user who may not see who prints, who is not to be told), the "
-                    + "warehouse it is received at, needByDate (when the batch needs the goods), "
-                    + "expectedCompletionDate (the producer's own expected day, from its acceptance on), overdue "
-                    + "(still open and needByDate has passed), atRisk (still open and the producer expects the goods "
+                    + "deliveryBatchSeq, the "
+                    + "warehouse that prints and receives it, needByDate (when the batch needs the goods), "
+                    + "expectedCompletionDate (the day the goods are expected done, from its acceptance on), overdue "
+                    + "(still open and needByDate has passed), atRisk (still open and the goods are expected "
                     + "after needByDate), cartons ordered and receivedCartons confirmed so "
                     + "far, the SKUs, and the print sample: sampleRequired, sampleRounds and sampleStatus of the "
                     + "latest round (WAITING for the customer's answer, APPROVED, REPRINT_REQUESTED). status: DRAFT "
-                    + "being drawn up; PENDING_APPROVAL waiting for the Sales Manager; SENT to the producer; ACCEPTED "
-                    + "by the producer; SAMPLE_PENDING its print sample waits for the customer; IN_PRODUCTION mass "
+                    + "being drawn up; PENDING_APPROVAL waiting for the Sales Manager; SENT into printing; ACCEPTED; "
+                    + "SAMPLE_PENDING its print sample waits for the customer; IN_PRODUCTION mass "
                     + "printing; PARTIALLY_RECEIVED part of it received; RECEIVED all received; CANCELLED before mass "
                     + "printing; CLOSED after it, short. OPEN asks for every status still to bring goods (all but "
                     + "RECEIVED, CANCELLED and CLOSED). Filter by status, by the customer order number and by text in "
-                    + "the code; there is no filter by producer, warehouse or SKU and no filter on lateness, so for "
+                    + "the code; there is no filter by warehouse or SKU and no filter on lateness, so for "
                     + "such a question use only a list that is not truncated, and otherwise say what the rows cover. "
                     + "total counts every match; when it is above the rows returned (truncated), say how many were "
                     + "left out. A user limited to particular warehouses sees only the production orders received at "
@@ -133,13 +129,10 @@ class FindProductionOrdersTool implements AssistantTool {
         };
         boolean showsOrderNumbers = salesOrderNumber != null
                 || caller.map(user -> user.can(ToolPermissions.SALES_ORDERS, Action.READ)).orElse(false);
-        // G-2 / B6: the production order screens send the producer only to production-dispatch:READ; the mirror too.
-        boolean showsProducer = caller.map(user -> user.can(ToolPermissions.PRODUCTION_DISPATCH, Action.READ))
-                .orElse(false);
         LocalDate today = BusinessDate.of(clock.instant());
         PageResponse<ProductionOrderQueries.ProductionOrderRow> page = productionOrders.productionOrders(statuses,
                 salesOrderNumber, code, limit);
-        List<Row> rows = page.items().stream().map(row -> Row.of(row, showsOrderNumbers, showsProducer, today)).toList();
+        List<Row> rows = page.items().stream().map(row -> Row.of(row, showsOrderNumbers, today)).toList();
         return new Answer(rows, page.totalElements(), page.totalElements() > rows.size());
     }
 
@@ -152,31 +145,25 @@ class FindProductionOrdersTool implements AssistantTool {
 
     /**
      * @param salesOrderNumber null for a caller who may not read orders and did not type it
-     * @param producerName     as registered, cut to {@value #MAX_PRODUCER_NAME} characters and an ellipsis; null, as
-     *                         {@code producerLeadDays}, for a caller without {@code production-dispatch:READ}
      * @param overdue          still to bring goods and its need-by day is before today in Vietnam
-     * @param atRisk           still to bring goods and the producer's expected day is after the need-by day (4A-7
+     * @param atRisk           still to bring goods and its expected day is after the need-by day (4A-7
      *                         AT_RISK)
      * @param cartons          ordered on every line; {@code receivedCartons} confirmed by receipts so far
      * @param skus             the SKUs it prints, joined; the first {@value #MAX_SKUS} and an ellipsis when more
      * @param sampleStatus     the latest print sample round: WAITING, APPROVED or REPRINT_REQUESTED; null when no
      *                         round was opened
      */
-    record Row(String code, String status, String salesOrderNumber, Integer deliveryBatchSeq, String producerName,
-               Integer producerLeadDays, String warehouseCode, LocalDate needByDate, LocalDate expectedCompletionDate,
+    record Row(String code, String status, String salesOrderNumber, Integer deliveryBatchSeq, String warehouseCode, LocalDate needByDate, LocalDate expectedCompletionDate,
                boolean overdue, boolean atRisk, int cartons, int receivedCartons, String skus, boolean sampleRequired, int sampleRounds, String sampleStatus) {
 
-        static Row of(ProductionOrderQueries.ProductionOrderRow row, boolean showsOrderNumber, boolean showsProducer,
+        static Row of(ProductionOrderQueries.ProductionOrderRow row, boolean showsOrderNumber,
                       LocalDate today) {
-            String producer = showsProducer ? row.producerName() : null;
             boolean open = ProductionOrderQueries.OPEN_STATUSES.contains(row.status());
             ProductionOrderQueries.SampleRound latest = row.latestSampleRound();
             List<String> skus = row.lines().stream().map(ProductionOrderQueries.Line::sku).distinct().toList();
             return new Row(row.code(), row.status(), showsOrderNumber ? row.salesOrderNumber() : null,
                     row.deliveryBatchSeq(),
-                    producer != null && producer.length() > MAX_PRODUCER_NAME
-                            ? producer.substring(0, MAX_PRODUCER_NAME) + "…" : producer,
-                    showsProducer ? Integer.valueOf(row.producerLeadDays()) : null, row.receivingWarehouseCode(), row.needByDate(),
+                    row.receivingWarehouseCode(), row.needByDate(),
                     row.expectedCompletionDate(),
                     open && row.needByDate() != null && row.needByDate().isBefore(today),
                     open && row.expectedCompletionDate() != null && row.needByDate() != null

@@ -478,7 +478,7 @@ class DocumentCardsTest {
     }
 
     @Test
-    @DisplayName("D11.4 PRODUCTION_PROGRESS: about the production order, related to the order, no producer; arrived - "
+    @DisplayName("D11.4 PRODUCTION_PROGRESS: about the production order, related to the order; arrived - "
             + "ACTED")
     void productionProgressCard() throws Exception {
         UUID production = UUID.randomUUID();
@@ -490,7 +490,6 @@ class DocumentCardsTest {
         assertThat(posted.getValue().kind()).isEqualTo(CardKind.PRODUCTION_PROGRESS);
         assertThat(posted.getValue().about()).isEqualTo(ref);
         assertThat(posted.getValue().related()).containsExactly(new ContextRef(ContextKind.ORDER, order));
-        assertThat(posted.getValue().payload().has("producerId")).isFalse();
 
         ChatMessage card = card(CardKind.PRODUCTION_PROGRESS, json.writeValueAsString(posted.getValue().payload()));
         when(messages.cardsAbout(ref, CardKind.PRODUCTION_PROGRESS)).thenReturn(List.of(card));

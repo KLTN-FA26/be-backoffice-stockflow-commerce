@@ -5,7 +5,10 @@ import jakarta.persistence.EntityManager;
 import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
+import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -50,6 +53,69 @@ class ProductionOrderReceiptRepositoryAdapter implements ProductionOrderReceiptR
                 .executeUpdate();
         // A draft receipt against the order is news about it: the warehouse list and this one move together.
         touch.touch(productionOrderId);
+    }
+
+    @Override
+    public void handOver(UUID receiptId, Map<UUID, Integer> cartonsByLine) {
+        cartonsByLine.forEach((lineId, cartons) -> entityManager.createNativeQuery("""
+                        INSERT INTO ordering.production_order_receipt_line (goods_receipt_id, production_order_line_id,
+                                                                            cartons)
+                        VALUES (:receipt, :line, :cartons)""")
+                .setParameter("receipt", receiptId)
+                .setParameter("line", lineId)
+                .setParameter("cartons", cartons)
+                .executeUpdate());
+    }
+
+    @Override
+    public List<OpenHandover> openHandovers(Collection<UUID> productionOrderIds) {
+        if (productionOrderIds.isEmpty()) {
+            return List.of();
+        }
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = entityManager.createNativeQuery("""
+                        SELECT r.production_order_id, r.goods_receipt_id, r.receipt_number, r.opened_at,
+                               l.production_order_line_id, l.cartons
+                          FROM ordering.production_order_receipt r
+                          JOIN ordering.production_order_receipt_line l ON l.goods_receipt_id = r.goods_receipt_id
+                         WHERE r.production_order_id IN (:orders) AND r.status = 'DRAFT'
+                         ORDER BY r.receipt_number, l.production_order_line_id""")
+                .setParameter("orders", productionOrderIds)
+                .getResultList();
+        Map<UUID, OpenHandover> found = new LinkedHashMap<>();
+        rows.forEach(row -> found.computeIfAbsent((UUID) row[1], id -> new OpenHandover((UUID) row[0], id,
+                        (String) row[2], (Instant) row[3], new LinkedHashMap<>()))
+                .cartonsByLine().put((UUID) row[4], (Integer) row[5]));
+        return List.copyOf(found.values());
+    }
+
+    @Override
+    public Map<UUID, Integer> handedOver(UUID receiptId) {
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = entityManager.createNativeQuery("""
+                        SELECT production_order_line_id, cartons FROM ordering.production_order_receipt_line
+                         WHERE goods_receipt_id = :receipt ORDER BY production_order_line_id""")
+                .setParameter("receipt", receiptId)
+                .getResultList();
+        Map<UUID, Integer> cartons = new LinkedHashMap<>();
+        rows.forEach(row -> cartons.put((UUID) row[0], (Integer) row[1]));
+        return cartons;
+    }
+
+    @Override
+    public Map<UUID, Integer> cartonsHandedOver(Collection<UUID> receiptIds) {
+        if (receiptIds.isEmpty()) {
+            return Map.of();
+        }
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = entityManager.createNativeQuery("""
+                        SELECT goods_receipt_id, SUM(cartons) FROM ordering.production_order_receipt_line
+                         WHERE goods_receipt_id IN (:receipts) GROUP BY goods_receipt_id""")
+                .setParameter("receipts", receiptIds)
+                .getResultList();
+        Map<UUID, Integer> cartons = new LinkedHashMap<>();
+        rows.forEach(row -> cartons.put((UUID) row[0], ((Number) row[1]).intValue()));
+        return cartons;
     }
 
     @Override

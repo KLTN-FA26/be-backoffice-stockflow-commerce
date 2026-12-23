@@ -21,10 +21,10 @@ interface GoodsReceiptJpaRepository extends BaseJpaRepository<GoodsReceiptJpaEnt
     /** 4A-5 (03 BR-02): units of production order lines on the other receipts that are not cancelled. */
     @Query("""
             select l.productionOrderLineId, sum(l.receivedQty) from GoodsReceiptLineJpaEntity l join l.receipt r
-             where l.productionOrderLineId in :lineIds and r.status <> :cancelled and r.id <> :excluding
+             where l.productionOrderLineId in :lineIds and r.status <> :cancelled and r.id not in :excluding
              group by l.productionOrderLineId""")
     List<Object[]> sumByProductionOrderLineExcluding(@Param("lineIds") Collection<UUID> productionOrderLineIds,
-                                                     @Param("excluding") UUID excluding,
+                                                     @Param("excluding") Collection<UUID> excluding,
                                                      @Param("cancelled") GoodsReceiptStatus cancelled);
 
     /** Stamps the receipt as changed at {@code at}; never moves a stamp back (see {@link GoodsReceiptTouch}). */

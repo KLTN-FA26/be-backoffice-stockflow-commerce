@@ -22,7 +22,7 @@ import java.util.stream.Collectors;
  * §5.3, BR-24; 13 BR-13; 14 BR-18; owner decision 2026-12-03, D137):
  * <ul>
  *   <li>Rounds belong to a production order that wants a print sample. Round 1 is opened - its photos or videos
- *       uploaded - once the producer accepted the order, and that moves it to SAMPLE_PENDING; it shows every SKU (line)
+ *       uploaded - once the order was accepted, and that moves it to SAMPLE_PENDING; it shows every SKU (line)
  *       of the order. Each later round only after the customer sent SKUs of the round before back to be printed again,
  *       shows exactly those, and says why they were ({@link ReprintReason}, the coordinator's call). So at most one
  *       round waits for the customer, always the latest.</li>
@@ -105,7 +105,7 @@ public final class SampleRounds {
         if (latest.isEmpty()) {
             if (order.status() != ProductionOrderStatus.ACCEPTED) {
                 throw new BusinessException(ErrorCode.PRODUCTION_ORDER_STATUS_INVALID, ("Production order %s is %s: its "
-                        + "first print sample is uploaded once the producer accepted it (17 §5.3)")
+                        + "first print sample is uploaded once it was accepted (17 §5.3)")
                         .formatted(order.code(), order.status()));
             }
             if (reason != null) {

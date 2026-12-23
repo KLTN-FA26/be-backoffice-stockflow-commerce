@@ -11,7 +11,7 @@ import org.springframework.stereotype.Component;
  * The day a production order needs its goods by, from its delivery batch's window (plan 2 of 2026-12-04, section B;
  * 17 BR-26): {@code stockflow.order.production.need-by-lead-days} days before the window starts, never before today.
  * A batch is now agreed as "deliver by X" ({@code window_start = window_end = X}); goods printed on X itself would leave
- * the warehouse no day to receive, pick and load them, so the producer is asked for them N days earlier. The same days
+ * the warehouse no day to receive, pick and load them, so they are asked for N days earlier. The same days
  * are what the PO_NEEDED alert counts with ({@link #leadDays}), so the alert and the date it warns about agree.
  */
 @Component

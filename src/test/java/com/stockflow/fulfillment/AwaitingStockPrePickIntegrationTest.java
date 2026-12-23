@@ -5,11 +5,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stockflow.common.security.DataScope;
 import com.stockflow.order.api.OrderService;
 import com.stockflow.order.api.OrderStatus;
-import com.stockflow.order.internal.domain.Producer;
 import com.stockflow.order.internal.domain.ProductionOrder;
 import com.stockflow.order.internal.domain.ProductionOrderStatus;
 import com.stockflow.order.internal.service.PartialShipments;
-import com.stockflow.order.internal.service.ProducerService;
 import com.stockflow.order.internal.service.ProductionOrderService;
 import com.stockflow.order.internal.service.ShippingWarehouseService;
 import com.stockflow.support.ConfirmedOrders;
@@ -84,7 +82,6 @@ class AwaitingStockPrePickIntegrationTest {
     @Autowired OrderService orders;
     @Autowired ShippingWarehouseService shippingWarehouses;
     @Autowired ProductionOrderService productionOrders;
-    @Autowired ProducerService producers;
     @Autowired PartialShipments partialShipments;
     @Autowired JdbcTemplate jdbc;
     @Autowired TransactionTemplate tx;
@@ -203,12 +200,9 @@ class AwaitingStockPrePickIntegrationTest {
                 ConfirmedOrders.Line.cartons(sku, 4, 6_000_000))).orderId();
         ShippingWarehouseService.Coverage coverage = confirmedOrders.ship(orderId, HCM);
         assertThat(coverage.fullyHeld()).isFalse();
-        Producer producer = producers.register("PP-" + UUID.randomUUID().toString().substring(0, 8)
-                .toUpperCase(Locale.ROOT), new Producer.Details("Pre-pick workshop", null, null, null,
-                Producer.Channel.PDF, 14, null));
-        ProductionOrder draft = productionOrders.drawUp(orderId, 1, producer.id(), coordinator);
+        ProductionOrder draft = productionOrders.drawUp(orderId, 1, ProductionOrderService.WorkshopChoice.NONE, coordinator);
         ProductionOrder waived = productionOrders.edit(draft.id(), draft.version(), new ProductionOrder.Draft(
-                draft.producerId(), draft.needByDate(), draft.note(), false,
+                draft.needByDate(), draft.note(), false,
                 "The customer approved the same print on paper", null));
         assertThat(productionOrders.send(waived.id(), waived.version(), coordinator).status())
                 .isEqualTo(ProductionOrderStatus.SENT);

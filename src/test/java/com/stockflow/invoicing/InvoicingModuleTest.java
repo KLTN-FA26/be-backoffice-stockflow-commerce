@@ -44,7 +44,7 @@ class InvoicingModuleTest {
     // through payment :: api; neither module is booted here.
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     com.stockflow.design.api.SkuDesigns skuDesignsMock;
-    // ADR-0020: order reads the approved print of a line's design and the print methods a producer declares;
+    // ADR-0020: order reads the approved print of a line's design and the print methods a warehouse declares;
     // neither design nor product is booted here.
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     com.stockflow.design.api.DesignPrints designPrintsMock;
@@ -66,6 +66,8 @@ class InvoicingModuleTest {
     @MockitoBean com.stockflow.inventory.api.WarehouseOccupancy warehouseOccupancyMock;
     // order's ProductionOrderService reads the damaged write-offs a replacement production order makes up (SCRUM-839).
     @MockitoBean com.stockflow.inventory.api.DamagedWriteOffs damagedWriteOffsMock;
+    // ... and the cartons a make-up's production orders brought that are not put away yet.
+    @MockitoBean com.stockflow.inventory.api.ProductionCartons productionCartonsMock;
     // order's ReturnRequestService settles whose a returned carton is when the refund is decided (WF-05 Q-4).
     @MockitoBean com.stockflow.inventory.api.CartonReturns cartonReturnsMock;
     // order's SalesFollowUpService posts inbox notices (WF-02 A10)
@@ -89,7 +91,6 @@ class InvoicingModuleTest {
     @MockitoBean com.stockflow.identity.api.IdentityService identityServiceMock;
     @MockitoBean com.stockflow.identity.api.PortalAccountService portalAccountServiceMock;
     @MockitoBean com.stockflow.notification.api.NotificationService notificationServiceMock;
-    @MockitoBean com.stockflow.notification.api.ProductionOrderResends productionOrderResendsMock;
     // Order's own port for the customer's chat consent, implemented by chat, which is not booted here.
     @MockitoBean com.stockflow.order.api.ConsentMessages consentMessagesMock;
 

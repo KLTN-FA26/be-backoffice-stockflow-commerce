@@ -8,7 +8,6 @@ import com.stockflow.common.security.DataScope;
 import com.stockflow.common.security.PermissionResource;
 import com.stockflow.common.security.RequiresPermission;
 import com.stockflow.common.security.ScopeGuards;
-import com.stockflow.common.security.ScopeViolationException;
 import com.stockflow.order.internal.domain.DelayAlert;
 import com.stockflow.order.internal.domain.DelayAlertType;
 import com.stockflow.order.internal.domain.ProductionOrderKind;
@@ -34,10 +33,7 @@ import java.util.UUID;
  * needed, with their delay flags, and the delivery batches still short that no production order covers. Read by the
  * Production Coordinator, Sales and the Sales Manager; the warehouse manager sees their warehouses only.
  *
- * <p>Which producer makes each production order ({@code producerId}, {@code producerCode}, {@code producerName}) is
- * sent only to a holder of {@code production-dispatch:READ}, and only such a holder may filter by producer (403
- * {@code OUT_OF_DATA_SCOPE}): Sales follow their customers' production without learning who prints it (role screens
- * G-2, QUYET-DINH B6). Sales follow it per customer on {@code GET /api/v1/production-progress}.</p>
+ * <p>Sales follow it per customer on {@code GET /api/v1/production-progress}.</p>
  *
  * <p>Handler methods are public, as on {@link OrderController}: the permission aspect needs a proxied public method.</p>
  */
@@ -64,8 +60,7 @@ class ProductionScheduleController {
 
     /** An open production order on the schedule. */
     @Schema(name = "ScheduledProductionOrder")
-    record EntryResponse(UUID id, String code, ProductionOrderStatus status, UUID producerId, String producerCode,
-                         String producerName, UUID salesOrderId, String orderNumber, UUID customerId,
+    record EntryResponse(UUID id, String code, ProductionOrderStatus status, UUID salesOrderId, String orderNumber, UUID customerId,
                          @Schema(description = "The customer's registered name; null when the customer record is gone")
                          String customerName,
                          @Schema(description = "The code the customer is known by; set where customerName is")
@@ -80,18 +75,19 @@ class ProductionScheduleController {
                          boolean sampleApprovalRequired,
                          @Schema(description = "STANDARD, or REPLACEMENT of damaged cartons (17 §4.13)")
                          ProductionOrderKind kind,
-                         List<FlagResponse> alerts) {
+                         List<FlagResponse> alerts,
+                         @Schema(description = "The workshop that prints it; its name as the order was sent with, a "
+                                 + "draft's as it is today")
+                         UUID workshopId, String workshopCode, String workshopName) {
 
-        /** @param producerShown the caller holds {@code production-dispatch:READ}; the producer is left out otherwise */
-        static EntryResponse of(ProductionScheduleService.Entry entry, boolean producerShown) {
+        static EntryResponse of(ProductionScheduleService.Entry entry) {
             ScheduledProduction p = entry.production();
             return new EntryResponse(p.productionOrderId(), p.code(), p.status(),
-                    producerShown ? p.producerId() : null, producerShown ? p.producerCode() : null,
-                    producerShown ? p.producerName() : null, p.salesOrderId(), p.orderNumber(), p.customerId(),
+                    p.salesOrderId(), p.orderNumber(), p.customerId(),
                     entry.customerName(), entry.customerCode(), p.deliveryBatchId(), p.batchSeq(), p.windowStart(),
                     p.windowEnd(), p.receivingWarehouseId(), entry.warehouseCode(), p.needByDate(),
                     p.expectedCompletionDate(), p.cartons(), p.receivedCartons(), p.sampleApprovalRequired(), p.kind(),
-                    FlagResponse.of(entry.alerts()));
+                    FlagResponse.of(entry.alerts()), p.workshopId(), p.workshopCode(), p.workshopName());
         }
     }
 
@@ -203,28 +199,24 @@ class ProductionScheduleController {
 
     @GetMapping
     @Operation(summary = "Open production orders, and delivery batches still short with no production "
-            + "order covering them; filters: producer, warehouse, a range of days (need-by day / window start), only "
+            + "order covering them; filters: warehouse, workshop (the production orders only), "
+            + "a range of days (need-by day / window start), only "
             + "what carries an open delay alert; each list holds at most limit rows (default 100, at most 200), truncated "
-            + "says one was cut. The producer of each production order, and the producer filter, want "
-            + "production-dispatch:READ (403 OUT_OF_DATA_SCOPE for the filter; the fields are absent without it)")
+            + "says one was cut")
     @RequiresPermission(resource = OrderResources.PRODUCTION_SCHEDULE, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<ScheduleResponse> schedule(
-            @RequestParam(required = false) UUID producerId,
             @RequestParam(required = false) UUID warehouseId,
+            @RequestParam(required = false) UUID workshopId,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
             @RequestParam(defaultValue = "false") boolean alertsOnly,
             @RequestParam(required = false) Integer limit,
             @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
-        boolean producerShown = user.can(OrderResources.PRODUCTION_DISPATCH, Action.READ);
-        if (producerId != null && !producerShown) {
-            throw new ScopeViolationException("Filtering the schedule by producer needs production-dispatch:READ");
-        }
-        ProductionScheduleService.Schedule found = schedule.schedule(producerId, warehouseId, from, to, alertsOnly,
-                limit == null ? ProductionScheduleService.DEFAULT_LIMIT : limit);
+        ProductionScheduleService.Schedule found = schedule.schedule(warehouseId, workshopId, from, to,
+                alertsOnly, limit == null ? ProductionScheduleService.DEFAULT_LIMIT : limit);
         return ApiResponse.ok(new ScheduleResponse(found.productionOrders().stream()
-                .map(entry -> EntryResponse.of(entry, producerShown)).toList(),
+                .map(EntryResponse::of).toList(),
                 found.shortBatches().stream().map(ShortBatchResponse::of).toList(), found.truncated()));
     }
 }

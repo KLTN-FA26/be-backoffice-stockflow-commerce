@@ -16,7 +16,7 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * A goods receipt against one production order (4A-5, kltn-docs 03 §4.1): the cartons a producer delivered, counted,
+ * A goods receipt against one production order (4A-5, kltn-docs 03 §4.1): the printed cartons, counted,
  * then put away. There is no quality check at the warehouse (kltn-docs 03 BR-07): a confirmed count goes straight on
  * to putaway.
  *

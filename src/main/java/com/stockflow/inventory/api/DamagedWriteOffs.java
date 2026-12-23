@@ -1,6 +1,9 @@
 package com.stockflow.inventory.api;
 
+import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -17,4 +20,11 @@ public interface DamagedWriteOffs {
      * is not one: nothing was written off.
      */
     List<DamagedWriteOff> ofProductionOrder(UUID productionOrderId);
+
+    /**
+     * Per SKU of {@code skus}, the cartons of any lot written off as {@code DAMAGED} at {@code warehouseCode} since
+     * {@code since}, posted only; a SKU with none is left out. Of any lot, because an order holds a SKU, not a lot: the
+     * hold a damaged carton leaves uncovered may be another order's than the one it was printed for.
+     */
+    Map<String, Integer> cartonsSince(Collection<String> skus, String warehouseCode, Instant since);
 }

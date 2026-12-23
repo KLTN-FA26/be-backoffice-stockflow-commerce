@@ -15,7 +15,7 @@ import java.util.UUID;
  * other schema joined. A line's outstanding cartons are {@code cartons - received_cartons}.
  *
  * <ul>
- *   <li><b>incoming</b>: production orders sent to their producer and not finished - what
+ *   <li><b>incoming</b>: production orders sent and not finished - what
  *       {@code ProductionOrder.sentAndOpen()} answers true for;</li>
  *   <li><b>pending</b>: not sent yet - DRAFT, and PENDING_APPROVAL on rows of before 2026-11-20.</li>
  * </ul>

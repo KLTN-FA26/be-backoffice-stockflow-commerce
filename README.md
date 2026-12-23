@@ -1,8 +1,8 @@
 # StockFlowCommerce — modular monolith
 
 A finished-goods warehouse and B2B sales for a business whose cups and packaging are printed to its
-wholesale customers' designs - by producers outside the system since 2026-11-07, so the goods arrive
-printed, in cartons.
+wholesale customers' designs. The warehouse an order ships from also prints what it lacks, in its own workshops
+([ADR-0023](docs/adr/0023-the-warehouse-prints-no-producer.md)); goods are received and kept in cartons.
 Capstone **FA26SE029** · group **GFA26SE03** · supervisor **Nguyễn Minh Sang**.
 
 One Spring Boot application, one Postgres database, **fourteen modules whose boundaries the build
@@ -11,7 +11,7 @@ enforces**. It is not a monolith with hopeful package names — a boundary viola
 
 The previous architecture was fourteen microservices. Why it changed, what that bought and what it
 cost, is [ADR-0005](docs/adr/0005-modular-monolith.md) — read that first if you only read one file.
-The November 2026 change of scope (B2B only, printed goods from outside producers, whole cartons, full truckloads) is
+The November 2026 change of scope (B2B only, printed goods, whole cartons, full truckloads) is
 [ADR-0010](docs/adr/0010-rescope-b2b-printed-goods.md); the current business analysis is the kltn-docs repository.
 
 ---

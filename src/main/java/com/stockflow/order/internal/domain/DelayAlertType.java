@@ -6,7 +6,7 @@ package com.stockflow.order.internal.domain;
  */
 public enum DelayAlertType {
 
-    /** The producer's expected completion day is after the day the goods are needed. */
+    /** The expected completion day is after the day the goods are needed. */
     AT_RISK(Subject.PRODUCTION_ORDER),
 
     /** The need-by day has passed and the production order has not been received in full. */

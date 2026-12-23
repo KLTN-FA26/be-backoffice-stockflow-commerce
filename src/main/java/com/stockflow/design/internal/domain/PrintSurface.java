@@ -95,7 +95,7 @@ public sealed interface PrintSurface permits PrintSurface.Rect, PrintSurface.Sec
     /**
      * The surface of {@code area} laid out in a print method's artwork form ({@code taperedCupArtwork}, owner decision
      * N1): a tapered cup's wall is its sector, or under {@link PrintArtwork#RECT_MEDIAN} a rectangle over the very same
-     * {@code u} and {@code v} - the wall's median circumference by the band - which the producer bends to the cone, as
+     * {@code u} and {@code v} - the wall's median circumference by the band - which the printer bends to the cone, as
      * the studio draws it. A straight cup and a bag face are rectangles whatever the form; null is the developed form.
      */
     static PrintSurface of(ProductModel model, PrintArea area, String taperedCupArtwork) {

@@ -765,7 +765,7 @@ class CountVarianceOfShortCartonIntegrationTest {
         WithCurrentUser.run(confirmedOrders.sales(), DataScope.ALL, () -> deliveryBatches.changeWindow(
                 confirmedOrders.sales(), order, batch, new com.stockflow.order.internal.service.DeliveryBatchService
                         .WindowChange(start, start.plusDays(2),
-                        com.stockflow.order.internal.domain.WindowChangeReason.SELLER_DELAY, "The producer is late",
+                        com.stockflow.order.internal.domain.WindowChangeReason.SELLER_DELAY, "Printing is late",
                         null, consent)));
     }
 

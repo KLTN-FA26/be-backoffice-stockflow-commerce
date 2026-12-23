@@ -13,6 +13,8 @@ import com.stockflow.common.persistence.SortWhitelist;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.CurrentUserProvider;
 import com.stockflow.contracts.GoodsReceiptConfirmed;
+import com.stockflow.contracts.ProductionHandedOver;
+import com.stockflow.contracts.ProductionHandoverCountedShort;
 import com.stockflow.contracts.ReceiptStockReadyForPutaway;
 import com.stockflow.identity.api.IdentityService;
 import com.stockflow.inventory.api.CountReceivingPackagesCommand;
@@ -46,6 +48,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -141,22 +144,106 @@ class GoodsReceiptServiceImpl implements GoodsReceipts {
                     List.of(new FieldError("productionOrderId", "The production order is required",
                             ErrorCode.VALIDATION_FAILED.name())));
         }
-        // The caller's warehouse first, read without a lock: one scoped to another warehouse learns nothing of the
-        // production order and holds no lock on it or on its sales order.
-        ReceivableProductionOrder read = receiving.find(command.productionOrderId()).orElseThrow(() ->
-                notFoundProduction(command.productionOrderId()));
-        com.stockflow.common.security.WarehouseScope.requireWarehouse(read.receivingWarehouseId());
-        ReceivableProductionOrder production = receiving.lock(command.productionOrderId()).orElseThrow(() ->
-                notFoundProduction(command.productionOrderId()));
-        requireReceivable(production);
-        Instant now = clock.instant();
-        GoodsReceipt saved = receipts.save(GoodsReceipt.productionDraft(Identifiers.newId(),
-                receipts.nextNumber(LocalDate.ofInstant(now, BUSINESS_ZONE)), production.id(),
-                production.receivingWarehouseId(), userId, blankToNull(command.deliveryNote()),
-                blankToNull(command.note()), now));
+        ReceivableProductionOrder production = lockReceivable(command.productionOrderId());
+        GoodsReceipt saved = draft(production, userId, command.deliveryNote(), command.note());
         receiving.openReceipt(production.id(), saved.id(), saved.number());
         log.info("Receipt {} started against production order {}", saved.number(), production.code());
         return view(saved, production);
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>Decided under the production order's lock, so two handovers of the same cartons cannot both see them still to
+     * be made. A handover and a draft started without one take from the same cartons ({@link #cartonsElsewhere}).</p>
+     */
+    @Override
+    @Auditable(action = AuditAction.CREATE, resourceType = "goods-receipt", resourceId = "#result?.id()")
+    public ReceiptView handOver(HandOver command, UUID userId) {
+        ReceivableProductionOrder production = lockReceivable(command.productionOrderId());
+        Map<UUID, Integer> elsewhere = cartonsElsewhere(production, command.lines().stream()
+                .map(HandedOver::productionOrderLineId).toList(), null);
+        LineErrors errors = new LineErrors();
+        Map<UUID, Integer> cartons = new LinkedHashMap<>();
+        for (int i = 0; i < command.lines().size(); i++) {
+            HandedOver in = command.lines().get(i);
+            ReceivableProductionOrder.Line line = production.line(in.productionOrderLineId()).orElse(null);
+            if (line == null) {
+                errors.add(i, "productionOrderLineId", ErrorCode.RECEIPT_LINE_NOT_ON_PRODUCTION_ORDER,
+                        "Line %s is not a line of production order %s".formatted(in.productionOrderLineId(),
+                                production.code()));
+                continue;
+            }
+            if (in.cartons() < 1) {
+                errors.add(i, "cartons", ErrorCode.VALIDATION_FAILED, "At least 1 carton is handed over");
+            }
+            if (cartons.put(line.id(), in.cartons()) != null) {
+                errors.add(i, "productionOrderLineId", ErrorCode.DUPLICATE_RECEIPT_LINE,
+                        "%s of %s is already handed over above".formatted(line.sku(), production.code()));
+            }
+            int left = Math.max(line.cartons() - elsewhere.getOrDefault(line.id(), 0), 0);
+            if (in.cartons() > left) {
+                errors.add(i, "cartons", ErrorCode.HANDOVER_EXCEEDS_PRODUCTION_ORDER, ("%s of %s orders %d carton(s) and "
+                        + "%d are left to hand over, not %d").formatted(line.sku(), production.code(), line.cartons(),
+                        left, in.cartons()));
+            }
+        }
+        errors.throwIfAny();
+        if (cartons.isEmpty()) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "At least one line is handed over", List.of(
+                    new FieldError("lines", "At least one line is handed over", ErrorCode.VALIDATION_FAILED.name())));
+        }
+        GoodsReceipt saved = draft(production, userId, null, command.note());
+        receiving.openHandover(production.id(), saved.id(), saved.number(), cartons);
+        int total = total(cartons);
+        events.publishEvent(new ProductionHandedOver(Identifiers.newId(), saved.id(), saved.number(), production.id(),
+                production.code(), saved.warehouseId(), total, saved.receivedAt()));
+        log.info("Receipt {}: {} carton(s) of production order {} handed over", saved.number(), total,
+                production.code());
+        return view(saved, production);
+    }
+
+    /** The production order locked, one goods can be received against now, at a warehouse of the caller's. */
+    private ReceivableProductionOrder lockReceivable(UUID productionOrderId) {
+        // The caller's warehouse first, read without a lock: one scoped to another warehouse learns nothing of the
+        // production order and holds no lock on it or on its sales order.
+        ReceivableProductionOrder read = receiving.find(productionOrderId).orElseThrow(() ->
+                notFoundProduction(productionOrderId));
+        com.stockflow.common.security.WarehouseScope.requireWarehouse(read.receivingWarehouseId());
+        ReceivableProductionOrder production = receiving.lock(productionOrderId).orElseThrow(() ->
+                notFoundProduction(productionOrderId));
+        requireReceivable(production);
+        return production;
+    }
+
+    private GoodsReceipt draft(ReceivableProductionOrder production, UUID userId, String deliveryNote, String note) {
+        Instant now = clock.instant();
+        return receipts.save(GoodsReceipt.productionDraft(Identifiers.newId(),
+                receipts.nextNumber(LocalDate.ofInstant(now, BUSINESS_ZONE)), production.id(),
+                production.receivingWarehouseId(), userId, blankToNull(deliveryNote), blankToNull(note), now));
+    }
+
+    /**
+     * Cartons of these lines the production order's other receipts have taken: what was handed over on an open
+     * handover, however far its count has come, and what was counted on any other receipt not cancelled - as
+     * {@code ordering.production_line_committed_cartons} counts them.
+     *
+     * @param receiptId the receipt being judged, left out; null for one not started yet
+     */
+    private Map<UUID, Integer> cartonsElsewhere(ReceivableProductionOrder production, Collection<UUID> lineIds,
+                                                UUID receiptId) {
+        Set<UUID> notCounted = new HashSet<>(production.openHandovers().keySet());
+        // Never an empty list in SQL: with nothing to leave out, the nil id, which no receipt has.
+        notCounted.add(receiptId == null ? new UUID(0L, 0L) : receiptId);
+        Map<UUID, Integer> units = receipts.unitsOnProductionReceipts(lineIds, notCounted);
+        Map<UUID, Integer> cartons = new HashMap<>();
+        for (ReceivableProductionOrder.Line line : production.lines()) {
+            int handedOver = production.openHandovers().entrySet().stream()
+                    .filter(handover -> !handover.getKey().equals(receiptId))
+                    .mapToInt(handover -> handover.getValue().getOrDefault(line.id(), 0)).sum();
+            cartons.put(line.id(), units.getOrDefault(line.id(), 0) / line.unitsPerCarton() + handedOver);
+        }
+        return cartons;
     }
 
     /**
@@ -171,7 +258,7 @@ class GoodsReceiptServiceImpl implements GoodsReceipts {
      * <p>BR-02 counts the cartons of every other receipt of the production order line that is not cancelled - drafts
      * included, as the documents say - under the production order's lock, so two counts cannot each see room the
      * other takes; {@code tg_goods_receipt_lines_production_cartons} counts the same again at the save. Every carton
-     * holds the line's standard count (BR-13): a carton of another count is not listed, it goes back to the producer.
+     * holds the line's standard count (BR-13): a carton of another count is not listed, it goes back to be repacked.
      * A line keeps its id across counts: stock packages labelled during receiving point at their receipt line
      * ({@code inventory.stock_package.goods_receipt_line_id}, V20261020000100) with a restricting foreign key, so a
      * fresh id on every recount would make a draft with labelled cartons impossible to correct. Only once the count is
@@ -209,7 +296,8 @@ class GoodsReceiptServiceImpl implements GoodsReceipts {
         }
         Map<String, List<UomConversion>> unitsBySku = items.isEmpty() ? Map.of()
                 : units.conversionsOf(items.keySet().stream().map(Sku::new).toList());
-        Map<UUID, Integer> elsewhere = receipts.unitsOnOtherProductionReceipts(named, receipt.id());
+        Map<UUID, Integer> elsewhere = cartonsElsewhere(production, named, receipt.id());
+        Map<UUID, Integer> handedOver = receiving.handedOver(receipt.id());
 
         LineErrors errors = new LineErrors();
         List<ReceiptLine> counted = new ArrayList<>();
@@ -260,7 +348,13 @@ class GoodsReceiptServiceImpl implements GoodsReceipts {
             UomConversion unit = cartonUnit(errors, i, in, line, unitsBySku.getOrDefault(line.sku(), List.of()),
                     cartonsBefore);
             int quantity = cartons * line.unitsPerCarton();
-            int onOthers = elsewhere.getOrDefault(line.id(), 0) / line.unitsPerCarton();
+            if (!handedOver.isEmpty() && cartons > handedOver.getOrDefault(line.id(), 0)) {
+                errors.add(i, handedOver.containsKey(line.id()) ? "packages" : "productionOrderLineId",
+                        ErrorCode.RECEIPT_EXCEEDS_HANDOVER, ("%d carton(s) of %s were handed over on this receipt, not "
+                                + "%d: more need another handover").formatted(handedOver.getOrDefault(line.id(), 0),
+                                label, cartons));
+            }
+            int onOthers = elsewhere.getOrDefault(line.id(), 0);
             if (cartons > 0 && onOthers + cartons > line.cartons()) {
                 errors.add(i, "packages", ErrorCode.RECEIPT_EXCEEDS_PRODUCTION_ORDER, ("%s orders %d carton(s) and %d "
                         + "are on its other receipts not cancelled, drafts included: %d more at most, not %d (BR-02)")
@@ -424,7 +518,7 @@ class GoodsReceiptServiceImpl implements GoodsReceipts {
 
     /** BR-02 at confirmation: every line within what its production order line orders, all refusals named at once. */
     private void requireWithinProductionOrder(GoodsReceipt receipt, ReceivableProductionOrder production) {
-        Map<UUID, Integer> elsewhere = receipts.unitsOnOtherProductionReceipts(receipt.lines().stream()
+        Map<UUID, Integer> elsewhere = cartonsElsewhere(production, receipt.lines().stream()
                 .map(ReceiptLine::productionOrderLineId).toList(), receipt.id());
         List<FieldError> over = new ArrayList<>();
         for (int i = 0; i < receipt.lines().size(); i++) {
@@ -432,7 +526,7 @@ class GoodsReceiptServiceImpl implements GoodsReceipts {
             ReceivableProductionOrder.Line ordered = production.line(line.productionOrderLineId()).orElseThrow(() ->
                     new IllegalStateException("Receipt %s counts a line its production order does not have"
                             .formatted(receipt.number())));
-            int onOthers = elsewhere.getOrDefault(ordered.id(), 0) / ordered.unitsPerCarton();
+            int onOthers = elsewhere.getOrDefault(ordered.id(), 0);
             int here = line.receivedQuantity() / ordered.unitsPerCarton();
             if (onOthers + here > ordered.cartons()) {
                 over.add(new FieldError("lines[%d].packages".formatted(i), ("%s of %s orders %d carton(s) and %d are on "
@@ -458,10 +552,54 @@ class GoodsReceiptServiceImpl implements GoodsReceipts {
         return cartons;
     }
 
+    private static int total(Map<UUID, Integer> cartons) {
+        return cartons.values().stream().mapToInt(Integer::intValue).sum();
+    }
+
     /** Cancelled while a draft, under the production order's lock; the production order lets the draft go. */
     private ReceiptView cancelProduction(GoodsReceipt read) {
         ReceivableProductionOrder production = lockProduction(read);
-        GoodsReceipt receipt = loadForUpdate(read.id());
+        ReceiptView cancelled = cancelLocked(loadForUpdate(read.id()), production);
+        tellIfShort(cancelled.id(), cancelled.number(), receiving.find(production.id()).orElseThrow(), 0);
+        return cancelled;
+    }
+
+    /**
+     * The coordinator is told when fewer cartons were counted in than handed over, none when the warehouse cancels the
+     * receipt: they are to be made again. Not once the production order is over, when nothing is.
+     */
+    private void tellIfShort(UUID receiptId, String number, ReceivableProductionOrder after, int counted) {
+        int handedOver = total(receiving.handedOver(receiptId));
+        if (counted < handedOver && after.receivable()) {
+            events.publishEvent(new ProductionHandoverCountedShort(Identifiers.newId(), receiptId, number, after.id(),
+                    after.code(), after.receivingWarehouseId(), handedOver, counted, clock.instant()));
+        }
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>Judged under the locks a count takes, so a count that started meanwhile is seen.</p>
+     */
+    @Override
+    @Auditable(action = AuditAction.TRANSITION, resourceType = "goods-receipt", resourceId = "#receiptId")
+    public ReceiptView withdrawHandover(UUID receiptId) {
+        GoodsReceipt read = load(receiptId);
+        if (receiving.handedOver(receiptId).isEmpty()) {
+            throw new BusinessException(ErrorCode.GOODS_RECEIPT_NOT_FOUND,
+                    "Receipt %s was started without a handover".formatted(read.number()));
+        }
+        ReceivableProductionOrder production = lockProduction(read);
+        GoodsReceipt receipt = loadForUpdate(receiptId);
+        receipt.requireDraft("withdraw the handover of");
+        if (!receipt.lines().isEmpty()) {
+            throw new BusinessException(ErrorCode.HANDOVER_COUNTING_STARTED, ("The warehouse has counted on receipt %s: "
+                    + "it cancels the receipt itself").formatted(receipt.number()));
+        }
+        return cancelLocked(receipt, production);
+    }
+
+    private ReceiptView cancelLocked(GoodsReceipt receipt, ReceivableProductionOrder production) {
         receipt.cancel();
         // Cartons labelled while counting held no stock and their labels are no longer valid (RECEIVING → VOID).
         inventory.voidStockPackagesOfReceiptLines(receipt.lines().stream().map(ReceiptLine::id).toList());
@@ -528,7 +666,7 @@ class GoodsReceiptServiceImpl implements GoodsReceipts {
         if (!labelled.isEmpty()) {
             throw new BusinessException(ErrorCode.RECEIPT_LINE_HAS_PACKAGES,
                     ("Receipt %s: %d line(s) left out of the count have had labelled cartons; such a line stays"
-                            + " on the draft - to drop it, cancel the receipt and count it again")
+                            + " on the draft - to drop it, cancel the receipt; the goods then come on another one")
                             .formatted(receipt.number(), labelled.size()));
         }
     }
@@ -640,8 +778,10 @@ class GoodsReceiptServiceImpl implements GoodsReceipts {
         }
 
         // 17 §4.3 step 11: the production order counts the cartons in and moves on, in this transaction.
-        ReceivableProductionOrder after = receiving.recordReceipt(production.id(), saved.id(),
-                cartonsPerProductionOrderLine(saved, production), userId, saved.confirmedAt());
+        Map<UUID, Integer> counted = cartonsPerProductionOrderLine(saved, production);
+        ReceivableProductionOrder after = receiving.recordReceipt(production.id(), saved.id(), counted, userId,
+                saved.confirmedAt());
+        tellIfShort(saved.id(), saved.number(), after, total(counted));
 
         events.publishEvent(new GoodsReceiptConfirmed(saved.id(), saved.number(), production.id(),
                 saved.warehouseId(), confirmedLines, saved.confirmedAt()));
@@ -684,6 +824,8 @@ class GoodsReceiptServiceImpl implements GoodsReceipts {
         Map<UUID, List<UUID>> linesOf = search.lineIdsOf(rows.stream().map(GoodsReceiptSearch.Row::id).toList());
         Map<UUID, Integer> cartonsOf = inventory.receivingCartonCounts(linesOf.values().stream()
                 .flatMap(List::stream).toList());
+        Map<UUID, Integer> handedOver = receiving.cartonsHandedOver(rows.stream().map(GoodsReceiptSearch.Row::id)
+                .toList());
         Map<UUID, Optional<WarehouseView>> where = new HashMap<>();
         return Pages.toResponse(rows.map(r -> {
             var production = r.productionOrderId() == null ? null : productionOrders.get(r.productionOrderId());
@@ -693,9 +835,11 @@ class GoodsReceiptServiceImpl implements GoodsReceipts {
                     r.receivedBy(), names.get(r.receivedBy()), r.confirmedAt(), r.confirmedBy(),
                     names.get(r.confirmedBy()), r.closedAt(), r.receiptType(), r.productionOrderId(),
                     production == null ? null : production.code(),
-                    production == null ? null : production.producerName(),
                     linesOf.getOrDefault(r.id(), List.of()).stream().mapToInt(id -> cartonsOf.getOrDefault(id, 0))
-                            .sum());
+                            .sum(), handedOver.getOrDefault(r.id(), 0),
+                    production == null ? null : production.workshop().id(),
+                    production == null ? null : production.workshop().code(),
+                    production == null ? null : production.workshop().name());
         }));
     }
 
@@ -781,8 +925,9 @@ class GoodsReceiptServiceImpl implements GoodsReceipts {
         // A draft's room on each line is what every other receipt not cancelled leaves - other drafts too, as BR-02
         // counts them - not only what was confirmed: a figure the hard stop would refuse is no figure to count to.
         Map<UUID, Integer> elsewhere = production == null || !pending ? Map.of()
-                : receipts.unitsOnOtherProductionReceipts(receipt.lines().stream()
+                : cartonsElsewhere(production, receipt.lines().stream()
                         .map(ReceiptLine::productionOrderLineId).toList(), receipt.id());
+        Map<UUID, Integer> handedOver = production == null || !pending ? Map.of() : receiving.handedOver(receipt.id());
         List<LineView> lines = receipt.lines().stream().map(line -> {
             InventoryItemPolicy item = items.get(line.inventoryItemId());
             Optional<ReceivableProductionOrder.Line> ordered = production == null ? Optional.empty()
@@ -807,7 +952,8 @@ class GoodsReceiptServiceImpl implements GoodsReceipts {
                     line.receivedQuantity() - inCartons, packages,
                     offered.stream().map(u -> new UnitView(u.unitOfMeasure(), u.factor(), u.active())).toList(),
                     line.productionOrderLineId(), ordered.map(o -> progress(o, line, pending,
-                            elsewhere.getOrDefault(o.id(), 0))).orElse(null));
+                            elsewhere.getOrDefault(o.id(), 0), handedOver.isEmpty() ? o.cartons()
+                                    : handedOver.getOrDefault(o.id(), 0))).orElse(null));
         }).toList();
         var warehouse = warehouses.findWarehouse(receipt.warehouseId());
         return new ReceiptView(receipt.id(), receipt.number(), receipt.warehouseId(),
@@ -816,20 +962,34 @@ class GoodsReceiptServiceImpl implements GoodsReceipts {
                 names.get(receipt.receivedBy()), receipt.confirmedAt(), receipt.confirmedBy(),
                 names.get(receipt.confirmedBy()), receipt.closedAt(), lines, GoodsReceiptType.PRODUCTION,
                 receipt.productionOrderId(), production == null ? null : production.code(),
-                production == null ? null : production.status(), production == null ? null : production.producerId(),
-                production == null ? null : production.producerName());
+                production == null ? null : production.status(), handover(receipt, production),
+                production == null ? null : production.workshop().id(),
+                production == null ? null : production.workshop().code(),
+                production == null ? null : production.workshop().name());
+    }
+
+    /** What was handed over with the receipt, against what it counts: a line not counted yet has no receipt line. */
+    private List<HandoverLineView> handover(GoodsReceipt receipt, ReceivableProductionOrder production) {
+        Map<UUID, Integer> handedOver = production == null ? Map.of() : receiving.handedOver(receipt.id());
+        if (handedOver.isEmpty()) {
+            return List.of();
+        }
+        Map<UUID, Integer> counted = cartonsPerProductionOrderLine(receipt, production);
+        return production.lines().stream().filter(line -> handedOver.containsKey(line.id()))
+                .map(line -> new HandoverLineView(line.id(), line.sku(), handedOver.get(line.id()),
+                        counted.getOrDefault(line.id(), 0))).toList();
     }
 
     /**
      * A production line against what its production order line orders, in cartons and units (4A-5). A draft's remaining
-     * cartons leave out {@code unitsElsewhere}, what other receipts not cancelled hold of the line (confirmed or draft);
-     * a confirmed receipt's are what the production order still awaits.
+     * cartons leave out {@code cartonsElsewhere}, what other receipts not cancelled hold of the line (confirmed or draft),
+     * and never exceed what is left of {@code most}, the cartons handed over with it (03 BR-02); a confirmed receipt's are what the production order still awaits.
      */
     private static ProductionLineProgress progress(ReceivableProductionOrder.Line ordered, ReceiptLine line,
-                                                   boolean pending, int unitsElsewhere) {
+                                                   boolean pending, int cartonsElsewhere, int most) {
         int per = ordered.unitsPerCarton();
         int here = line.receivedQuantity() / per;
-        int remaining = Math.max(pending ? ordered.cartons() - unitsElsewhere / per - here
+        int remaining = Math.max(pending ? Math.min(ordered.cartons() - cartonsElsewhere, most) - here
                 : ordered.cartons() - ordered.receivedCartons(), 0);
         return new ProductionLineProgress(per, ordered.cartons(), ordered.receivedCartons(), here, remaining,
                 ordered.cartons() * per, ordered.receivedCartons() * per, here * per, remaining * per);

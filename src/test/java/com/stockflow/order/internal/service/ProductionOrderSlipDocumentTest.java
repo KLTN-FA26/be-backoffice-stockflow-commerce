@@ -37,8 +37,9 @@ class ProductionOrderSlipDocumentTest {
 
     private static ProductionOrderSlipDocument.Facts facts(List<ProductionOrderSlipDocument.SlipLine> lines) {
         return new ProductionOrderSlipDocument.Facts("PRD-20261110-0007", Instant.parse("2026-11-10T03:15:00Z"),
-                "CÔNG TY TNHH SẢN XUẤT BAO BÌ AN PHÁT", "XUONG-IN", "Xưởng in Bình Dương", "Chị Lan - 0909123456 - don@xuong.vn",
-                "Kho Hồ Chí Minh", "12 Nguyễn Huệ, TP HCM", LocalDate.of(2026, 11, 30), true, "Giao trước 10 giờ",
+                "CÔNG TY TNHH SẢN XUẤT BAO BÌ AN PHÁT",
+                "Kho Hồ Chí Minh", "12 Nguyễn Huệ, TP HCM", "Xưởng in Hồ Chí Minh", "Trần Quản Đốc", "0901 234 567",
+                LocalDate.of(2026, 11, 30), true, "Giao trước 10 giờ",
                 "Nguyễn Văn Điều Phối", "dieuphoi@stockflow.vn", lines);
     }
 
@@ -68,8 +69,7 @@ class ProductionOrderSlipDocumentTest {
                         "Số: PRD-20261110-0007")
                 .as("the date of the approval, in Vietnam's time")
                 .contains("Thành phố Hồ Chí Minh, ngày 10 tháng 11 năm 2026")
-                .containsSubsequence("Đơn vị sản xuất", "Xưởng in Bình Dương — mã XUONG-IN", "Liên hệ",
-                        "Chị Lan - 0909123456 - don@xuong.vn", "Cần hàng trước ngày", "30/11/2026", "Giao về",
+                .containsSubsequence("Cần hàng trước ngày", "30/11/2026", "Giao về",
                         "Kho Hồ Chí Minh - 12 Nguyễn Huệ, TP HCM", "Duyệt mẫu in trước", "CÓ")
                 .contains("CUP-CAFE-001", "CUP-CAFE-002", "Ly giấy in logo", "12", "50", "600")
                 .contains("Thùng 600 x 400 x 350 mm")
@@ -98,7 +98,7 @@ class ProductionOrderSlipDocumentTest {
     @DisplayName("what is not recorded is left out - no null, no empty label, no dangling separator")
     void missingPartsAreLeftOut() throws Exception {
         var plain = new ProductionOrderSlipDocument.Facts("PRD-20261110-0008", Instant.parse("2026-11-10T03:15:00Z"),
-                " ", "XUONG-IN", "Xưởng in", null, "Kho HCM", null, LocalDate.of(2026, 12, 1), false, null, "A", null,
+                " ", "Kho HCM", null, "Xưởng in", null, null, LocalDate.of(2026, 12, 1), false, null, "A", null,
                 List.of(line("CUP-1", null, null)));
         String text = text(document.render(plain)).replaceAll("\\s+", " ");
         assertThat(text)

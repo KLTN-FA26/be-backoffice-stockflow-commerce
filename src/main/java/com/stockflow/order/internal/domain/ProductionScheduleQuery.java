@@ -14,12 +14,13 @@ import java.util.UUID;
 public interface ProductionScheduleQuery {
 
     /** An open production order as the schedule shows it (step 47). */
-    record ScheduledProduction(UUID productionOrderId, String code, ProductionOrderStatus status, UUID producerId,
-                               String producerCode, String producerName, UUID salesOrderId, String orderNumber,
+    record ScheduledProduction(UUID productionOrderId, String code, ProductionOrderStatus status,
+                               UUID salesOrderId, String orderNumber,
                                UUID customerId, UUID deliveryBatchId, int batchSeq, LocalDate windowStart,
                                LocalDate windowEnd, UUID receivingWarehouseId, LocalDate needByDate,
                                LocalDate expectedCompletionDate, int cartons, int receivedCartons,
-                               boolean sampleApprovalRequired, ProductionOrderKind kind) {
+                               boolean sampleApprovalRequired, ProductionOrderKind kind,
+                               UUID workshopId, String workshopCode, String workshopName) {
     }
 
     /** A sales order whose batches the schedule or the sweep looks at. */
@@ -39,7 +40,7 @@ public interface ProductionScheduleQuery {
      * not null: only those received at one of them (a warehouse-bound caller's); {@code alertsOnly}: only those with an
      * open alert of their own or a DELIVERY_LATE on their batch.
      */
-    List<ScheduledProduction> openProductionOrders(UUID producerId, UUID warehouseId, LocalDate from, LocalDate to,
+    List<ScheduledProduction> openProductionOrders(UUID warehouseId, UUID workshopId, LocalDate from, LocalDate to,
                                                    Collection<UUID> warehouses, boolean alertsOnly, int limit);
 
     /**

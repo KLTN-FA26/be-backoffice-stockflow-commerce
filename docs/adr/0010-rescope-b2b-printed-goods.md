@@ -1,6 +1,6 @@
 # ADR-0010 — Rescope: B2B only, printed goods from outside producers, whole cartons, full truckloads
 
-* **Status:** Accepted — amends [ADR-0005](0005-modular-monolith.md) (its *reason* and its examples; the decision
+* **Status:** Accepted; the outside producers are gone since 2026-12-22 ([ADR-0023](0023-the-warehouse-prints-no-producer.md)) — amends [ADR-0005](0005-modular-monolith.md) (its *reason* and its examples; the decision
   stands) and supersedes the business analysis under `docs/business-design/`
 * **Date:** 2026-11-11 (decisions taken 2026-10-06 to 2026-11-11)
 * **Deciders:** GFA26SE03 (5 members) · Supervisor: Nguyễn Minh Sang · repository owner for QD-1

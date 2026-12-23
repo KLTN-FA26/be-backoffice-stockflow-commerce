@@ -32,7 +32,7 @@ import java.util.regex.Pattern;
  */
 final class DraftNames {
 
-    /** Hides nothing and reveals nothing: a draft about no customer (the producer's message). */
+    /** Hides nothing and reveals nothing: a draft about no customer. */
     static final DraftNames NONE = new DraftNames(null, List.of(), Map.of());
 
     /** A contact person's alias as written: {@code LH#2}, not part of a longer token. */

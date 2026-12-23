@@ -30,7 +30,7 @@ public final class OrderPermissions {
 
     /**
      * The coordinator's step of pricing requests (its name kept from the routing step it replaced, owner 20/12): READ
-     * opens the costing facts, which list the producers (D10), and sees every customer's requests; UPDATE confirms a
+     * opens the costing facts, and sees every customer's requests; UPDATE confirms a
      * request feasible or returns it to Sales.
      */
     public static final String PRICING_ROUTES = "production-pricing-routes";

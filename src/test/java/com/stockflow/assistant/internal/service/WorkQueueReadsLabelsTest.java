@@ -43,7 +43,7 @@ import static org.mockito.Mockito.when;
 
 /**
  * A work-queue row is read by people: its line carries the reader's words for a status or a reason, from the bundle,
- * and days as the screens write them - never a code such as {@code COUNT_VARIANCE} or {@code PRODUCER_OVERDUE}. The
+ * and days as the screens write them - never a code such as {@code COUNT_VARIANCE} or {@code PRINTING_OVERDUE}. The
  * documents' own codes (order, production order, e-invoice numbers) stay as they are.
  */
 class WorkQueueReadsLabelsTest {
@@ -91,21 +91,20 @@ class WorkQueueReadsLabelsTest {
     }
 
     @Test
-    @DisplayName("late production orders: why in Vietnamese and the days late as words, not PRODUCER_OVERDUE · +10d")
+    @DisplayName("late production orders: why in Vietnamese and the days late as words, not PRINTING_OVERDUE · +10d")
     void productionFollowUpReason() {
         ProductionOrderQueries.ProductionOrderRow row = new ProductionOrderQueries.ProductionOrderRow(
                 UUID.randomUUID(), "PRD-20261105-7087", "IN_PRODUCTION", UUID.randomUUID(), "SO-20261105-000001", 1,
-                "Xưởng in mẫu", 7, "BDG", LocalDate.of(2026, 11, 20), LocalDate.of(2026, 11, 22), NOW, NOW, false, 0,
+                "BDG", LocalDate.of(2026, 11, 20), LocalDate.of(2026, 11, 22), NOW, NOW, false, 0,
                 null, List.of());
         when(productionOrders.followUps(any(), isNull(), isNull(), anyInt())).thenReturn(PageResponse.of(List.of(
                 new ProductionOrderQueries.FollowUp(row, null, null, null,
-                        ProductionOrderQueries.FollowUpReason.PRODUCER_OVERDUE, 10)), 0, 5, 1));
+                        ProductionOrderQueries.FollowUpReason.PRINTING_OVERDUE, 10)), 0, 5, 1));
 
         WorkQueueReads.Item item = reads.productionOrdersLate(NARROWING).items().getFirst();
 
         assertThat(item.label()).isEqualTo("PRD-20261105-7087");
-        assertThat(item.detail()).isEqualTo("Quá ngày nhà sản xuất hẹn · trễ 10 ngày")
-                .as("the producer's name only for production-dispatch:READ").doesNotContain("Xưởng");
+        assertThat(item.detail()).isEqualTo("Quá ngày hẹn in xong · trễ 10 ngày · BDG");
     }
 
     @Test

@@ -11,6 +11,7 @@ import com.stockflow.support.RedisContainer;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.SecuredMvc;
 import com.stockflow.support.StaffFixtures;
+import com.stockflow.support.WarehousePrints;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -48,8 +49,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * Sales Staff read nothing, and the Sales Manager only reads.
  *
  * <p>The set is made the way a production order going into production makes it - its MADE history row, then the set
- * IN_USE at the producer - written as rows, since the production chain itself is {@code ProductionOrderIntegrationTest}'s.
- * Producers are the demo's ({@code INDN}, {@code INLX}) and an inactive one of the test's own.</p>
+ * IN_USE at the warehouse - written as rows, since the production chain itself is {@code ProductionOrderIntegrationTest}'s.
+ * Warehouses are the demo's ({@code DNI}, {@code HCM}).</p>
  */
 @IntegrationTest
 @Import({PostgresContainer.class, RedisContainer.class})
@@ -92,28 +93,23 @@ class PlateSetIntegrationTest {
         set = tx.execute(s -> PlateSetRows.notMade(jdbc, sku));
     }
 
-    private UUID producer(String code) {
-        return jdbc.queryForObject("SELECT id FROM ordering.producer WHERE code = ?", UUID.class, code);
+    private UUID workshop(String warehouse) {
+        return WarehousePrints.workshopOf(jdbc, warehouse(warehouse));
     }
 
-    /** A producer of this test that takes no new production order. */
-    private UUID inactiveProducer() {
-        UUID id = UUID.randomUUID();
-        tx.executeWithoutResult(s -> jdbc.update("INSERT INTO ordering.producer (id, code, name, channel, status) "
-                + "VALUES (?, ?, 'Closed workshop', 'PDF', 'INACTIVE')", id,
-                "PS-" + id.toString().substring(0, 8).toUpperCase(java.util.Locale.ROOT)));
-        return id;
+    private UUID warehouse(String code) {
+        return jdbc.queryForObject("SELECT id FROM warehouse.warehouse WHERE prefix = ?", UUID.class, code);
     }
 
-    /** Made at {@code producer} on {@code madeOn}, as the first production order going into production makes it. */
-    private void made(String producer, LocalDate madeOn) {
+    /** Made at {@code warehouse} on {@code madeOn}, as the first production order going into production makes it. */
+    private void made(String warehouse, LocalDate madeOn) {
         tx.executeWithoutResult(s -> {
             jdbc.update("""
                     INSERT INTO ordering.plate_set_change (id, plate_set_id, action, holder_after, changed_by,
                                                            changed_at)
-                    VALUES (gen_random_uuid(), ?, 'MADE', ?, ?, NOW())""", set, producer(producer), coordinator);
-            jdbc.update("UPDATE ordering.plate_set SET status = 'IN_USE', holder_producer_id = ?, made_on = ? "
-                    + "WHERE id = ?", producer(producer), madeOn, set);
+                    VALUES (gen_random_uuid(), ?, 'MADE', ?, ?, NOW())""", set, workshop(warehouse), coordinator);
+            jdbc.update("UPDATE ordering.plate_set SET status = 'IN_USE', holder_workshop_id = ?, made_on = ? "
+                    + "WHERE id = ?", workshop(warehouse), madeOn, set);
         });
     }
 
@@ -150,18 +146,18 @@ class PlateSetIntegrationTest {
                 Map.of("version", 1, "units", 1000, "note", "x")).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("PLATE_SET_STATE_INVALID"));
 
-        made("INDN", LocalDate.now().minusMonths(1));
+        made("DNI", LocalDate.now().minusMonths(1));
         long version = version();
         as(Role.PRODUCTION_COORDINATOR, coordinator, put(one + "/cost"),
                 Map.of("version", version, "cost", 1700000, "reason", "x")).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("PLATE_SET_STATE_INVALID"));
         as(Role.PRODUCTION_COORDINATOR, coordinator, post(one + "/transfer"),
-                Map.of("version", version, "producerId", inactiveProducer())).andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("PRODUCER_INACTIVE"));
+                Map.of("version", version, "workshopId", UUID.randomUUID())).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.errorCode").value("WORKSHOP_NOT_FOUND"));
         as(Role.PRODUCTION_COORDINATOR, coordinator, post(one + "/transfer"),
-                Map.of("version", version, "producerId", producer("INLX"), "note", "xưởng mới"))
+                Map.of("version", version, "workshopId", workshop("HCM"), "note", "xưởng mới"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.holderId").value(producer("INLX").toString()));
+                .andExpect(jsonPath("$.data.holderWorkshopId").value(workshop("HCM").toString()));
         as(Role.PRODUCTION_COORDINATOR, coordinator, post(one + "/extension"),
                 Map.of("version", version, "units", 1000, "note", "còn tốt")).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("OPTIMISTIC_LOCK"));
@@ -192,7 +188,7 @@ class PlateSetIntegrationTest {
         Integer idle = jdbc.queryForObject("SELECT plate_idle_months FROM product.print_methods WHERE code = 'FLEXO'",
                 Integer.class);
         LocalDate madeOn = LocalDate.now().minusMonths(idle).minusDays(10);
-        made("INDN", madeOn);
+        made("DNI", madeOn);
 
         JsonNode detail = data(as(Role.PRODUCTION_COORDINATOR, coordinator, get(SETS + "/" + set), null)
                 .andExpect(status().isOk()));
@@ -271,7 +267,7 @@ class PlateSetIntegrationTest {
     @DisplayName("SOAT-CODE-2 #6, #9: a set retired for another reason is made again, as the coordinator says who pays; "
             + "a set is made again once")
     void retiredOtherIsMadeAgainOnce() throws Exception {
-        made("INDN", LocalDate.now().minusMonths(1));
+        made("DNI", LocalDate.now().minusMonths(1));
         String one = SETS + "/" + set;
         as(Role.PRODUCTION_COORDINATOR, coordinator, post(one + "/retirement"),
                 Map.of("version", version(), "kind", "OTHER", "reason", "khách đổi xưởng in")).andExpect(status().isOk());
@@ -307,8 +303,8 @@ class PlateSetIntegrationTest {
     void revisionPlatesWrittenAtApproval() {
         CustomerSkuRows.Issued parent = CustomerSkuRows.issueApproved(jdbc, tx, entityManager, customer, 10);
         UUID parentSet = tx.execute(s -> PlateSetRows.notMade(jdbc, parent.sku()));
-        UUID indn = producer("INDN");
-        tx.executeWithoutResult(s -> PlateSetRows.made(jdbc, parentSet, indn, LocalDate.now().minusMonths(1)));
+        UUID dni = warehouse("DNI");
+        tx.executeWithoutResult(s -> PlateSetRows.made(jdbc, parentSet, dni, LocalDate.now().minusMonths(1)));
 
         CustomerSkuRows.Issued reusing = com.stockflow.support.RevisionSkus.revise(jdbc, tx, entityManager, customer,
                 parent, 2);
@@ -343,7 +339,7 @@ class PlateSetIntegrationTest {
     void fullSetOverHttp() throws Exception {
         CustomerSkuRows.Issued parent = CustomerSkuRows.issueApproved(jdbc, tx, entityManager, customer, 10);
         UUID parentSet = tx.execute(s -> PlateSetRows.notMade(jdbc, parent.sku()));
-        tx.executeWithoutResult(s -> PlateSetRows.made(jdbc, parentSet, producer("INDN"),
+        tx.executeWithoutResult(s -> PlateSetRows.made(jdbc, parentSet, warehouse("DNI"),
                 LocalDate.now().minusMonths(1)));
         CustomerSkuRows.Issued partly = com.stockflow.support.RevisionSkus.revise(jdbc, tx, entityManager, customer,
                 parent, 4);

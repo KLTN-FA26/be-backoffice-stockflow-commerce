@@ -6,8 +6,8 @@ which also loads on top of db/demo (local).
     python tools/db/seed/gen_seed_test_data.py          # rewrites seed_test_data.sql and files/ next to this file
 
 The business it describes is the one after the rescope (kltn-docs, November 2026): a B2B seller of cups and packaging
-printed to its customers' designs by outside producers. A quote becomes an order, the order a contract with delivery
-batches and installments, each batch a production order at a producer; the printed goods arrive in LPN cartons, are
+printed to its customers' designs by its own warehouses. A quote becomes an order, the order a contract with delivery
+batches and installments, each batch a production order at the warehouse; the printed goods arrive in LPN cartons, are
 received against their production order (the lot is its code), put away, held for the order, picked by carton, checked
 and labelled at the carton check station, planned onto a truck and handed over.
 
@@ -438,21 +438,16 @@ for code in ("caphemoc", "kemtuoi"):
     ins("customer.default_payment_installment", schedule_id=sid, seq=2, name="Thanh toán sau giao hàng", percent=70,
         milestone="AFTER_DELIVERY", due_days=30)
 
-# ============================================================================ 5. producers
-section("5. producers: the print shops production orders are sent to")
-PRODUCERS = [
-    ("INSG", "Công ty In Bao Bì Sài Gòn", "Phạm Văn In", "0283900111", "sanxuat@inbaobisg.example", "EMAIL", 12,
-     "ACTIVE"),
-    ("INHN", "Xưởng In Ly Giấy Hà Nội", "Nguyễn Thị Ly", "0243900222", "donhang@inlyhn.example", "EMAIL", 10, "ACTIVE"),
-    ("TANPHU", "Xưởng In Tân Phú", "Trương Văn Phú", "0283900333", None, "PDF", 15, "ACTIVE"),
-    ("INCU", "Xưởng In Cũ Quận 8", "Lê Văn Cũ", "0283900444", "incu@inbaobi.example", "EMAIL", 20, "INACTIVE"),
-]
-PRODUCER = {}
-for code, name, contact, phone, email, channel, lead, status in PRODUCERS:
-    PRODUCER[code] = uid("producer:" + code)
-    ins("ordering.producer", at(date(2026, 8, 21), 9), id=PRODUCER[code], code=code, name=name, contact_name=contact,
-        contact_phone=phone, email=email, channel=channel, standard_lead_days=lead, status=status,
-        note="Ngừng hợp tác từ 10/2026" if status == "INACTIVE" else None)
+# ============================================================================ 5. the workshop of each warehouse
+section("5. one workshop in each warehouse, printing by every active method")
+WORKSHOP = {"HAN": (uid("workshop:HAN"), "Xưởng in Kho Hà Nội", "Đinh Công Sơn", "0901 555 102"),
+            "BDG": (uid("workshop:BDG"), "Xưởng in Kho Bình Dương", "Lý Hoàng Long", "0901 555 101")}
+for p in WH:
+    wid, wname, manager, phone = WORKSHOP[p]
+    ins("ordering.workshop", at(date(2026, 8, 21), 9), id=wid, warehouse_id=WID[p], code=f"XI-{p}", name=wname,
+        manager_name=manager, manager_phone=phone, standard_lead_days=10 if p == "HAN" else 12)
+    raw("INSERT INTO ordering.workshop_print_method (workshop_id, print_method_id) "
+        f"SELECT {q(wid)}, id FROM product.print_methods WHERE status = 'ACTIVE';")
 
 # ============================================================================ 6. designs and customer SKUs
 section("6. designs approved for customers, and the SKUs issued on them")
@@ -892,8 +887,8 @@ class Order:
             shipping_warehouse_chosen_by=U[by])
         commit()
 
-    def production(self, key, seq, producer, when, path, sample=False, waiver=None):
-        return ProductionOrder(self, key, seq, producer, when, path, sample, waiver)
+    def production(self, key, seq, when, path, sample=False, waiver=None):
+        return ProductionOrder(self, key, seq, when, path, sample, waiver)
 
     def hold(self, when):
         """Sales holds, at the shipping warehouse, the whole cartons each batch not released yet still lacks, as many
@@ -1025,10 +1020,10 @@ class Order:
 
 
 class ProductionOrder:
-    """A production order for one delivery batch, at one producer (kltn-docs 17 §4.3, §5.3): drawn up as a DRAFT and
+    """A production order for one delivery batch, at the order's warehouse (kltn-docs 17 §4.3, §5.3): drawn up as a DRAFT and
     moved only along ordering.production_order_status_transition."""
 
-    def __init__(self, o, key, seq, producer, when, path, sample, waiver):
+    def __init__(self, o, key, seq, when, path, sample, waiver):
         self.o, self.key = o, key
         self.id = uid("po:" + key)
         self.code = next_no("PRD", when.date(), "PRD-{d}-{n:04d}")
@@ -1037,8 +1032,8 @@ class ProductionOrder:
         self.history = 0
         self.rounds = 0
         ins("ordering.production_order", when, id=self.id, code=self.code, sales_order_id=o.id,
-            delivery_batch_id=self.batch["id"], customer_id=o.c["id"], producer_id=PRODUCER[producer],
-            receiving_warehouse_id=WID[o.p], need_by_date=self.batch["start"] - timedelta(days=3), status="DRAFT",
+            delivery_batch_id=self.batch["id"], customer_id=o.c["id"],
+            receiving_warehouse_id=WID[o.p], workshop_id=WORKSHOP[o.p][0], need_by_date=self.batch["start"] - timedelta(days=3), status="DRAFT",
             sample_approval_required=sample, sample_required_by_default=True,
             sample_waiver_reason=None if sample else (waiver or "Mẫu in đã được khách duyệt ở đơn trước"),
             note=f"Đợt {seq} của {o.contract_number}", drawn_up_by=U["dieuphoi"])
@@ -1075,14 +1070,15 @@ class ProductionOrder:
         commit()
 
     def send(self, when):
-        self.move("SENT", when, U["dieuphoi"], "Gửi xưởng", sent_by=U["dieuphoi"], sent_at=when)
+        self.move("SENT", when, U["dieuphoi"], "Gửi sản xuất", sent_by=U["dieuphoi"], sent_at=when,
+                  workshop_name=WORKSHOP[self.o.p][1])
         slip = stored_file("documents", uid("slip:" + self.key), "application/pdf", when, f"Phieu san xuat {self.code}")
         ins("ordering.production_order_slip", when, production_order_id=self.id, storage_key=slip["key"],
             sha256=slip["checksum"], size_bytes=slip["size"])
         commit()
 
     def accept(self, when):
-        self.move("ACCEPTED", when, U["dieuphoi"], "Xưởng nhận đơn",
+        self.move("ACCEPTED", when, U["dieuphoi"], "Nhận đơn sản xuất",
                   expected_completion_date=self.batch["start"] - timedelta(days=4))
 
     def sample_round(self, when, reprint=None):
@@ -1123,7 +1119,7 @@ class ProductionOrder:
         commit()
 
     def start(self, when):
-        self.move("IN_PRODUCTION", when, U["dieuphoi"], "Xưởng bắt đầu in hàng loạt", production_started_at=when)
+        self.move("IN_PRODUCTION", when, U["dieuphoi"], "Bắt đầu in hàng loạt", production_started_at=when)
         if not getattr(self.o, "printing", None):
             upd("ordering.customer_order", self.o.id, printing_started_at=when)
             self.o.printing = when
@@ -1138,7 +1134,7 @@ class ProductionOrder:
                   closing_reason=reason)
 
     def receive(self, when, counts, put_away=None):
-        """Printed goods delivered by the producer (kltn-docs 03 §4.1): a receipt against this production order, its
+        """Printed goods handed to the warehouse floor (kltn-docs 03 §4.1): a receipt against this production order, its
         cartons labelled while counted, confirmed into the receiving area (lot = this order's code), then put away
         carton by carton. `counts`: cartons per line of this order; `put_away`: how many cartons reach a bin."""
         o, p = self.o, self.o.p
@@ -1556,10 +1552,10 @@ def full_cycle(o, received, released, picked, checked, trip_key, dispatched, pla
                driver="Nguyễn Văn Tài", staging=False):
     """Batch 1 of `o` from production to the truck: produced, received, held, released, picked, checked, loaded and
     handed over. Returns the trip."""
-    po = o.production(o.key + ":1", 1, "INHN" if o.p == "HAN" else "INSG", received - timedelta(days=12),
+    po = o.production(o.key + ":1", 1, received - timedelta(days=12),
                       ["SENT", "IN_PRODUCTION"])
     if o.status == "CONFIRMED":
-        o.move("AWAITING_STOCK", received - timedelta(days=9), U[o.sales], "Chờ hàng từ xưởng in")
+        o.move("AWAITING_STOCK", received - timedelta(days=9), U[o.sales], "Chờ hàng in xong")
     po.receive(received, [pl["cartons"] for pl in po.lines])
     o.hold(received + timedelta(hours=4))
     pick = o.release(1, released, STAFF_OF[o.p][0], staging=staging)
@@ -1793,8 +1789,8 @@ o.sign(T(10, 22, 15))
 o.pay(1, o.plan[0]["amount"], T(10, 23, 10), "FT26296CTS0003")
 o.confirm(T(10, 23, 10, 30))
 o.ship_from(T(10, 23, 11), "sales2")
-po = o.production("S10:1", 1, "TANPHU", T(10, 24, 9), ["SENT", "IN_PRODUCTION"])
-o.move("AWAITING_STOCK", T(10, 25, 9), U["sales2"], "Chờ hàng từ xưởng in")
+po = o.production("S10:1", 1, T(10, 24, 9), ["SENT", "IN_PRODUCTION"])
+o.move("AWAITING_STOCK", T(10, 25, 9), U["sales2"], "Chờ hàng in xong")
 po.receive(T(11, 6, 8), [6])
 o.hold(T(11, 6, 12))
 o.pay(2, o.plan[1]["amount"], T(11, 7, 9), "FT26311CTS0004")
@@ -1816,8 +1812,8 @@ o.sign(T(10, 24, 15))
 o.pay(1, o.plan[0]["amount"], T(10, 25, 10), "FT26298CPM0002")
 o.confirm(T(10, 25, 10, 30))
 o.ship_from(T(10, 25, 11))
-po = o.production("S9:1", 1, "INSG", T(10, 25, 14), ["SENT", "ACCEPTED", "IN_PRODUCTION"])
-o.move("AWAITING_STOCK", T(10, 27, 9), U["sales1"], "Chờ hàng từ xưởng in")
+po = o.production("S9:1", 1, T(10, 25, 14), ["SENT", "ACCEPTED", "IN_PRODUCTION"])
+o.move("AWAITING_STOCK", T(10, 27, 9), U["sales1"], "Chờ hàng in xong")
 po.receive(T(11, 7, 8), [6])
 o.hold(T(11, 7, 12))
 pick = o.release(1, T(11, 9, 15), "quanly.bd", staging=True)
@@ -1833,11 +1829,11 @@ o.sign(T(10, 22, 15))
 o.pay(1, o.plan[0]["amount"], T(10, 23, 10), "FT26296KEM0003")
 o.confirm(T(10, 23, 10, 30))
 o.ship_from(T(10, 23, 11))
-po = o.production("S8:1", 1, "INHN", T(10, 24, 9), ["SENT", "IN_PRODUCTION"])
-spare = o.production("S8:1b", 1, "TANPHU", T(10, 24, 10), ["SENT", "IN_PRODUCTION"])
-o.move("AWAITING_STOCK", T(10, 25, 9), U["sales1"], "Chờ hàng từ xưởng in")
+po = o.production("S8:1", 1, T(10, 24, 9), ["SENT", "IN_PRODUCTION"])
+spare = o.production("S8:1b", 1, T(10, 24, 10), ["SENT", "IN_PRODUCTION"])
+o.move("AWAITING_STOCK", T(10, 25, 9), U["sales1"], "Chờ hàng in xong")
 po.receive(T(11, 7, 8), [8])
-spare.close(T(11, 7, 10), "Đã đủ hàng từ xưởng In Ly Giấy Hà Nội, hủy phần in thêm")
+spare.close(T(11, 7, 10), "Đã đủ hàng từ lô in trước, hủy phần in thêm")
 o.hold(T(11, 7, 12))
 o.release(1, T(11, 10, 8), "quanly.hn")
 
@@ -1854,15 +1850,15 @@ o.sign(T(10, 7, 15))
 o.pay(1, o.plan[0]["amount"], T(10, 8, 10), "FT26281TSM0003")
 o.confirm(T(10, 8, 10, 30))
 o.ship_from(T(10, 8, 11))
-po = o.production("S7:1", 1, "INHN", T(10, 9, 9), ["SENT", "ACCEPTED"], sample=True)
-o.move("AWAITING_STOCK", T(10, 12, 9), U["sales1"], "Chờ hàng từ xưởng in")
+po = o.production("S7:1", 1, T(10, 9, 9), ["SENT", "ACCEPTED"], sample=True)
+o.move("AWAITING_STOCK", T(10, 12, 9), U["sales1"], "Chờ hàng in xong")
 po.sample_round(T(10, 14, 10))
 po.answer(T(10, 15, 9), True)
 po.start(T(10, 16, 8))
 po.receive(T(11, 5, 8), [6])
 o.hold(T(11, 5, 12))
 po.receive(T(11, 9, 8), [2], put_away=0)
-po2 = o.production("S7:2", 2, "INHN", T(10, 20, 9), ["SENT", "IN_PRODUCTION"],
+po2 = o.production("S7:2", 2, T(10, 20, 9), ["SENT", "IN_PRODUCTION"],
                    waiver="Mẫu in đã duyệt ở đợt 1 cùng hợp đồng")
 
 # ---- a print sample sent back for a reprint, the second round waiting for the customer; batch 2 accepted
@@ -1875,15 +1871,15 @@ o.sign(T(10, 27, 15))
 o.pay(1, o.plan[0]["amount"], T(10, 28, 10), "FT26301BMV0003")
 o.confirm(T(10, 28, 10, 30))
 o.ship_from(T(10, 28, 11), "sales2")
-po = o.production("S6:1", 1, "INSG", T(10, 29, 9), ["SENT", "ACCEPTED"], sample=True)
-o.move("AWAITING_STOCK", T(10, 31, 9), U["sales2"], "Chờ hàng từ xưởng in")
+po = o.production("S6:1", 1, T(10, 29, 9), ["SENT", "ACCEPTED"], sample=True)
+o.move("AWAITING_STOCK", T(10, 31, 9), U["sales2"], "Chờ hàng in xong")
 po.sample_round(T(11, 3, 10))
 po.answer(T(11, 4, 9), False, "Màu đỏ logo đậm hơn mẫu, xin in lại")
 po.sample_round(T(11, 7, 10), reprint="PRINT_DEFECT")
-o.production("S6:2", 2, "TANPHU", T(11, 1, 9), ["SENT", "ACCEPTED"],
+o.production("S6:2", 2, T(11, 1, 9), ["SENT", "ACCEPTED"],
              waiver="Dùng mẫu in của đợt 1 khi khách duyệt")
 
-# ---- sent to the producer, not accepted yet
+# ---- sent, not accepted yet
 o = Order("S5", "nuocepxanh", [(NEX_PET16, 12, 1150)], T(10, 28, 10), "BDG", sales="sales2")
 o.draw_up(T(10, 28, 15), [(date(2026, 11, 28), date(2026, 12, 2), [12])],
           [("Đặt cọc khi ký", "ON_SIGNING", 50, 7, None), ("Thanh toán sau giao hàng", "AFTER_DELIVERY", 50, 20, 1)])
@@ -1892,10 +1888,10 @@ o.sign(T(10, 30, 15))
 o.pay(1, o.plan[0]["amount"], T(10, 31, 10), "FT26304NEX0003")
 o.confirm(T(10, 31, 10, 30))
 o.ship_from(T(10, 31, 11), "sales2")
-o.production("S5:1", 1, "INSG", T(11, 6, 9), ["SENT"])
-o.move("AWAITING_STOCK", T(11, 8, 9), U["sales2"], "Chờ hàng từ xưởng in")
+o.production("S5:1", 1, T(11, 6, 9), ["SENT"])
+o.move("AWAITING_STOCK", T(11, 8, 9), U["sales2"], "Chờ hàng in xong")
 
-# ---- confirmed: a production order cancelled at a producer that stopped, its replacement still a draft,
+# ---- confirmed: a production order cancelled before printing, its replacement still a draft,
 #      batch 2's still a draft
 o = Order("S4", "caphemoc", [(CPM_LY12, 20, 420)], T(11, 1, 10), "BDG")
 o.draw_up(T(11, 1, 15), [(date(2026, 11, 28), date(2026, 12, 1), [10]), (date(2026, 12, 12), date(2026, 12, 15), [10])],
@@ -1906,10 +1902,10 @@ o.sign(T(11, 3, 15))
 o.pay(1, o.plan[0]["amount"], T(11, 4, 10), "FT26308CPM0003")
 o.confirm(T(11, 4, 10, 30))
 o.ship_from(T(11, 4, 11))
-old = o.production("S4:0", 1, "INCU", T(11, 5, 9), [])
-old.cancel(T(11, 5, 15), "Xưởng ngừng hợp tác, chuyển sang In Bao Bì Sài Gòn")
-o.production("S4:1", 1, "INSG", T(11, 6, 9), [])
-o.production("S4:2", 2, "INSG", T(11, 8, 9), [])
+old = o.production("S4:0", 1, T(11, 5, 9), [])
+old.cancel(T(11, 5, 15), "Khách đổi thời gian giao, lập lại đơn sản xuất")
+o.production("S4:1", 1, T(11, 6, 9), [])
+o.production("S4:2", 2, T(11, 8, 9), [])
 
 section("12. orders before production: draft, contract sent, payment pending, cancelled")
 # ---- cancelled after signing, before printing: the deposit settled back and refunded (15 §4.6, BR-14)
@@ -2038,7 +2034,7 @@ HEADER = r"""--
 --
 -- What is in it: warehouses HAN and BDG (shelves, bins, and RECEIVING, QUARANTINE, STAGING, DISPATCH, OVERFLOW areas);
 -- {products} CUSTOMIZABLE products on {blanks} blanks with print templates; {customers} customers, their approved designs
--- and the {skus} SKUs issued on them (sold and stocked in cartons), a design project; {producers} producers; quotes in
+-- and the {skus} SKUs issued on them (sold and stocked in cartons), a design project; quotes in
 -- every state; {orders} orders from DRAFT to COMPLETED, cancelled, delivery failed and returned, each with its contract,
 -- delivery batches, installments in every state and the receipts that paid them; production orders in every state
 -- with print-sample rounds; receipts against production orders (the lot is the production order's code) into LPN
@@ -2076,7 +2072,7 @@ def epilogue():
 def emit():
     total = sum(COUNTS.values())
     header = HEADER.format(today=TODAY.isoformat(), products=len(PRODUCTS), blanks=len(VARIANT),
-                           customers=len(CUST), skus=len(SKU), producers=len(PRODUCER), orders=len(ORDERS))
+                           customers=len(CUST), skus=len(SKU), orders=len(ORDERS))
     out = [f"""-- =============================================================================
 -- StockFlowCommerce - TEST DATA ({total:,} rows inserted across {len(COUNTS)} tables).
 --

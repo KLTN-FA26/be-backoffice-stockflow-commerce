@@ -13,7 +13,7 @@
 --     (tg_production_order_plates_made);
 --   - after the migration no live PARTIAL set rests on a base that was made again.
 -- V20270420002800 (SOAT-CODE-9 #2-#5): the base is base_set_id, apart from based_on_set_id (the set a remake replaces):
---   - a remake of a set built on a base, and new plates at another producer, keep that base; only the full set drops
+--   - a remake of a set built on a base, and new plates at another workshop, keep that base; only the full set drops
 --     it (tg_plate_set_remake_keeps_base);
 --   - a production order is not started while any base of a line's chain is not made (ordering.plate_set_printing);
 --   - a full set may replace a PARTIAL set whose base is expired (still IN_USE), the customer paying (REMAKE_WORN);
@@ -21,7 +21,7 @@
 --     (plate_set_still_needed, tg_plate_set_sku_retired).
 -- Each rule is attacked by the statement that breaks only it (expect_fail names the constraint or trigger, or a phrase
 -- of its message, matched in the message or the error's constraint name). Uses the demo customer's SKUs DO, XANH and
--- MOC, the demo production order printing MOC and a producer of its own that keeps nothing. Rolled back.
+-- MOC, the demo production order printing MOC and a workshop of its own that keeps nothing. Rolled back.
 -- =============================================================================
 \set ON_ERROR_STOP on
 BEGIN;
@@ -63,12 +63,14 @@ BEGIN
     RAISE NOTICE 'ok    %', label;
 END $$;
 
-INSERT INTO ordering.producer (id, code, name, channel, status)
-VALUES (md5('qb:producer')::uuid, 'QB-PRODUCER', 'QA workshop keeping nothing', 'PDF', 'ACTIVE');
+INSERT INTO warehouse.warehouse (id, name, status, prefix, address, map_unit, map_width, map_height, version, created_at)
+VALUES (md5('qb:warehouse')::uuid, 'QA warehouse keeping nothing', 'ACTIVE', 'QBW', 'Somewhere', 'M', 50, 50, 0, NOW());
+INSERT INTO ordering.workshop (id, warehouse_id, code, name, created_at)
+VALUES (md5('qb:workshop')::uuid, md5('qb:warehouse')::uuid, 'XI-QBW', 'QA workshop keeping nothing', NOW());
 
 CREATE TEMP TABLE qb_ref ON COMMIT DROP AS
 SELECT (SELECT id FROM identity.app_user ORDER BY created_at, id LIMIT 1) AS user_id,
-       md5('qb:producer')::uuid AS producer,
+       md5('qb:workshop')::uuid AS workshop,
        -- A SKU outside DO, XANH and MOC with no set not made: one more revision, of no matter which customer.
        (SELECT c.sku FROM product.customer_skus c
          WHERE c.sku NOT IN ('LY-GIAY-DEMO-12OZ-DO', 'LY-GIAY-DEMO-12OZ-XANH', 'LY-GIAY-DEMO-12OZ-MOC')
@@ -110,7 +112,7 @@ CREATE FUNCTION pg_temp.retire(label TEXT, kind TEXT) RETURNS TEXT LANGUAGE sql 
 $$;
 
 -- Every live set of SKU sku_code retired REPLACED, with its history rows: a fresh start for a case of its own (one
--- producer keeps one live set per SKU).
+-- workshop keeps one live set per SKU).
 CREATE FUNCTION pg_temp.retire_live(sku_code TEXT) RETURNS TEXT LANGUAGE sql AS $$
     SELECT format($f$
         INSERT INTO ordering.plate_set_change (id, plate_set_id, action, changed_at)
@@ -122,12 +124,12 @@ CREATE FUNCTION pg_temp.retire_live(sku_code TEXT) RETURNS TEXT LANGUAGE sql AS 
          WHERE p.plate_set_id = s.id AND p.sku = %1$L AND s.status <> 'RETIRED' $f$, sku_code)
 $$;
 
--- Set label made by the QA producer today, with its MADE history row.
+-- Set label made by the QA workshop today, with its MADE history row.
 CREATE FUNCTION pg_temp.made(label TEXT) RETURNS TEXT LANGUAGE sql AS $$
     SELECT format($f$
         INSERT INTO ordering.plate_set_change (id, plate_set_id, action, holder_after, changed_by, changed_at)
-        SELECT gen_random_uuid(), md5(%1$L)::uuid, 'MADE', producer, user_id, NOW() FROM qb_ref;
-        UPDATE ordering.plate_set SET status = 'IN_USE', holder_producer_id = (SELECT producer FROM qb_ref),
+        SELECT gen_random_uuid(), md5(%1$L)::uuid, 'MADE', workshop, user_id, NOW() FROM qb_ref;
+        UPDATE ordering.plate_set SET status = 'IN_USE', holder_workshop_id = (SELECT workshop FROM qb_ref),
                made_on = CURRENT_DATE WHERE id = md5(%1$L)::uuid $f$, label)
 $$;
 
@@ -327,10 +329,10 @@ SELECT pg_temp.expect_fail('PB30 its remake prints on another base', 'tg_plate_s
     pg_temp.remake('qb:p5r1', 'REMAKE_WORN', 'qb:p5', 'LY-GIAY-DEMO-12OZ-XANH', 'qb:pb'));
 SELECT pg_temp.expect_ok('PB31 its remake keeps the base', pg_temp.remake('qb:p5r', 'REMAKE_WORN', 'qb:p5',
     'LY-GIAY-DEMO-12OZ-XANH', 'qb:b5'));
-SELECT pg_temp.expect_fail('PB32 new plates at another producer of a set built on a base, on no base',
+SELECT pg_temp.expect_fail('PB32 new plates at another workshop of a set built on a base, on no base',
     'tg_plate_set_remake_keeps_base', pg_temp.made('qb:p5r') || ';'
     || pg_temp.remake('qb:p5n0', 'REMAKE_PRODUCER', 'qb:p5r', 'LY-GIAY-DEMO-12OZ-XANH'));
-SELECT pg_temp.expect_ok('PB33 new plates at another producer keep the base', pg_temp.made('qb:p5r') || ';'
+SELECT pg_temp.expect_ok('PB33 new plates at another workshop keep the base', pg_temp.made('qb:p5r') || ';'
     || pg_temp.remake('qb:p5n', 'REMAKE_PRODUCER', 'qb:p5r', 'LY-GIAY-DEMO-12OZ-XANH', 'qb:b5'));
 SELECT pg_temp.expect_true('PB33a every set built on DO''s base reads it in its printing chain',
     (SELECT array_agg(id ORDER BY depth) FROM ordering.plate_set_printing(md5('qb:p5n')::uuid))

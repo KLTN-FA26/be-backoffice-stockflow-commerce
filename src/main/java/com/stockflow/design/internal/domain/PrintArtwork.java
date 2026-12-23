@@ -15,7 +15,7 @@ import java.util.List;
  * <ul>
  *   <li>The form of a tapered cup's artwork is the method's {@code taperedCupArtwork}: {@code FLAT_DEVELOPED} is the
  *       unrolled wall's bounding box, as the studio has always rendered it; {@code RECT_MEDIAN} is a rectangle as wide
- *       as the wall's median circumference and as tall as the band, which the producer bends to the cone himself. Both
+ *       as the wall's median circumference and as tall as the band, which the printer bends to the cone himself. Both
  *       come from {@link PrintSurface} - the bounding box, and the band's surface extent the frames of
  *       {@code PrintFrames} are drawn on - so the file and the preflight measure one geometry.</li>
  *   <li>A bag's face and a straight cup's wall are rectangles: both forms are the same page.</li>
@@ -23,14 +23,14 @@ import java.util.List;
  *       face that a one- or two-sided layout leaves blank has nothing to bleed ({@code PrintFrames#printed}).</li>
  * </ul>
  *
- * <p>Pages stay one per print area for every bag layout: the four-face imposition sheet is the producer's until owner
+ * <p>Pages stay one per print area for every bag layout: the four-face imposition sheet is the printer's until owner
  * question N4 is answered, so nothing here asks a file for one.</p>
  */
 public final class PrintArtwork {
 
     /** The developed wall's bounding box: the studio's page since 2026-12-01, and the form without a print method. */
     public static final String FLAT_DEVELOPED = "FLAT_DEVELOPED";
-    /** A rectangle along the median circumference, for a producer that bends the artwork himself (N1). */
+    /** A rectangle along the median circumference, for a printer that bends the artwork himself (N1). */
     public static final String RECT_MEDIAN = "RECT_MEDIAN";
 
     private PrintArtwork() {

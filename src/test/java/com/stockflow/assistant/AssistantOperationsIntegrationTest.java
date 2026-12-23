@@ -3,7 +3,6 @@ package com.stockflow.assistant;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stockflow.assistant.internal.domain.LanguageModel;
-import com.stockflow.assistant.internal.domain.Turn;
 import com.stockflow.common.security.DataScope;
 import com.stockflow.common.security.Role;
 import com.stockflow.order.api.SalesQueues;
@@ -42,29 +41,23 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
  * The warehouse and production work features (contract 3.1-3.3) with the real security chain, the real permission
  * aspect, real migrations and the seeded roles: the work queue, a missing carton investigated, and the Production
- * Coordinator's follow-ups with the producer's draft. Each endpoint: what its role gets, a role without the screen's
+ * Coordinator's follow-ups. Each endpoint: what its role gets, a role without the screen's
  * permission refused, another warehouse not revealed, and the edge that matters to the person using it.
  *
- * <p>Production orders are real ones ({@link ProductionReceivables}); the HCM one is accepted by its producer for a day
+ * <p>Production orders are real ones ({@link ProductionReceivables}); the HCM one is accepted for a day
  * after its batch needs the goods, so it is AT_RISK, and one at a warehouse of its own is SENT.</p>
  */
 @SecuredProductionReceiptTest
 class AssistantOperationsIntegrationTest {
-
-    /** {@link ProductionReceivables}' producer, as it registers it. */
-    private static final String PRODUCER = "Receiving test workshop";
 
     private static final String BASE = "/api/v1/assistant";
     private static final ZoneId VIETNAM = ZoneId.of("Asia/Ho_Chi_Minh");
@@ -145,32 +138,12 @@ class AssistantOperationsIntegrationTest {
         assertThat(late.path("count").asLong()).isPositive();
         assertThat(late.path("href").asText(null)).as("no screen lists this set").isNull();
         assertThat(late.path("items").get(0).path("href").asText()).startsWith("/admin/production-orders/");
-        List<String> producers = producersOf(late);
-        assertThat(producers).isNotEmpty();
-        assertThat(late.toString()).as("the coordinator sees who prints").contains(producers);
 
-        // G-2, QUYET-DINH B6: Sales read production orders but chase none (production-orders:UPDATE), so the section
-        // is not theirs, and with it nothing of who prints; the section names a producer only to
-        // production-dispatch:READ, for a role given UPDATE without it.
+        // Sales read production orders but chase none (production-orders:UPDATE), so the section is not theirs.
         UUID salesStaff = fixtures.staff("SALES_STAFF");
         String sales = http.asRole(Role.SALES_STAFF, salesStaff, get(BASE + "/work-queue"))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
         assertThat(keys(data(sales))).doesNotContain("productionOrdersLate");
-        for (String producer : producers) {
-            assertThat(sales).doesNotContain(producer);
-        }
-    }
-
-    /** The registered names of the producers of a section's production orders, read from their links. */
-    private List<String> producersOf(JsonNode section) {
-        List<String> names = new ArrayList<>();
-        for (JsonNode item : section.path("items")) {
-            String id = item.path("href").asText().substring("/admin/production-orders/".length());
-            names.add(jdbc.queryForObject("""
-                    SELECT p.name FROM ordering.production_order o JOIN ordering.producer p ON p.id = o.producer_id
-                     WHERE o.id = ?::uuid""", String.class, id));
-        }
-        return names;
     }
 
     @Test
@@ -296,29 +269,7 @@ class AssistantOperationsIntegrationTest {
         assertThat(item.path("priority").asText()).isEqualTo("MEDIUM");
         assertThat(item.path("affects").get(0).path("batchSeq").asInt()).isEqualTo(1);
         assertThat(item.path("href").asText()).isEqualTo("/admin/production-orders/" + hcm.productionOrderId());
-        assertThat(item.path("producer").asText()).as("who prints, for production-dispatch:READ").isEqualTo(PRODUCER);
-    }
-
-    @Test
-    @DisplayName("follow-ups: Sales, who read production orders, get the same list without who prints it (G-2, "
-            + "QUYET-DINH B6)")
-    void followUpsHideTheProducerFromSales() throws Exception {
-        ProductionReceivables.Receivable hcm = atRiskAtHcm();
-        UUID sales = fixtures.staff("SALES_STAFF");
-
-        String body = http.asRole(Role.SALES_STAFF, sales, get(BASE + "/production-follow-ups"))
-                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
-
-        JsonNode item = null;
-        for (JsonNode candidate : data(body).path("items")) {
-            if (candidate.path("productionOrderId").asText().equals(hcm.productionOrderId().toString())) {
-                item = candidate;
-            }
-        }
-        assertThat(item).as("the AT_RISK production order is listed").isNotNull();
-        assertThat(item.has("producer")).as("the field is sent, null").isTrue();
-        assertThat(item.path("producer").isNull()).isTrue();
-        assertThat(body).doesNotContain(PRODUCER);
+        assertThat(item.path("warehouseCode").asText()).isEqualTo("HCM");
     }
 
     @Test
@@ -327,52 +278,6 @@ class AssistantOperationsIntegrationTest {
         UUID accountant = fixtures.staff("ACCOUNTANT");
         http.asRole(Role.ACCOUNTANT, accountant, get(BASE + "/production-follow-ups"))
                 .andExpect(status().isForbidden());
-    }
-
-    @Test
-    @DisplayName("the producer's draft: from the production order only - no customer, no order number - with its "
-            + "source; the coordinator's alone (production-orders:UPDATE), 503 with no model")
-    void producerDraft() throws Exception {
-        ProductionReceivables.Receivable hcm = atRiskAtHcm();
-        UUID coordinator = fixtures.staff("PRODUCTION_COORDINATOR");
-        List<LanguageModel.Request> asked = new ArrayList<>();
-        when(model.available()).thenReturn(true);
-        when(model.closingTurn(anyString())).thenAnswer(call -> new Turn.ModelTurn("{}", call.getArgument(0),
-                List.of()));
-        when(model.next(any())).thenAnswer(call -> {
-            asked.add(call.getArgument(0));
-            return new LanguageModel.Reply(new Turn.ModelTurn("{}", "Kính gửi xưởng, xin xác nhận ngày hoàn thành lệnh "
-                    + hcm.productionCode() + ".", List.of()), LanguageModel.StopReason.END_TURN,
-                    LanguageModel.Usage.NONE, "scripted");
-        });
-
-        JsonNode draft = data(http.asRole(Role.PRODUCTION_COORDINATOR, coordinator,
-                        post(BASE + "/production-follow-ups/{id}/message-draft", hcm.productionOrderId()))
-                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8))
-                .path("draft");
-
-        assertThat(draft.path("text").asText()).contains(hcm.productionCode());
-        assertThat(draft.path("unverifiedCodes")).isEmpty();
-        assertThat(draft.path("sources").get(0).path("kind").asText()).isEqualTo("PRODUCTION_ORDER");
-        String facts = ((Turn.Question) asked.getFirst().history().getFirst()).text();
-        String orderNumber = jdbc.queryForObject("select order_number from ordering.customer_order where id = ?",
-                String.class, hcm.salesOrderId());
-        assertThat(facts).contains(hcm.productionCode()).doesNotContain(orderNumber);
-
-        UUID hcmManager = fixtures.staff("WAREHOUSE_MANAGER", DemoData.WAREHOUSE_HCM);
-        UUID sales = fixtures.staff("SALES_STAFF");
-        assertThat(granted("WAREHOUSE_MANAGER", "production-orders:UPDATE")).isFalse();
-        http.asRole(Role.WAREHOUSE_MANAGER, hcmManager,
-                        post(BASE + "/production-follow-ups/{id}/message-draft", hcm.productionOrderId()))
-                .andExpect(status().isForbidden());
-        http.asRole(Role.SALES_STAFF, sales,
-                        post(BASE + "/production-follow-ups/{id}/message-draft", hcm.productionOrderId()))
-                .andExpect(status().isForbidden());
-        when(model.available()).thenReturn(false);
-        http.asRole(Role.PRODUCTION_COORDINATOR, coordinator,
-                        post(BASE + "/production-follow-ups/{id}/message-draft", hcm.productionOrderId()))
-                .andExpect(status().isServiceUnavailable())
-                .andExpect(jsonPath("$.errorCode").value("ASSISTANT_UNAVAILABLE"));
     }
 
     // -------------------------------------------------------------------------------------------------- helpers
@@ -384,7 +289,7 @@ class AssistantOperationsIntegrationTest {
                 Instant.now().minusSeconds(86_400)).getFirst().lpn());
     }
 
-    /** A production order at HCM the producer accepted for a day after its batch needs the goods: AT_RISK. */
+    /** A production order at HCM accepted for a day after its batch needs the goods: AT_RISK. */
     private ProductionReceivables.Receivable atRiskAtHcm() {
         ProductionReceivables.Receivable hcm = receivables.sent(DemoData.WAREHOUSE_HCM, 4, 50);
         UUID coordinator = tx.execute(s -> ReferenceRows.user(entityManager));

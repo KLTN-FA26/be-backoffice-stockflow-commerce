@@ -25,6 +25,7 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -154,6 +155,28 @@ class ProductionOrderRepositoryAdapter implements ProductionOrderRepository, Pro
     }
 
     @Override
+    public Map<UUID, Map<String, Instant>> lastPrinted(Collection<UUID> workshopIds, Collection<String> skus) {
+        Map<UUID, Map<String, Instant>> last = new HashMap<>();
+        if (workshopIds.isEmpty() || skus.isEmpty()) {
+            return last;
+        }
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = entityManager.createNativeQuery("""
+                        SELECT p.workshop_id, l.sku, max(p.production_started_at)
+                          FROM ordering.production_order p
+                          JOIN ordering.production_order_line l ON l.production_order_id = p.id
+                         WHERE p.workshop_id IN (:workshops) AND l.sku IN (:skus)
+                           AND p.production_started_at IS NOT NULL
+                         GROUP BY p.workshop_id, l.sku""")
+                .setParameter("workshops", workshopIds)
+                .setParameter("skus", skus)
+                .getResultList();
+        rows.forEach(row -> last.computeIfAbsent((UUID) row[0], id -> new HashMap<>())
+                .put((String) row[1], (Instant) row[2]));
+        return last;
+    }
+
+    @Override
     public ProductionOrder save(ProductionOrder order) {
         ProductionOrderJpaEntity entity = jpa.findById(order.id()).orElse(null);
         boolean created = entity == null;
@@ -173,7 +196,8 @@ class ProductionOrderRepositoryAdapter implements ProductionOrderRepository, Pro
         if (!created) {
             writeStatusesPassed(order, changes);
         }
-        entity.apply(order.producerId(), order.receivingWarehouseId(), order.needByDate(), order.status(),
+        entity.apply(order.receivingWarehouseId(), order.workshopId(), order.workshopName(), order.needByDate(),
+                order.status(),
                 order.sampleApprovalRequired(), order.sampleWaiverReason(), order.note(),
                 order.submittedAt(), order.approvedBy(), order.approvedAt(), order.returnedReason(), order.sentAt(),
                 order.sentBy(), order.productionStartedAt(), order.cancelledBy(), order.cancelledAt(),
@@ -372,13 +396,13 @@ class ProductionOrderRepositoryAdapter implements ProductionOrderRepository, Pro
     }
 
     @Override
-    public Page<ProductionOrder> search(UUID receivingWarehouseId, ProductionOrderStatus status, UUID producerId,
+    public Page<ProductionOrder> search(UUID receivingWarehouseId, UUID workshopId, ProductionOrderStatus status,
                                         UUID salesOrderId, Collection<UUID> warehouses, Collection<UUID> ids,
                                         Pageable pageable) {
         Specification<ProductionOrderJpaEntity> spec = Specification
                 .<ProductionOrderJpaEntity>where(Specs.eq("receivingWarehouseId", receivingWarehouseId))
+                .and(Specs.eq("workshopId", workshopId))
                 .and(Specs.eq("status", status))
-                .and(Specs.eq("producerId", producerId))
                 .and(Specs.eq("salesOrderId", salesOrderId))
                 .and(warehouses == null ? null : warehouses.isEmpty()
                         ? (root, query, cb) -> cb.disjunction()
@@ -440,7 +464,8 @@ class ProductionOrderRepositoryAdapter implements ProductionOrderRepository, Pro
     private static ProductionOrder toDomain(ProductionOrderJpaEntity e, List<ProductionOrder.Line> lines,
                                             ProductionOrder.Replacement replacement) {
         return new ProductionOrder(e.getId(), e.getCode(), e.getSalesOrderId(), e.getDeliveryBatchId(),
-                e.getCustomerId(), e.getProducerId(), e.getReceivingWarehouseId(), e.getNeedByDate(), e.getStatus(),
+                e.getCustomerId(), e.getReceivingWarehouseId(), e.getWorkshopId(), e.getWorkshopName(),
+                e.getNeedByDate(), e.getStatus(),
                 e.isSampleApprovalRequired(), e.isSampleRequiredByDefault(), e.getSampleWaiverReason(),
                 e.getNote(), e.getDrawnUpBy(), e.getSubmittedAt(),
                 e.getApprovedBy(), e.getApprovedAt(), e.getReturnedReason(), e.getSentAt(), e.getSentBy(),

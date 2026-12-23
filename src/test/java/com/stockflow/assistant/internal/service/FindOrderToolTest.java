@@ -692,7 +692,7 @@ class FindOrderToolTest {
     private static ProductionOrderQueries.ProductionOrderRow production(String code, String status, int batch,
                                                                         int cartons, int received) {
         return new ProductionOrderQueries.ProductionOrderRow(UUID.randomUUID(), code, status, UUID.randomUUID(),
-                "SO-20261020-000042", batch, "Xưởng in Việt", 14, "HCM", LocalDate.parse("2026-12-01"),
+                "SO-20261020-000042", batch, "HCM", LocalDate.parse("2026-12-01"),
                 LocalDate.parse("2026-11-28"), PLACED, PLACED, false, 0, null,
                 List.of(new ProductionOrderQueries.Line("CUP-12OZ", cartons, 100, received)));
     }
