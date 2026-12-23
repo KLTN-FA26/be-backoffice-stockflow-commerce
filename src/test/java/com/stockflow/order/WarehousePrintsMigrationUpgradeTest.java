@@ -132,6 +132,49 @@ class WarehousePrintsMigrationUpgradeTest {
         }
     }
 
+    /**
+     * Sets sharing only some of their SKUs, in a chain at one workshop: {@code earlier} {SKU, A}, {@code later} {SKU, B},
+     * {@code largest} {B, C, D}. None prints all that another does, so none is retired: each shared SKU stays with one.
+     */
+    @Test
+    void setsSharingOnlySomeSkusAreAllKeptAndEverySkuKeepsPlates() throws Exception {
+        try (var postgres = new PostgreSQLContainer<>("postgres:16-alpine")) {
+            postgres.start();
+            flyway(postgres, BEFORE).migrate();
+            try (Connection db = DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(),
+                    postgres.getPassword())) {
+                List<String> live = RawSql.texts(db, "SELECT s.id::text FROM ordering.plate_set s "
+                        + "JOIN ordering.plate_set_sku k ON k.plate_set_id = s.id "
+                        + "WHERE k.sku = ? AND s.status = 'IN_USE' ORDER BY s.made_on", SKU);
+                String earlier = live.getFirst();
+                String later = live.getLast();
+                String largest = RawSql.text(db, "SELECT gen_random_uuid()::text");
+                String waiting = notPrintedYetWith(db, earlier);
+                RawSql.update(db, "SET session_replication_role = replica");
+                RawSql.update(db, "INSERT INTO ordering.plate_set SELECT (jsonb_populate_record(s, "
+                        + "jsonb_build_object('id', ?::text))).* FROM ordering.plate_set s WHERE s.id = ?::uuid",
+                        largest, later);
+                RawSql.update(db, "INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku) "
+                        + "SELECT v.id::uuid, gen_random_uuid(), v.sku FROM (VALUES (?, 'SKU-A'), (?, 'SKU-B'), "
+                        + "(?, 'SKU-B'), (?, 'SKU-C'), (?, 'SKU-D')) v(id, sku)",
+                        earlier, later, largest, largest, largest);
+                RawSql.update(db, "SET session_replication_role = origin");
+
+                flyway(postgres, MIGRATION).migrate();
+
+                assertThat(RawSql.texts(db, "SELECT k.sku || ' ' || CASE s.id WHEN ?::uuid THEN 'earlier' "
+                        + "WHEN ?::uuid THEN 'later' WHEN ?::uuid THEN 'largest' END FROM ordering.plate_set s "
+                        + "JOIN ordering.plate_set_sku k ON k.plate_set_id = s.id WHERE s.status = 'IN_USE' "
+                        + "AND s.id IN (?::uuid, ?::uuid, ?::uuid)", earlier, later, largest, earlier, later, largest))
+                        .as("one live set per SKU, and none left without")
+                        .containsExactlyInAnyOrder(SKU + " later", "SKU-A earlier", "SKU-B largest", "SKU-C largest",
+                                "SKU-D largest");
+                assertThat(RawSql.text(db, "SELECT plate_set_id::text FROM ordering.production_order_line "
+                        + "WHERE id = ?::uuid", waiting)).as("a line not printed yet follows its SKU").isEqualTo(later);
+            }
+        }
+    }
+
     /** One production order of {@link #SKU} put back to before its printing, with the triggers off, on {@code set}. */
     private static String notPrintedYetWith(Connection db, String set) throws Exception {
         String line = RawSql.text(db, "SELECT l.id::text FROM ordering.production_order_line l "

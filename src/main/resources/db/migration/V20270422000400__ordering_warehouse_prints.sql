@@ -20,9 +20,9 @@
 -- Rows: every warehouse there is gets one workshop declaring every active method and every one an approved design was
 -- frozen on, so no order under way is stopped by the new rule; every production order gets its warehouse's. A plate set is
 -- kept by the workshop of the production order that made or moved it last, else of the last one printed with it, else of
--- the first active warehouse. Two live sets of a SKU that come to stand in one workshop (one per producer until now)
--- become one: the set of more SKUs is kept - a shared set is not given up for one of its SKUs - then the later made; the
--- other is retired, and a set built on it is built on the one kept. Production orders lose their producer; the slips
+-- the first active warehouse. Of two live sets of a SKU that come to stand in one workshop (one per producer until now)
+-- one keeps the SKU: the set of more SKUs - a shared set is not given up for one of its SKUs - then the later made. The
+-- other gives up that SKU only; left with none it is retired, and a set built on it is built on the one kept. Production orders lose their producer; the slips
 -- already drawn keep its name on paper.
 --
 -- Stated in the database: tg_pricing_request_producible (one ACTIVE warehouse prints every line of a request confirmed
@@ -170,19 +170,25 @@ UPDATE ordering.plate_set_change c
   FROM ordering.plate_set s
  WHERE s.id = c.plate_set_id AND num_nonnulls(c.holder_before, c.holder_after) > 0;
 
--- One live set per SKU and workshop: the one of more SKUs stays, then the one made later (the greater id between two of
--- one day).
-CREATE TEMP TABLE merged_plate_set ON COMMIT DROP AS
+-- One live set per SKU and workshop: each SKU stays with the set of more SKUs, then the one made later (the greater id
+-- between two of one day). A set left with no SKU is retired; one sharing only some gives up those and keeps the rest.
+CREATE TEMP TABLE plate_set_sku_given_up ON COMMIT DROP AS
 WITH live AS (
-    SELECT s.id, s.holder_workshop_id, s.made_on, array_agg(k.sku) AS skus
+    SELECT s.id, s.holder_workshop_id, k.sku, s.made_on, count(*) OVER (PARTITION BY s.id) AS skus
       FROM ordering.plate_set s JOIN ordering.plate_set_sku k ON k.plate_set_id = s.id
      WHERE s.status = 'IN_USE' AND s.holder_workshop_id IS NOT NULL
-     GROUP BY s.id
+), kept AS (
+    SELECT id, sku, first_value(id) OVER (PARTITION BY holder_workshop_id, sku
+                                          ORDER BY skus DESC, made_on DESC, id DESC) AS kept_id
+      FROM live
 )
-SELECT DISTINCT ON (s.id) s.id, o.id AS kept_id
-  FROM live s JOIN live o ON o.id <> s.id AND o.holder_workshop_id = s.holder_workshop_id AND o.skus && s.skus
-                         AND (cardinality(o.skus), o.made_on, o.id) > (cardinality(s.skus), s.made_on, s.id)
- ORDER BY s.id, cardinality(o.skus) DESC, o.made_on DESC, o.id DESC;
+SELECT id, sku, kept_id FROM kept WHERE id <> kept_id;
+
+CREATE TEMP TABLE merged_plate_set ON COMMIT DROP AS
+SELECT g.id, mode() WITHIN GROUP (ORDER BY g.kept_id) AS kept_id
+  FROM plate_set_sku_given_up g
+ GROUP BY g.id
+HAVING count(*) = (SELECT count(*) FROM ordering.plate_set_sku k WHERE k.plate_set_id = g.id);
 
 INSERT INTO ordering.plate_set_change (id, plate_set_id, action, note, changed_at)
 SELECT gen_random_uuid(), m.id, 'RETIRED', 'Hai bộ khuôn của cùng SKU nay ở cùng một xưởng: giữ một bộ', now()
@@ -193,18 +199,24 @@ UPDATE ordering.plate_set s
        last_modified_at = now(), last_modified_by = 'flyway'
   FROM merged_plate_set m WHERE m.id = s.id;
 
+-- A retired set keeps the SKUs it printed, as history.
+ALTER TABLE ordering.plate_set_sku DISABLE TRIGGER USER;
+DELETE FROM ordering.plate_set_sku k
+ USING plate_set_sku_given_up g
+ WHERE k.plate_set_id = g.id AND k.sku = g.sku AND NOT EXISTS (SELECT 1 FROM merged_plate_set m WHERE m.id = g.id);
+ALTER TABLE ordering.plate_set_sku ENABLE TRIGGER USER;
+
 -- A set completing a retired one's plates completes the kept one's, as it follows a remake.
 UPDATE ordering.plate_set s
    SET base_set_id = m.kept_id, version = version + 1, last_modified_at = now(), last_modified_by = 'flyway'
   FROM merged_plate_set m
  WHERE s.base_set_id = m.id AND s.status <> 'RETIRED' AND s.id <> m.kept_id;
 
--- A line not in production yet prints with the set kept (PlateSetService.healLinesOf).
+-- A line not in production yet prints with the set its SKU stays with (PlateSetService.healLinesOf).
 UPDATE ordering.production_order_line l
-   SET plate_set_id = m.kept_id
-  FROM merged_plate_set m
- WHERE l.plate_set_id = m.id
-   AND EXISTS (SELECT 1 FROM ordering.plate_set_sku k WHERE k.plate_set_id = m.kept_id AND k.sku = l.sku)
+   SET plate_set_id = g.kept_id
+  FROM plate_set_sku_given_up g
+ WHERE l.plate_set_id = g.id AND l.sku = g.sku
    AND EXISTS (SELECT 1 FROM ordering.production_order o WHERE o.id = l.production_order_id
                 AND o.production_started_at IS NULL AND o.status NOT IN ('CANCELLED', 'CLOSED'));
 
