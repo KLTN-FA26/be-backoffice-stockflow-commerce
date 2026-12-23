@@ -3,7 +3,6 @@ package com.stockflow.design.internal.domain;
 import com.stockflow.design.internal.domain.ImageAnalysis.Format;
 import com.stockflow.design.internal.domain.ImageAnalysis.UnsureReason;
 import java.io.ByteArrayInputStream;
-import java.io.StringReader;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -13,16 +12,10 @@ import java.util.Optional;
 import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import javax.xml.XMLConstants;
-import javax.xml.parsers.DocumentBuilder;
-import javax.xml.parsers.DocumentBuilderFactory;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
 import org.w3c.dom.NodeList;
-import org.xml.sax.InputSource;
-import org.xml.sax.SAXException;
-import org.xml.sax.helpers.DefaultHandler;
 
 /**
  * The inks of an SVG, read from its markup rather than from a rendering (KE-HOACH §10.1 V22): every {@code fill},
@@ -30,9 +23,7 @@ import org.xml.sax.helpers.DefaultHandler;
  * A vector's colours are written down, so this count is sure where a raster's is an estimate - near colours are still
  * merged within the raster's tolerance, as the studio merges them, so the two compare.
  *
- * <p>Parsing is closed to the outside: no external entity, DTD, schema or XInclude is ever fetched, and JAXP's secure
- * processing caps entity expansion. A DOCTYPE is allowed because Illustrator writes one; it is never resolved.
- * Element count is capped at {@value #MAX_ELEMENTS}.</p>
+ * <p>Parsing is closed to the outside ({@link SvgDocuments}). Element count is capped at {@value #MAX_ELEMENTS}.</p>
  *
  * <p>Tone: a gradient makes it continuous; an embedded raster, or a colour this reader cannot name, makes it unsure.
  * Colours inside {@code <mask>}, {@code <clipPath>} and metadata are no inks and are skipped. A shape with no fill
@@ -41,6 +32,8 @@ import org.xml.sax.helpers.DefaultHandler;
 final class SvgColours {
 
     static final int MAX_ELEMENTS = 100_000;
+    /** Longer than any colour is written; {@link #RGB_FUNCTION} takes quadratic time over a long run of spaces. */
+    private static final int MAX_COLOUR_LENGTH = 64;
 
     private static final Pattern CSS_DECLARATION = Pattern.compile(
             "(fill|stroke|stop-color)\\s*:\\s*([^;}!]+)", Pattern.CASE_INSENSITIVE);
@@ -64,9 +57,9 @@ final class SvgColours {
 
     static ImageAnalysis analyse(byte[] content) {
         try {
-            Document document = parser().parse(new ByteArrayInputStream(content));
+            Document document = SvgDocuments.parser().parse(new ByteArrayInputStream(content));
             Element root = document.getDocumentElement();
-            if (root == null || !"svg".equals(local(root))) {
+            if (root == null || !"svg".equals(SvgDocuments.local(root))) {
                 return ImageAnalysis.unsure(Format.SVG, UnsureReason.UNREADABLE);
             }
             Walk walk = new Walk();
@@ -79,36 +72,6 @@ final class SvgColours {
             // StackOverflowError too: nesting is the uploader's to choose, and it must end as "unsure", not as a 500.
             return ImageAnalysis.unsure(Format.SVG, UnsureReason.UNREADABLE);
         }
-    }
-
-    private static DocumentBuilder parser() throws Exception {
-        DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
-        factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
-        factory.setFeature("http://xml.org/sax/features/external-general-entities", false);
-        factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
-        factory.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false);
-        factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
-        factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
-        factory.setXIncludeAware(false);
-        factory.setExpandEntityReferences(false);
-        factory.setNamespaceAware(true);
-        factory.setValidating(false);
-        DocumentBuilder builder = factory.newDocumentBuilder();
-        // Belt and braces: whatever still asks for an entity gets nothing, and a parse error is not printed to stderr.
-        builder.setEntityResolver((publicId, systemId) -> new InputSource(new StringReader("")));
-        builder.setErrorHandler(new DefaultHandler() {
-            @Override
-            public void fatalError(org.xml.sax.SAXParseException e) throws SAXException {
-                throw e;
-            }
-        });
-        return builder;
-    }
-
-    private static String local(Node node) {
-        String name = node.getLocalName() != null ? node.getLocalName() : node.getNodeName();
-        int colon = name.indexOf(':');
-        return (colon >= 0 ? name.substring(colon + 1) : name).toLowerCase(Locale.ROOT);
     }
 
     private static final class Walk {
@@ -138,7 +101,7 @@ final class SvgColours {
             if (++elements > MAX_ELEMENTS) {
                 return false;
             }
-            String name = local(element);
+            String name = SvgDocuments.local(element);
             if (NOT_INK.contains(name) || "style".equals(name)) {
                 return true;
             }
@@ -232,8 +195,29 @@ final class SvgColours {
         }
     }
 
+    /** How opaque a colour says it is: 1 unless it is written with an alpha channel. */
+    static double alpha(String value) {
+        String v = value.trim().toLowerCase(Locale.ROOT);
+        if (v.length() > MAX_COLOUR_LENGTH) {
+            return 1;
+        }
+        try {
+            if (v.startsWith("#") && (v.length() == 9 || v.length() == 5)) {
+                String digits = v.length() == 9 ? v.substring(7) : v.substring(4) + v.substring(4);
+                return Integer.parseInt(digits, 16) / 255.0;
+            }
+            Matcher m = RGB_FUNCTION.matcher(v);
+            return m.matches() && m.group(4) != null ? channel(m.group(4), 1) : 1;
+        } catch (NumberFormatException malformed) {
+            return 1;
+        }
+    }
+
     /** A CSS colour this reader names: hex, {@code rgb()}/{@code rgba()}, or a common keyword. Fully clear is none. */
     static Optional<HexColour> colour(String value) {
+        if (value.length() > MAX_COLOUR_LENGTH) {
+            return Optional.empty();
+        }
         String v = value.trim().toLowerCase(Locale.ROOT);
         if (v.startsWith("#")) {
             if (v.length() == 9) {
