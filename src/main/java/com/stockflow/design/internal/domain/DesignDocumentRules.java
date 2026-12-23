@@ -27,6 +27,11 @@ import java.util.Set;
  *       measured again at submission ({@code InkCheck}).</li>
  * </ul>
  *
+ * <p>A {@code shape} element and a pattern background with a {@code drawing} are painted from the document's own
+ * {@code library} ({@link DocumentLibrary}, kltn-docs 12 §4.13): in either version, hidden or not, the drawing must be
+ * there and take as many colours as are given. A pattern of the studio before the library names a {@code patternId}
+ * instead and is still accepted; that studio may be open while the server is newer.</p>
+ *
  * <p>Shallow otherwise, on purpose. The studio validates the full shape as it edits; what the server must know here is
  * that the layout belongs to this design, names nothing it does not own, and states its colours in one list. Whether
  * the layout can be printed - resolution, frames, the colour limit, fonts - is preflight's question, asked when the
@@ -55,7 +60,11 @@ public final class DesignDocumentRules {
     /** The longest reference of an ink (a Pantone code, say). */
     public static final int MAX_INK_REF = 50;
 
-    private static final Set<String> ELEMENT_TYPES = Set.of("image", "text", "drawing");
+    private static final Set<String> ELEMENT_TYPES = Set.of("image", "text", "drawing", "shape");
+
+    /** How wide a library background's tile is, millimetres. */
+    private static final double MIN_TILE_MM = 15;
+    private static final double MAX_TILE_MM = 120;
 
     /** The print layouts a method is offered in ({@code ck_design_draft_print_choice}). */
     public static final Set<String> PRINT_LAYOUTS = Set.of("ONE_SIDE", "TWO_SIDES", "FULL_WRAP");
@@ -227,12 +236,16 @@ public final class DesignDocumentRules {
             }
         }
         PrintBlock inks = v2 ? printBlock(root) : null;
+        DocumentLibrary library = DocumentLibrary.of(root.get("library"));
+        if (library.problem() != null) {
+            return library.problem();
+        }
         for (Map.Entry<?, ?> surface : surfaces.entrySet()) {
             String code = (String) surface.getKey();
             if (!frame.areaCodes().contains(code)) {
                 return "Surface " + shown(code) + " is not a print area of the template";
             }
-            String trouble = surfaceProblem(code, surface.getValue(), frame, inks);
+            String trouble = surfaceProblem(code, surface.getValue(), frame, inks, library);
             if (trouble != null) {
                 return trouble;
             }
@@ -287,7 +300,8 @@ public final class DesignDocumentRules {
         return null;
     }
 
-    private static String surfaceProblem(String code, Object surface, Frame frame, PrintBlock inks) {
+    private static String surfaceProblem(String code, Object surface, Frame frame, PrintBlock inks,
+                                         DocumentLibrary library) {
         if (!(surface instanceof Map<?, ?> content) || !(content.get("elements") instanceof List<?> elements)) {
             return "Surface " + code + " needs an elements array";
         }
@@ -296,6 +310,17 @@ public final class DesignDocumentRules {
         }
         if (elements.size() > MAX_ELEMENTS_PER_SURFACE) {
             return "Surface " + code + " has more than " + MAX_ELEMENTS_PER_SURFACE + " elements";
+        }
+        if ("pattern".equals(background.get("kind")) && background.containsKey("drawing")) {
+            String what = "The background of surface " + code;
+            String drawn = drawingProblem(what, background, library);
+            if (drawn != null) {
+                return drawn;
+            }
+            if (!(background.get("scale") instanceof Number tile) || !(tile.doubleValue() >= MIN_TILE_MM)
+                    || !(tile.doubleValue() <= MAX_TILE_MM)) {
+                return what + ": scale is " + (int) MIN_TILE_MM + " to " + (int) MAX_TILE_MM + " mm";
+            }
         }
         if (inks != null) {
             String colours = backgroundColourProblem(code, background, inks);
@@ -318,6 +343,12 @@ public final class DesignDocumentRules {
                     && frame.assetIds().contains(asset))) {
                 return "Element " + shown(id) + " shows an image that is not uploaded into this design";
             }
+            if (type.equals("shape")) {
+                String drawn = shapeProblem("Element " + shown(id), element, library);
+                if (drawn != null) {
+                    return drawn;
+                }
+            }
             if (inks != null) {
                 String colours = elementColourProblem(id, type, element, inks);
                 if (colours != null) {
@@ -328,7 +359,37 @@ public final class DesignDocumentRules {
         return null;
     }
 
-    /** A background's colour, or a pattern's two, each one of the inks. */
+    /** What names a {@code drawing} and colours it: the drawing is in the library and takes that many colours. */
+    private static String drawingProblem(String what, Map<?, ?> owner, DocumentLibrary library) {
+        DocumentLibrary.Drawing drawing = owner.get("drawing") instanceof String key ? library.drawings().get(key)
+                : null;
+        if (drawing == null) {
+            return what + " uses a drawing that is not in the document's library";
+        }
+        if (!(owner.get("colors") instanceof List<?> colours) || colours.size() != drawing.slots()) {
+            return what + " needs " + drawing.slots() + " colors, one for each slot of its drawing";
+        }
+        return null;
+    }
+
+    /** A library element, and the plain shape behind it when it has one. */
+    private static String shapeProblem(String what, Map<?, ?> element, DocumentLibrary library) {
+        String drawn = drawingProblem(what, element, library);
+        if (drawn != null) {
+            return drawn;
+        }
+        if (!library.drawings().get((String) element.get("drawing")).inFrame()) {
+            // Its frame is what is checked against the print area; ink outside it would escape that check.
+            return what + " uses a drawing that leaves its frame";
+        }
+        if (element.get("base") != null && !(element.get("base") instanceof Map<?, ?> base
+                && base.get("shape") instanceof String shape && LibraryBase.SHAPES.contains(shape))) {
+            return what + ": base.shape must be one of circle, ellipse, square, rounded, hexagon, seal";
+        }
+        return null;
+    }
+
+    /** A background's colour, or each of a pattern's, one of the inks. */
     private static String backgroundColourProblem(String code, Map<?, ?> background, PrintBlock inks) {
         Object kind = background.get("kind");
         List<Object> colours = new ArrayList<>();
@@ -351,7 +412,7 @@ public final class DesignDocumentRules {
 
     /**
      * The colours an element sets, each one of the inks: a text's colour and its outline's, a drawn stroke's (an erase
-     * stroke prints nothing). An image declares its tone and the inks it uses, each one of the list.
+     * stroke prints nothing), a library shape's and its base's. An image declares its tone and the inks it uses, each one of the list.
      */
     private static String elementColourProblem(String id, String type, Map<?, ?> element, PrintBlock inks) {
         String what = "Element " + shown(id);
@@ -382,6 +443,16 @@ public final class DesignDocumentRules {
                 problem = inkProblem(outline.get("color"), inks, what + "'s outline");
             }
             return problem;
+        }
+        if (type.equals("shape")) {
+            for (Object hex : (List<?>) element.get("colors")) {
+                String problem = inkProblem(hex, inks, what);
+                if (problem != null) {
+                    return problem;
+                }
+            }
+            return element.get("base") instanceof Map<?, ?> base
+                    ? inkProblem(base.get("color"), inks, what + "'s base") : null;
         }
         if (element.get("strokes") instanceof List<?> strokes) {
             for (Object item : strokes) {

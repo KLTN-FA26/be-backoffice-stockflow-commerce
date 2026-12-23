@@ -375,6 +375,19 @@ public final class LayoutPreflight {
                         readingIssue(code, id, assetId, context).ifPresent(issues::add);
                     }
                 }
+                case "shape" -> {
+                    double widthMm = positive(element.get("widthMm"));
+                    double heightMm = positive(element.get("heightMm"));
+                    // The plain shape behind it is ink too, and always reaches further than the frame.
+                    LibraryBase.Size size = element.get("base") instanceof Map<?, ?> base
+                            ? LibraryBase.size(String.valueOf(base.get("shape")), widthMm, heightMm)
+                            : new LibraryBase.Size(widthMm, heightMm);
+                    Box box = new Box(-size.width() / 2, -size.height() / 2, size.width(), size.height());
+                    Flip flip = new Flip(Boolean.TRUE.equals(element.get("flipX")),
+                            Boolean.TRUE.equals(element.get("flipY")));
+                    issues.addAll(areaIssues(code, id, surface, frames, placement, box, flip,
+                            Boolean.TRUE.equals(element.get("wrap")), false));
+                }
                 case "drawing" -> {
                     issues.addAll(areaIssues(code, id, surface, frames, placement, strokeBox(element.get("strokes")),
                             new Flip(false, false), false, false));
