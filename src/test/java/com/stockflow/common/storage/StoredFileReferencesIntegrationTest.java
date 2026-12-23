@@ -37,7 +37,7 @@ class StoredFileReferencesIntegrationTest {
                 FileCategory.RETURN_EVIDENCE, FileCategory.QC_EVIDENCE, FileCategory.DOCUMENT,
                 FileCategory.PRINT_TEMPLATE, FileCategory.DESIGN_ASSET, FileCategory.WAYBILL_IMPORT,
                 FileCategory.PRINT_SAMPLE, FileCategory.PRINT_MODEL, FileCategory.CHAT_ATTACHMENT,
-                FileCategory.DESIGN_SOURCE);
+                FileCategory.DESIGN_SOURCE, FileCategory.DESIGN_LIBRARY);
         assertThat(claimed).doesNotContain(FileCategory.PRODUCT_IMAGE,
                 FileCategory.EXPORT, FileCategory.EVIDENCE_COPY);
     }

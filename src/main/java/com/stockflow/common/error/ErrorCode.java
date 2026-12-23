@@ -1955,6 +1955,14 @@ public enum ErrorCode {
     STAFF_ACCOUNT_REQUIRED("Customer accounts are managed from the customer screens", 409),
     /** A design holds at most 20 source files (task 4.3, {@code DesignSourceFileService.MAX_SOURCE_FILES}). */
     DESIGN_SOURCE_FILE_LIMIT_REACHED("This design already has the most source files allowed", 409),
+    /** The studio's library (kltn-docs 12 §4.13): no such item, deleted meanwhile perhaps. */
+    DESIGN_LIBRARY_ITEM_NOT_FOUND("Library item not found", 404),
+    /** No such group, or one of the other kind: an element is not listed under a background's group. */
+    DESIGN_LIBRARY_GROUP_NOT_FOUND("Library group not found", 404),
+    /** Two items, or two groups, of one kind never share a name, in any case. */
+    DESIGN_LIBRARY_NAME_TAKEN("This name is already used in the library", 409),
+    /** The SVG cannot be a library drawing; {@code fieldErrors} gives every reason ({@code DrawingProblem.Code}). */
+    DESIGN_LIBRARY_DRAWING_REFUSED("This SVG file cannot be used in the library", 422),
     /**
      * Owner 22/12 (ADR-0023): no workshop in use of the warehouse declares the print method of a line's design - refused
      * when it is chosen for an order, at draw-up and at sending. The details name the SKU and the method.
