@@ -67,15 +67,13 @@ class DesignReviewController {
     }
 
     /**
-     * The plates of an approved design (KE-HOACH 3.11.3): NEW, REUSE_PARENT, PARTIAL or PER_RUN, the cost of what is
-     * made (whole dong above 0; none for REUSE_PARENT) and, for PARTIAL, how many plates are made again.
+     * The plates of an approved design (KE-HOACH 3.11.3): NEW, REUSE_PARENT, PARTIAL or PER_RUN and, for
+     * PARTIAL, how many plates are made again. What they cost comes from the plate price list.
      */
-    record PlateChoiceRequest(@NotNull PlateSets.Choice kind, java.math.BigDecimal cost,
-                              @Positive @Max(14) Integer plateCount) {
+    record PlateChoiceRequest(@NotNull PlateSets.Choice kind, @Positive @Max(14) Integer plateCount) {
 
         static DesignReviewService.Plates toPlates(PlateChoiceRequest request) {
-            return request == null ? null
-                    : new DesignReviewService.Plates(request.kind(), request.cost(), request.plateCount());
+            return request == null ? null : new DesignReviewService.Plates(request.kind(), request.plateCount());
         }
     }
 

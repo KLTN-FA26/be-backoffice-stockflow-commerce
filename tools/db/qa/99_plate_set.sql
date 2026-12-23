@@ -3,7 +3,7 @@
 --   - every demo SKU has a set, and every production order line names a set of its own SKU (SOAT-THIET-KE #3: the
 --     rule is Java's, checked here on the demo seed);
 --   - a set is born NOT_MADE (IN_USE only made for every run, or backfilled), with a SKU, no fee order, no extension,
---     somebody's entry, a cost above 0, the cause, origin and base its kind asks;
+--     somebody's entry, a cost above 0 or none yet, the cause, origin and base its kind asks;
 --   - its SKUs are codes of one customer's SKUs; a retired set takes none; the SKUs and the history are append-only;
 --   - per SKU one live set per keeper, one NOT_MADE, one live PER_RUN;
 --   - the status moves only forward; what a set is never changes; the cost only while NOT_MADE or PER_RUN; the keeper
@@ -116,9 +116,8 @@ SELECT pg_temp.expect_fail('P5 a PER_RUN cause for kept plates', 'ck_plate_set_c
     replace(pg_temp.kept('qa-ps:e', 'LY-GIAY-DEMO-12OZ-XANH'), '''NEW_DESIGN''', '''PER_RUN'''));
 SELECT pg_temp.expect_fail('P6 a set someone made at no cost', 'ck_plate_set_cost',
     replace(pg_temp.kept('qa-ps:f', 'LY-GIAY-DEMO-12OZ-XANH'), '1500000', '0'));
-SELECT pg_temp.expect_fail('P6a a set someone made with no cost entered (SOAT-CODE-8 #3)', 'ck_plate_set_cost',
-    replace(pg_temp.kept('qa-ps:f1', 'LY-GIAY-DEMO-12OZ-XANH'), '1500000', 'NULL'));
-SELECT pg_temp.expect_true('P6b no backfilled set keeps a placeholder cost: none, or what the coordinator entered',
+-- A set someone made with no cost is taken since V20270422000540: 99_plate_price.sql.
+SELECT pg_temp.expect_true('P6b no backfilled set keeps a placeholder cost: none, or one entered or listed since',
     NOT EXISTS (SELECT 1 FROM ordering.plate_set s WHERE s.cause = 'BACKFILL'
                    AND ((s.plate_reuse = 'REUSABLE' AND s.cost = 0) OR (s.plate_reuse = 'PER_RUN' AND s.cost = 1))));
 SELECT pg_temp.expect_fail('P6c a PARTIAL set naming a set it replaces (SOAT-CODE-9 #2)', 'ck_plate_set_based_on',

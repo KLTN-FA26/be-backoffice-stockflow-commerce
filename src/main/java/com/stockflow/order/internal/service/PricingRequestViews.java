@@ -62,10 +62,11 @@ public final class PricingRequestViews {
     public record Revision(UUID id, int revisionNo, String status, Instant confirmedAt) {
     }
 
+    /** @param plates what the order means for the SKU's plates, worked out now; null when it cannot be said */
     @Schema(name = "PricingRequestLine")
     public record Line(UUID id, int lineNo, String sku, UUID customerSkuId, String productName, String variantName,
                        UUID designId, String designName, String previewUrl, int unitsPerCarton, int cartons,
-                       long totalUnits, List<Integer> batchCartons, UUID amendsOrderLineId) {
+                       long totalUnits, List<Integer> batchCartons, UUID amendsOrderLineId, PlateWork plates) {
     }
 
     @Schema(name = "PricingRequestBatch")

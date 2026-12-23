@@ -18,7 +18,7 @@ class PlateOptionsTest {
     private static final Instant NOW = Instant.parse("2026-12-15T03:00:00Z");
 
     private static PlateSet keptSet() {
-        return PlateSet.born(UUID.randomUUID(), "FLEXO", false, 4, new BigDecimal("1500000"), PlateSetCause.NEW_DESIGN,
+        return PlateSet.born(UUID.randomUUID(), "FLEXO", false, 4, new BigDecimal("375000"), PlateSetCause.NEW_DESIGN,
                 false, UUID.randomUUID(), null, UUID.randomUUID(), NOW);
     }
 
@@ -72,7 +72,7 @@ class PlateOptionsTest {
     @Test
     @DisplayName("a revision whose parent prints with plates made for every run cannot reuse them")
     void parentPerRun() {
-        PlateSet perRun = PlateSet.born(UUID.randomUUID(), "SCREEN", true, 2, new BigDecimal("400000"),
+        PlateSet perRun = PlateSet.born(UUID.randomUUID(), "SCREEN", true, 2, new BigDecimal("200000"),
                 PlateSetCause.PER_RUN, false, UUID.randomUUID(), null, UUID.randomUUID(), NOW);
         assertThat(PlateOptions.of(false, true, new PlateOptions.ParentSet(perRun, false)).refused())
                 .containsEntry(PlateChoice.REUSE_PARENT, "PARENT_SET_PER_RUN");

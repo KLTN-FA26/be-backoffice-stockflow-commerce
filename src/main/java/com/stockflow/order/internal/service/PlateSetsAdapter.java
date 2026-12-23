@@ -19,8 +19,8 @@ class PlateSetsAdapter implements PlateSets {
     }
 
     @Override
-    public Options optionsFor(String methodCode, UUID parentSnapshotId) {
-        return plateSets.optionsFor(methodCode, parentSnapshotId);
+    public Options optionsFor(String methodCode, UUID parentSnapshotId, UUID sourceVariantId) {
+        return plateSets.optionsFor(methodCode, parentSnapshotId, sourceVariantId);
     }
 
     @Override

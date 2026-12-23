@@ -218,6 +218,7 @@ WITH reviewed(col, why) AS (
     ('ordering.margin_policy_change.print_product_type_id', 'the margin history outlives the print product type layer it names: back to the default deletes the layer row, logged first (ADR-0021, quote rework data design c.6)'),
     ('ordering.margin_policy_change.cost_sheet_id', 'the margin history keeps the cost sheet a SKU band was set on, as a log does (ADR-0021, data design c.6)'),
     ('ordering.sku_cost_sheet_change.cost_sheet_id', 'the cost sheet history names the sheet as a log, like the other change logs (ADR-0021, data design c.7)'),
+    ('ordering.plate_price_change.plate_price_id', 'the history of the plate price list names the price as a log, append-only, and outlives a removed price (owner decision 2026-12-23)'),
     ('ordering.plate_set_change.plate_set_id', 'the plate set history names the set as a log, append-only like sku_cost_sheet_change (B2.0, data design c.12)'),
     ('ordering.plate_set_change.production_order_id', 'a plate set history line naming the production order the set was made or moved with, a log like the set it names (B2.0, data design c.12)'),
     ('ordering.quote_price_review_line.sku', 'what the Sales Manager was shown when the quote was sent for review, a snapshot of the line (a plate fee line names its plate set label), append-only (B2.3, data design c.10)')

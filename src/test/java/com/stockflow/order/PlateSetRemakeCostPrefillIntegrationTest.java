@@ -5,6 +5,7 @@ import com.stockflow.order.internal.domain.PlateSetCause;
 import com.stockflow.order.internal.service.PlateSetService;
 import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.IntegrationTest;
+import com.stockflow.support.PlatePriceRows;
 import com.stockflow.support.PlateSetRows;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.RedisContainer;
@@ -26,9 +27,9 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The remake cost a plate set offers to prefill (KE-HOACH 3.2c T5; B2.8; SOAT-CODE-5 F4): a kept set worn out offers its
- * last making's cost; once it has been made again it offers none, so the screen does not invite a second remake of the
- * same set. The set is made the way a production order going into production makes it, written as rows.
+ * What making a plate set again costs (KE-HOACH 3.2c T5; B2.8; SOAT-CODE-5 F4; owner decision 23/12/2026): a kept set
+ * worn out shows its plates at the price listed today; once it has been made again it shows none, so the screen does not
+ * invite a second remake of the same set. The set is made the way a production order going into production makes it, written as rows.
  */
 @IntegrationTest
 @Import({PostgresContainer.class, RedisContainer.class})
@@ -40,7 +41,7 @@ class PlateSetRemakeCostPrefillIntegrationTest {
     @Autowired PlateSetService plateSets;
 
     @Test
-    @DisplayName("Worn: the last cost is offered; made again: the old set offers none, nor the new one not made yet")
+    @DisplayName("Worn: what making it again costs is shown; made again: the old set shows none, nor the new one not made yet")
     void noPrefillOnceMadeAgain() {
         UUID coordinator = new StaffFixtures(jdbc, tx, entityManager).staff("PRODUCTION_COORDINATOR");
         UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
@@ -55,16 +56,21 @@ class PlateSetRemakeCostPrefillIntegrationTest {
             jdbc.update("UPDATE ordering.plate_set SET status = 'IN_USE', holder_workshop_id = ?, made_on = ? "
                     + "WHERE id = ?", WarehousePrints.workshopOf(jdbc, warehouse), LocalDate.now().minusMonths(1), set);
         });
-        assertThat(plateSets.get(set).remakeCostPrefill()).as("in use, not expired").isNull();
+        assertThat(plateSets.get(set).remakePrice()).as("in use, not expired").isNull();
 
         plateSets.retire(set, version(set), PlateRetiredKind.WORN, "mòn", coordinator);
-        assertThat(plateSets.get(set).remakeCostPrefill()).as("worn: its last making's cost")
-                .isEqualByComparingTo("1500000");
+        BigDecimal listed = PlatePriceRows.general(jdbc, "FLEXO");
+        assertThat(plateSets.get(set).remakePrice()).as("worn: its plates again, at the price listed today")
+                .satisfies(price -> {
+                    assertThat(price.plateCount()).isEqualTo(4);
+                    assertThat(price.unitPrice()).isEqualByComparingTo(listed);
+                    assertThat(price.amount()).isEqualByComparingTo(listed.multiply(BigDecimal.valueOf(4)));
+                });
 
-        UUID remade = plateSets.remake(set, version(set), PlateSetCause.REMAKE_WORN, new BigDecimal("1800000"), false, null, null,
+        UUID remade = plateSets.remake(set, version(set), PlateSetCause.REMAKE_WORN, false, null, null,
                 null, coordinator).id();
-        assertThat(plateSets.get(set).remakeCostPrefill()).as("made again already").isNull();
-        assertThat(plateSets.get(remade).remakeCostPrefill()).as("the new set, not made yet").isNull();
+        assertThat(plateSets.get(set).remakePrice()).as("made again already").isNull();
+        assertThat(plateSets.get(remade).remakePrice()).as("the new set, not made yet").isNull();
     }
 
     private long version(UUID set) {

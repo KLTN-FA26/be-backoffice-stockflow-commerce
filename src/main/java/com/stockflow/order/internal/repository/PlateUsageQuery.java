@@ -86,6 +86,45 @@ public class PlateUsageQuery {
         this.jdbc = jdbc;
     }
 
+    /**
+     * The sets of {@code methodCode} a saved price may concern: live, and either with no cost and plates to pay for, or
+     * priced from the list and paid by nobody yet. The SQL twin of {@code PlateSet.waitsForPrice} and
+     * {@code PlateSet.followsPriceList}, which judge each set again once it is locked.
+     */
+    public List<UUID> takingListPrice(String methodCode) {
+        return jdbc.queryForList("""
+                SELECT s.id FROM ordering.plate_set s
+                 WHERE s.method_code = ? AND s.status <> 'RETIRED'
+                   AND ((s.cost IS NULL AND s.plate_count > 0)
+                        OR (s.unit_price IS NOT NULL
+                            AND ((s.status = 'NOT_MADE' AND s.fee_state = 'OWED')
+                                 OR (s.plate_reuse = 'PER_RUN' AND s.status = 'IN_USE' AND s.fee_state = 'NONE'))))
+                 ORDER BY s.id""", UUID.class, methodCode);
+    }
+
+    /** How many plates each of {@code setIds} makes; an unknown id is absent. */
+    public Map<UUID, Integer> plateCounts(Collection<UUID> setIds) {
+        Map<UUID, Integer> counts = new HashMap<>();
+        if (!setIds.isEmpty()) {
+            jdbc.query("SELECT id, plate_count FROM ordering.plate_set WHERE id = ANY (?)", rs -> {
+                counts.put(rs.getObject(1, UUID.class), rs.getInt(2));
+            }, (Object) setIds.toArray(UUID[]::new));
+        }
+        return counts;
+    }
+
+    /** How many live sets of each method wait for a price ({@code PlateSet.waitsForPrice}); a method with none is absent. */
+    public Map<String, Integer> waitingForPrice() {
+        Map<String, Integer> waiting = new HashMap<>();
+        jdbc.query("""
+                SELECT s.method_code, count(*) FROM ordering.plate_set s
+                 WHERE s.status <> 'RETIRED' AND s.cost IS NULL AND s.plate_count > 0
+                 GROUP BY s.method_code""", rs -> {
+            waiting.put(rs.getString(1), rs.getInt(2));
+        });
+        return waiting;
+    }
+
     /** Writes that SKU {@code customerSkuId} prints with set {@code setId}; the set's row must be flushed first. */
     public void addSku(UUID setId, UUID customerSkuId, String sku) {
         jdbc.update("INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku) VALUES (?, ?, ?)",
@@ -512,6 +551,19 @@ public class PlateUsageQuery {
                                 JOIN ordering.plate_set s ON s.id = c.id
                                WHERE p.sku = ANY (?) AND s.fee_state <> 'NONE')""",
                 Boolean.class, (Object) skus.toArray(String[]::new)));
+    }
+
+    /** The DRAFT quotes with a line of a SKU one of {@code setIds} prints, in id order. */
+    public List<UUID> draftQuotesPrinting(Collection<UUID> setIds) {
+        if (setIds.isEmpty()) {
+            return List.of();
+        }
+        return jdbc.queryForList("""
+                SELECT q.id FROM ordering.quote q
+                 WHERE q.status = 'DRAFT'
+                   AND EXISTS (SELECT 1 FROM ordering.quote_line l JOIN ordering.plate_set_sku p ON p.sku = l.sku
+                                WHERE l.quote_id = q.id AND p.plate_set_id = ANY (?))
+                 ORDER BY q.id""", UUID.class, (Object) setIds.toArray(UUID[]::new));
     }
 
     /** Every SKU some live (not RETIRED) set prints, in order: what the nightly retirement looks at. */

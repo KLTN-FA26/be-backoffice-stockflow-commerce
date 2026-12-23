@@ -32,8 +32,11 @@ public record QuotePriceReviewMarginsResponse(UUID quoteId, UUID reviewId, int r
                            Boolean makingsChanged) {
     }
 
-    /** One making a plate fee charges: the set, its cause, its cost (the manager's response only). */
-    public record Making(UUID plateSetId, String cause, BigDecimal cost) {
+    /**
+     * One making a plate fee charges: the set, its cause, its cost, its plates and the price of one (null when the cost
+     * is not a whole price times the plates).
+     */
+    public record Making(UUID plateSetId, String cause, BigDecimal cost, int plateCount, BigDecimal unitPrice) {
     }
 
     /**

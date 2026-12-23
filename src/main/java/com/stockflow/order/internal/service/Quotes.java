@@ -561,8 +561,8 @@ public interface Quotes {
     }
 
     /**
-     * B2.5 (KE-HOACH 3.11.5, 3.11.8): one SKU's plate fee as Sales read it - never a cost: the plates' cost is shown only
-     * as the floor and the prefill (R5).
+     * B2.5 (KE-HOACH 3.11.5, 3.11.8): one SKU's plate fee as Sales read it, with the plates it is for (owner, 23/12/2026:
+     * Sales see how many plates are made, why, and at what price - {@link PlateWork}, whose fields the last four are).
      *
      * @param decision      {@code REQUIRED}, {@code REFUSED} or {@code NOT_READY}
      * @param reason        {@code PlateFeeRule.Reason}; null when read from what the quote was sent with
@@ -573,10 +573,12 @@ public interface Quotes {
      * @param plateStatus   the set's status ({@code NOT_MADE}, {@code IN_USE}, {@code RETIRED}); null when sent
      * @param keepUntil     the day the SKU's plates are kept until, as the customer's portal says it
      *                      ({@code PlateFeeRule.keptUntil}); null when there is no day to show, or when sent
+     * @param makings       what the fee pays for: worked out now on a draft, what the quote was sent with afterwards
      */
     record PlateFeeCheck(String sku, String decision, String reason, BigDecimal floorAmount, BigDecimal prefillAmount,
                          BigDecimal amount, String verdict, boolean needsApproval, String cause, String plateStatus,
-                         java.time.LocalDate keepUntil) {
+                         java.time.LocalDate keepUntil, String methodCode, String methodName, Integer totalPlates,
+                         List<PlateWork.Making> makings) {
     }
 
     /**
@@ -643,8 +645,11 @@ public interface Quotes {
                           Boolean makingsChanged) {
     }
 
-    /** One making a plate fee charges, for the Sales Manager: the set, why it is made, what it costs (N3). */
-    record PlateMakingMargin(UUID plateSetId, String cause, BigDecimal cost) {
+    /**
+     * One making a plate fee charges, for the Sales Manager: the set, why it is made, what it costs (N3), how many
+     * plates and at what price each ({@link PlateWork.Making}).
+     */
+    record PlateMakingMargin(UUID plateSetId, String cause, BigDecimal cost, int plateCount, BigDecimal unitPrice) {
     }
 
     /**
@@ -879,6 +884,13 @@ public interface Quotes {
      * placement (stock, credit terms) leaves the quote ACCEPTED and creates nothing.
      */
     QuoteView convert(CurrentUser user, UUID quoteId, Conversion conversion);
+
+    /**
+     * The drafts charging the plates of {@code plateSetIds}, whose cost moved, take it: a plate fee nobody could price is
+     * added, one left as prefilled follows, one Sales typed is kept ({@link com.stockflow.order.internal.domain.Quote#takePlateCosts}). A draft waiting for
+     * its price review is left to the approval, which measures it again. Idempotent; returns how many quotes changed.
+     */
+    int followPlateCosts(java.util.Collection<UUID> plateSetIds);
 
     /** Writes EXPIRED on sent quotes past their validity, at most {@code limit}; returns how many. */
     int expireDue(int limit);

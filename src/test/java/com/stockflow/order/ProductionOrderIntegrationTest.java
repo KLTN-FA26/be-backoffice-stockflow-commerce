@@ -1228,21 +1228,20 @@ class ProductionOrderIntegrationTest {
         assertThat(labels.of(List.of(elsewhere), null).plate(kept).holderDiffers(
                 WarehousePrints.workshopOf(jdbc, b.id()))).isTrue();
 
-        // A plate cost without new plates is refused; new plates at that warehouse are a remake the company bears.
+        // New plates at that warehouse are a remake the company bears, at the listed price of its four plates.
         ProductionOrder.Line line = elsewhere.lines().get(0);
-        assertThatThrownBy(() -> productionOrders.edit(elsewhere.id(), elsewhere.version(), draftOf(elsewhere,
-                Map.of(line.orderLineId(), new ProductionOrder.LineEdit(line.cartons(), line.packingRequirements(),
-                        ProductionOrder.PlateAction.TRANSFER, new BigDecimal("900000"))))))
-                .extracting(ProductionOrderIntegrationTest::code).isEqualTo(ErrorCode.VALIDATION_FAILED);
         ProductionOrder.Draft remake = new ProductionOrder.Draft(elsewhere.needByDate(),
                 elsewhere.note(), false, "Mẫu đã duyệt ở đợt 1", Map.of(line.orderLineId(),
                 new ProductionOrder.LineEdit(line.cartons(), line.packingRequirements(),
-                        ProductionOrder.PlateAction.NEW_AT_PRODUCER, new BigDecimal("900000"))), coordinator);
+                        ProductionOrder.PlateAction.NEW_AT_PRODUCER)), coordinator);
         ProductionOrder remade = productionOrders.edit(elsewhere.id(), elsewhere.version(), remake);
         UUID fresh = remade.lines().get(0).plateSetId();
         assertThat(fresh).isNotEqualTo(kept);
         assertThat(plateSet(fresh)).containsEntry("status", "NOT_MADE").containsEntry("cause", "REMAKE_PRODUCER")
                 .containsEntry("company_borne", true);
+        assertThat(jdbc.queryForObject("SELECT cost = unit_price * plate_count AND unit_price = (SELECT unit_price FROM "
+                + "ordering.plate_price WHERE method_code = 'FLEXO' AND print_product_type_id IS NULL) "
+                + "FROM ordering.plate_set WHERE id = ?", Boolean.class, fresh)).as("priced by the list").isTrue();
 
         ProductionOrder second = productionOrders.send(remade.id(), remade.version(), coordinator);
         startMassPrinting(second.id());
@@ -1329,7 +1328,7 @@ class ProductionOrderIntegrationTest {
         assertThat(row(accepted.id())).containsEntry("status", "ACCEPTED");
 
         UUID remade = plateSetService.remake(kept, plateVersion(kept),
-                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN, new BigDecimal("1300000"), false, null, null, null,
+                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN, false, null, null, null,
                 coordinator).id();
         assertThat(reread(accepted.id()).lines()).singleElement()
                 .satisfies(l -> assertThat(l.plateSetId()).as("the remake takes the old set's place").isEqualTo(remade));
@@ -1349,7 +1348,7 @@ class ProductionOrderIntegrationTest {
         plateSetService.retire(kept, plateVersion(kept), com.stockflow.order.internal.domain.PlateRetiredKind.WORN,
                 "Mòn sau đợt trước", coordinator);
         UUID remade = plateSetService.remake(kept, plateVersion(kept),
-                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN, new BigDecimal("1300000"), false, null,
+                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN, false, null,
                 null, null, coordinator).id();
         assertThat(feeState(remade)).as("born owed: the customer's, no order carries it").isEqualTo("OWED");
         String managers = "plate-making-unpaid:" + remade + ":" + orderId + ":managers";
@@ -1394,7 +1393,7 @@ class ProductionOrderIntegrationTest {
 
         assertThatThrownBy(() -> sent(reread(draft.id()))).satisfies(e -> assertPlatesRefused(e, kept));
         UUID remade = plateSetService.remake(kept, plateVersion(kept),
-                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORKSHOP, new BigDecimal("1100000"), false, null, null,
+                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORKSHOP, false, null, null,
                 null, coordinator).id();
         assertThat(sent(reread(draft.id())).lines().get(0).plateSetId()).isEqualTo(remade);
     }
@@ -1454,7 +1453,7 @@ class ProductionOrderIntegrationTest {
         ProductionOrder remade = productionOrders.edit(elsewhere.id(), elsewhere.version(), new ProductionOrder.Draft(
                 elsewhere.needByDate(), elsewhere.note(), false, "Mẫu đã duyệt ở đợt 1",
                 Map.of(line.orderLineId(), new ProductionOrder.LineEdit(line.cartons(), line.packingRequirements(),
-                        ProductionOrder.PlateAction.NEW_AT_PRODUCER, new BigDecimal("900000"))), coordinator));
+                        ProductionOrder.PlateAction.NEW_AT_PRODUCER)), coordinator));
         UUID fresh = remade.lines().get(0).plateSetId();
         started(accepted(sent(remade)));
         assertThat(plateSet(fresh)).containsEntry("status", "IN_USE").containsEntry("holder_workshop_id",
@@ -1597,7 +1596,7 @@ class ProductionOrderIntegrationTest {
                 "Film damaged, made again", coordinator);
 
         var remade = plateSetService.remake(kept, plateVersion(kept),
-                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN, new BigDecimal("1500000"), false, null,
+                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN, false, null,
                 null, null, coordinator);
 
         assertThat(remade.feeState()).isEqualTo(com.stockflow.order.internal.domain.PlateFeeState.CARRIED);
@@ -1622,7 +1621,7 @@ class ProductionOrderIntegrationTest {
                 com.stockflow.order.internal.domain.PlateRetiredKind.OTHER, "Faulty design file", coordinator);
 
         var full = plateSetService.fullSet(world.partial(), plateVersion(world.partial()),
-                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN, new BigDecimal("2000000"), null,
+                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN, null,
                 coordinator);
 
         assertThat(full.feeState()).isEqualTo(com.stockflow.order.internal.domain.PlateFeeState.CARRIED);
@@ -1640,7 +1639,7 @@ class ProductionOrderIntegrationTest {
         plateSetService.retire(race.set(), plateVersion(race.set()),
                 com.stockflow.order.internal.domain.PlateRetiredKind.OTHER, "Film damaged", coordinator);
         var remade = plateSetService.remake(race.set(), plateVersion(race.set()),
-                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN, new BigDecimal("1500000"), false, null,
+                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN, false, null,
                 null, null, coordinator);
         assertThat(remade.feeState()).isEqualTo(com.stockflow.order.internal.domain.PlateFeeState.OWED);
         assertThat(feeOrder(race.set())).as("left on the retired set, which is never made").isEqualTo(race.cancelled());
@@ -1949,7 +1948,7 @@ class ProductionOrderIntegrationTest {
 
         assertThat(standingInSql(kept, orderId)).isTrue();
         com.stockflow.order.internal.service.PlateSetService.PlateSetView remade = plateSetService.remake(kept,
-                plateVersion(kept), com.stockflow.order.internal.domain.PlateSetCause.REMAKE_EXPIRED, new BigDecimal("1200000"), true,
+                plateVersion(kept), com.stockflow.order.internal.domain.PlateSetCause.REMAKE_EXPIRED, true,
                 null, orderId, "agreed before they expired", coordinator);
         assertThat(remade.companyBorne()).isTrue();
         assertThat(remade.borneForOrderId()).isEqualTo(orderId);
@@ -1966,7 +1965,7 @@ class ProductionOrderIntegrationTest {
 
         assertThat(standingInSql(kept, orderId)).isFalse();
         assertThatThrownBy(() -> plateSetService.remake(kept, plateVersion(kept),
-                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_EXPIRED, new BigDecimal("1200000"), true,
+                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_EXPIRED, true,
                 null, orderId, "agreed before they expired", coordinator))
                 .satisfies(e -> assertThat(((BusinessException) e).details().toString())
                         .contains("NO_QUOTE_BEFORE_EXPIRY"));
@@ -2052,7 +2051,7 @@ class ProductionOrderIntegrationTest {
                 com.stockflow.order.internal.domain.PlateRetiredKind.WORN, "Mòn", coordinator);
 
         var remade = plateSetService.remake(world.base(), plateVersion(world.base()),
-                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN, new BigDecimal("1300000"), false, null, null, null,
+                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN, false, null, null, null,
                 coordinator);
 
         assertThat(baseOf(world.partial())).isEqualTo(remade.id());
@@ -2090,7 +2089,7 @@ class ProductionOrderIntegrationTest {
         plateSetService.retire(world.base(), plateVersion(world.base()),
                 com.stockflow.order.internal.domain.PlateRetiredKind.OTHER, "Khách đổi màu nền", coordinator);
         var remade = plateSetService.remake(world.base(), plateVersion(world.base()),
-                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORKSHOP, new BigDecimal("1300000"), true, null, null,
+                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORKSHOP, true, null, null,
                 "Xưởng làm lại", coordinator);
         assertThat(plateSet(remade.id())).containsEntry("company_borne", true);
         assertThat(baseOf(world.partial())).isEqualTo(remade.id());
@@ -2124,7 +2123,7 @@ class ProductionOrderIntegrationTest {
         });
 
         var remade = plateSetService.remake(world.base(), plateVersion(world.base()),
-                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORKSHOP, new BigDecimal("1300000"), true, null, null,
+                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORKSHOP, true, null, null,
                 null, coordinator);
 
         assertThat(List.of(baseOf(world.partial()), baseOf(otherPartial))).containsOnly(remade.id());
@@ -2145,7 +2144,7 @@ class ProductionOrderIntegrationTest {
         long partialVersion = plateVersion(world.partial());
 
         var full = plateSetService.fullSet(world.partial(), partialVersion,
-                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN, new BigDecimal("1800000"),
+                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN,
                 "Làm đủ bộ cho mẫu mới", coordinator);
 
         assertThat(full.cause()).isEqualTo(com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN);
@@ -2168,13 +2167,13 @@ class ProductionOrderIntegrationTest {
         assertThat(plateSet(world.base())).as("the retired base untouched").containsEntry("status", "RETIRED");
 
         assertThatThrownBy(() -> plateSetService.fullSet(world.partial(), plateVersion(world.partial()),
-                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN, new BigDecimal("1800000"), null,
+                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN, null,
                 coordinator)).satisfies(e -> {
                     assertThat(code(e)).isEqualTo(ErrorCode.PLATE_SET_STATE_INVALID);
                     assertThat(((BusinessException) e).details()).containsEntry("reason", "NOT_PARTIAL");
                 });
         var parentRemade = plateSetService.remake(world.base(), plateVersion(world.base()),
-                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN, new BigDecimal("1300000"), false, null, null, null,
+                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN, false, null, null, null,
                 coordinator);
         assertThat(parentRemade.partialSetIds()).as("no PARTIAL set left to follow it").isEmpty();
         assertThat(lineSet(runs.second().id())).isEqualTo(full.id());
@@ -2189,7 +2188,7 @@ class ProductionOrderIntegrationTest {
         plateSetService.retire(world.base(), plateVersion(world.base()),
                 com.stockflow.order.internal.domain.PlateRetiredKind.WORN, "Mòn", coordinator);
         UUID remadeBase = plateSetService.remake(world.base(), plateVersion(world.base()),
-                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN, new BigDecimal("1300000"), false, null,
+                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN, false, null,
                 null, null, coordinator).id();
         assertThat(baseOf(world.partial())).as("a retired set adopts nothing").isEqualTo(world.base());
         return remadeBase;
@@ -2202,7 +2201,7 @@ class ProductionOrderIntegrationTest {
         PartialWorld world = partialWorld();
         UUID remadeBase = partialWornThenBaseRemade(world);
         UUID remade = plateSetService.remake(world.partial(), plateVersion(world.partial()),
-                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN, new BigDecimal("700000"), false, null,
+                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN, false, null,
                 null, null, coordinator).id();
         assertThat(baseOf(remade)).as("the base in force, not the retired one").isEqualTo(remadeBase);
         assertThat(jdbc.queryForList("SELECT action FROM ordering.plate_set_change WHERE plate_set_id = ? ORDER BY "
@@ -2216,12 +2215,12 @@ class ProductionOrderIntegrationTest {
         PartialWorld world = partialWorld();
         partialWornThenBaseRemade(world);
         var full = plateSetService.fullSet(world.partial(), plateVersion(world.partial()),
-                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN, new BigDecimal("2000000"), null,
+                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN, null,
                 coordinator);
         assertThat(baseOf(full.id())).as("a full set prints on no base").isNull();
         assertThat(full.feeState()).isEqualTo(com.stockflow.order.internal.domain.PlateFeeState.OWED);
         assertThatThrownBy(() -> plateSetService.remake(world.partial(), plateVersion(world.partial()),
-                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN, new BigDecimal("700000"), false, null,
+                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN, false, null,
                 null, null, coordinator)).as("one way out only").isInstanceOf(BusinessException.class);
     }
 
@@ -2247,18 +2246,15 @@ class ProductionOrderIntegrationTest {
             tx.executeWithoutResult(s -> com.stockflow.support.PlateSetRows.made(jdbc, base, a.id(),
                     today.minusMonths(1)));
             UUID partial = tx.execute(s -> com.stockflow.support.PlateSetRows.partial(jdbc, revision.id(), base));
-            assertThatThrownBy(() -> plateSetService.fullSet(partial, plateVersion(partial), customerPays,
-                    BigDecimal.TEN, null, coordinator)).as("base live")
+            assertThatThrownBy(() -> plateSetService.fullSet(partial, plateVersion(partial), customerPays, null, coordinator)).as("base live")
                     .satisfies(e -> assertThat(((BusinessException) e).details()).containsEntry("reason", "BASE_LIVE"));
             plateSetService.retire(base, plateVersion(base), c.kind(), "Lý do", coordinator);
             if (c.refused() != null) {
-                assertThatThrownBy(() -> plateSetService.fullSet(partial, plateVersion(partial), c.refused(),
-                        BigDecimal.TEN, null, coordinator)).as(c.kind() + " is not paid as " + c.refused())
+                assertThatThrownBy(() -> plateSetService.fullSet(partial, plateVersion(partial), c.refused(), null, coordinator)).as(c.kind() + " is not paid as " + c.refused())
                         .satisfies(e -> assertThat(((BusinessException) e).details())
                                 .containsEntry("reason", "CAUSE_NOT_FOR_BASE"));
             }
-            var full = plateSetService.fullSet(partial, plateVersion(partial), c.accepted(),
-                    new BigDecimal("1800000"), null, coordinator);
+            var full = plateSetService.fullSet(partial, plateVersion(partial), c.accepted(), null, coordinator);
             assertThat(full.companyBorne()).as(c.toString()).isEqualTo(c.companyBorne());
             assertThat(plateSet(full.id())).containsEntry("cause", c.accepted().name());
         }
@@ -2271,13 +2267,13 @@ class ProductionOrderIntegrationTest {
                 today.minusMonths(1)));
         UUID partial = tx.execute(s -> com.stockflow.support.PlateSetRows.partial(jdbc, revision.id(), base));
         plateSetService.retire(base, plateVersion(base), worn, "Mòn", coordinator);
-        plateSetService.remake(base, plateVersion(base), customerPays, new BigDecimal("1300000"), false, null, null, null,
+        plateSetService.remake(base, plateVersion(base), customerPays, false, null, null, null,
                 coordinator);
-        assertThatThrownBy(() -> plateSetService.fullSet(partial, plateVersion(partial), customerPays, BigDecimal.TEN,
+        assertThatThrownBy(() -> plateSetService.fullSet(partial, plateVersion(partial), customerPays,
                 null, coordinator)).satisfies(e -> assertThat(((BusinessException) e).details())
                         .containsEntry("reason", "BASE_LIVE"));
         assertThatThrownBy(() -> plateSetService.fullSet(partial, plateVersion(partial),
-                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_EXPIRED, BigDecimal.TEN, null, coordinator))
+                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_EXPIRED, null, coordinator))
                 .extracting(ProductionOrderIntegrationTest::code).isEqualTo(ErrorCode.PLATE_SET_INVALID);
     }
 
@@ -2295,8 +2291,7 @@ class ProductionOrderIntegrationTest {
         List<Throwable> outcomes = com.stockflow.support.AdvisoryLockRace.run(dataSource, jdbc,
                 plateKey(world, sku.sku()), List.of(
                         () -> remade.set(plateSetService.remake(world.base(), baseVersion,
-                                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN,
-                                new BigDecimal("1300000"), false, null, null, null, coordinator).id()),
+                                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN, false, null, null, null, coordinator).id()),
                         () -> started(runs.first())));
 
         assertThat(outcomes).containsOnlyNulls();
@@ -2318,11 +2313,9 @@ class ProductionOrderIntegrationTest {
         List<Throwable> outcomes = com.stockflow.support.AdvisoryLockRace.run(dataSource, jdbc,
                 plateKey(world, sku.sku()), List.of(
                         () -> plateSetService.remake(world.base(), baseVersion,
-                                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN,
-                                new BigDecimal("1300000"), false, null, null, null, coordinator),
+                                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN, false, null, null, null, coordinator),
                         () -> plateSetService.fullSet(world.partial(), partialVersion,
-                                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORKSHOP,
-                                new BigDecimal("1800000"), null, coordinator)));
+                                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORKSHOP, null, coordinator)));
 
         assertThat(outcomes.get(0)).isNull();
         assertThat(outcomes.get(1)).isInstanceOf(BusinessException.class);

@@ -65,12 +65,13 @@ public class PricingRequestReads {
     private final IdentityService identity;
     private final WarehouseService warehouses;
     private final SalesReach reach;
+    private final PlateWorks plateWorks;
     private final Clock clock;
 
     PricingRequestReads(PricingRequestQueries queries, CustomerService customers, CustomerDesigns projects,
                         SkuDesigns skuDesigns, CustomerSkus customerSkus, UomConversionService units,
                         IdentityService identity, WarehouseService warehouses,
-                        SalesReach reach, Clock clock) {
+                        SalesReach reach, PlateWorks plateWorks, Clock clock) {
         this.queries = queries;
         this.customers = customers;
         this.projects = projects;
@@ -80,6 +81,7 @@ public class PricingRequestReads {
         this.identity = identity;
         this.warehouses = warehouses;
         this.reach = reach;
+        this.plateWorks = plateWorks;
         this.clock = clock;
     }
 
@@ -246,7 +248,9 @@ public class PricingRequestReads {
         return new Measures(cartons, customerSkus.findAll(skus), skuDesigns.ofSkus(skus));
     }
 
+    /** The lines with their designs and what each SKU's plates come to, read once for the request (owner, 23/12/2026). */
     List<PricingRequestViews.Line> lines(List<PricingRequestLine> lines, Measures measures) {
+        Map<String, PlateWork> plates = plateWorks.of(lines.stream().map(PricingRequestLine::sku).toList());
         return lines.stream().map(l -> {
             CustomerSku sku = measures.skus().get(l.sku());
             SkuDesign design = measures.designs().get(l.sku());
@@ -255,7 +259,7 @@ public class PricingRequestReads {
                     l.designId() != null ? l.designId() : design == null ? null : design.designId(),
                     design == null ? null : design.name(), design == null ? null : design.previewUrl(),
                     l.unitsPerCarton(), l.cartons(), (long) l.cartons() * l.unitsPerCarton(), l.batchCartons(),
-                    l.amendsOrderLineId());
+                    l.amendsOrderLineId(), plates.get(l.sku()));
         }).toList();
     }
 

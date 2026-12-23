@@ -2,6 +2,7 @@ package com.stockflow.notification.internal.service;
 
 import com.stockflow.common.logging.LogSafe;
 import com.stockflow.contracts.PlateMakingUnpaid;
+import com.stockflow.contracts.PlatePriceMissing;
 import com.stockflow.contracts.PlateSetExpiring;
 import com.stockflow.identity.api.StaffContact;
 import com.stockflow.notification.api.Inbox;
@@ -45,6 +46,11 @@ import java.util.UUID;
  * fee, and until then the company bears it. No cost, no figure. One message per person, making and order
  * ({@code plate-making-unpaid:<set>:<order>[:managers]}): whichever way the order came to it, and however often, it is
  * told once.</p>
+ *
+ * <p><b>A print method with no plate price</b> ({@link PlatePriceMissing}): a set was born that the price list cannot
+ * price, so the quote of its SKU cannot be sent until the Sales Manager saves one. The Sales Managers are told once per
+ * method while its list stays as it is ({@code plate-price-missing:<method>:<last change of the list>}), however many
+ * sets are born meanwhile. No figure.</p>
  */
 @Component
 class PlateNotificationListener {
@@ -56,6 +62,7 @@ class PlateNotificationListener {
     static final String COORDINATOR = "production-plate-sets:UPDATE";
     static final String PLATES_LINK = "/admin/plate-sets";
     static final String QUOTES_LINK = "/admin/quotes";
+    static final String PRICES_LINK = "/admin/plate-prices";
 
     private static final Locale VI = Locale.forLanguageTag("vi");
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("dd/MM/yyyy");
@@ -104,6 +111,11 @@ class PlateNotificationListener {
         }
     }
 
+    @ApplicationModuleListener
+    public void on(PlatePriceMissing event) {
+        post(sales.managers(), priceMissing(event), "Print method " + event.methodCode() + " has no plate price");
+    }
+
     private void post(List<UUID> recipients, InboxMessage message, String what) {
         if (recipients.isEmpty()) {
             log.warn("{}: nobody is to be told", what);
@@ -144,6 +156,14 @@ class PlateNotificationListener {
                 .formatted(skus(event.skus()), LogSafe.text(order.orderNumber())), body(event),
                 PLATES_LINK + "/" + event.plateSetId(), "PLATE_SET", event.plateSetId().toString(),
                 "plate-making-unpaid:%s:%s:managers".formatted(event.plateSetId(), order.orderId()));
+    }
+
+    /** The Sales Managers: which method has no price, and what waits for it. No figure. */
+    static InboxMessage priceMissing(PlatePriceMissing event) {
+        return new InboxMessage(CATEGORY, InboxSeverity.WARN, texts().getString("inbox.plate.priceMissing.title")
+                .formatted(LogSafe.text(event.methodName())), texts().getString("inbox.plate.priceMissing.body"),
+                PRICES_LINK, "PRINT_METHOD", event.methodCode(), "plate-price-missing:%s:%s".formatted(
+                event.methodCode(), event.listChangedAt() == null ? "never" : event.listChangedAt().toEpochMilli()));
     }
 
     /** Why the making is owed, then what Sales do about it. */
