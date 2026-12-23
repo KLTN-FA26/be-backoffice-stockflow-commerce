@@ -511,20 +511,13 @@ public class ProductionOrderService {
 
     /**
      * The plate set of each line after an edit (THIET-KE c.12): new plates for the lines the coordinator
-     * asks them for ({@code NEW_AT_PRODUCER}, with their cost; only when the set is kept by another workshop), the
-     * others chosen again. Nothing when none is asked and the order stays at its workshop: the lines keep their sets.
+     * asks them for ({@code NEW_AT_PRODUCER}; only when the set is kept by another workshop), the others chosen
+     * again. Nothing when none is asked and the order stays at its workshop: the lines keep their sets.
      *
-     * @throws BusinessException {@code VALIDATION_FAILED} for a plate cost without new plates;
-     *         {@code PLATE_SET_STATE_INVALID}; {@code PLATE_SET_INVALID}
+     * @throws BusinessException {@code PLATE_SET_STATE_INVALID}
      */
     private Map<UUID, UUID> plates(ProductionOrder production, ProductionOrder.Draft draft, boolean moved) {
         Map<UUID, ProductionOrder.LineEdit> edits = draft.lines() == null ? Map.of() : draft.lines();
-        edits.values().forEach(edit -> {
-            if (edit.plateCost() != null && edit.plateAction() != ProductionOrder.PlateAction.NEW_AT_PRODUCER) {
-                throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A plate cost goes with new plates at the "
-                        + "workshop (NEW_AT_PRODUCER)");
-            }
-        });
         boolean newPlates = edits.values().stream()
                 .anyMatch(edit -> edit.plateAction() == ProductionOrder.PlateAction.NEW_AT_PRODUCER);
         Map<UUID, UUID> setByLine = new HashMap<>();
@@ -536,7 +529,7 @@ public class ProductionOrderService {
         for (ProductionOrder.Line line : production.lines()) {
             ProductionOrder.LineEdit edit = edits.get(line.orderLineId());
             UUID set = edit != null && edit.plateAction() == ProductionOrder.PlateAction.NEW_AT_PRODUCER
-                    ? plateSets.newAtWorkshop(line.sku(), production.workshopId(), edit.plateCost(),
+                    ? plateSets.newAtWorkshop(line.sku(), production.workshopId(),
                     Objects.requireNonNull(draft.by(), "by"))
                     : chosen.get(line.sku()).setId();
             setByLine.put(line.id(), set);

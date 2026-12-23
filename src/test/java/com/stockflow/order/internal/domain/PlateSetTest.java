@@ -31,12 +31,12 @@ class PlateSetTest {
     private static final PlateLimits SCREEN = new PlateLimits(true, null, null);
 
     private static PlateSet kept() {
-        return PlateSet.born(UUID.randomUUID(), "FLEXO", false, 4, new BigDecimal("1500000"), PlateSetCause.NEW_DESIGN,
+        return PlateSet.born(UUID.randomUUID(), "FLEXO", false, 4, new BigDecimal("375000"), PlateSetCause.NEW_DESIGN,
                 false, UUID.randomUUID(), null, BY, NOW);
     }
 
     private static PlateSet perRun() {
-        return PlateSet.born(UUID.randomUUID(), "SCREEN", true, 2, new BigDecimal("400000"), PlateSetCause.PER_RUN,
+        return PlateSet.born(UUID.randomUUID(), "SCREEN", true, 2, new BigDecimal("200000"), PlateSetCause.PER_RUN,
                 false, UUID.randomUUID(), null, BY, NOW);
     }
 
@@ -62,10 +62,10 @@ class PlateSetTest {
     @DisplayName("a remake at another warehouse or after the workshop's damage is always borne by the company")
     void companyBorneRemakes() {
         PlateSet base = kept();
-        PlateSet remake = PlateSet.born(UUID.randomUUID(), "FLEXO", false, 4, new BigDecimal("900000"),
+        PlateSet remake = PlateSet.born(UUID.randomUUID(), "FLEXO", false, 4, new BigDecimal("225000"),
                 PlateSetCause.REMAKE_PRODUCER, false, null, base.id(), BY, NOW);
         assertThat(remake.companyBorne()).isTrue();
-        PlateSet expiredRemake = PlateSet.born(UUID.randomUUID(), "FLEXO", false, 4, new BigDecimal("900000"),
+        PlateSet expiredRemake = PlateSet.born(UUID.randomUUID(), "FLEXO", false, 4, new BigDecimal("225000"),
                 PlateSetCause.REMAKE_EXPIRED, false, null, base.id(), BY, NOW);
         assertThat(expiredRemake.companyBorne()).isFalse();
     }
@@ -97,10 +97,58 @@ class PlateSetTest {
     void costCorrected() {
         assertThat(kept().costCorrected(new BigDecimal("1600000")).cost()).isEqualByComparingTo("1600000");
         assertThat(perRun().costCorrected(new BigDecimal("450000")).cost()).isEqualByComparingTo("450000");
+        assertThat(kept().costCorrected(new BigDecimal("1600000")).unitPrice()).as("it leaves the price list").isNull();
         PlateSet made = kept().made(WAREHOUSE_A, TODAY);
         assertThat(refusal(() -> made.costCorrected(new BigDecimal("1600000"))))
                 .isEqualTo(ErrorCode.PLATE_SET_STATE_INVALID);
         assertThat(refusal(() -> kept().costCorrected(new BigDecimal("1500000")))).isEqualTo(ErrorCode.PLATE_SET_INVALID);
+    }
+
+    @Test
+    @DisplayName("born at the listed price: one plate's price times the plates; with no price, or no plate, no cost and "
+            + "nothing refused")
+    void bornAtTheListedPrice() {
+        assertThat(kept().cost()).isEqualByComparingTo("1500000");
+        assertThat(kept().unitPrice()).isEqualByComparingTo("375000");
+        PlateSet unpriced = PlateSet.born(UUID.randomUUID(), "FLEXO", false, 4, null, PlateSetCause.NEW_DESIGN, false,
+                UUID.randomUUID(), null, BY, NOW);
+        assertThat(unpriced.cost()).isNull();
+        assertThat(unpriced.unitPrice()).isNull();
+        assertThat(unpriced.waitsForPrice()).isTrue();
+        PlateSet noPlate = PlateSet.born(UUID.randomUUID(), "FLEXO", false, 0, new BigDecimal("375000"),
+                PlateSetCause.NEW_DESIGN, false, UUID.randomUUID(), null, BY, NOW);
+        assertThat(noPlate.cost()).as("never 0").isNull();
+        assertThat(noPlate.unitPrice()).isNull();
+        assertThat(noPlate.waitsForPrice()).as("no plate to price").isFalse();
+    }
+
+    @Test
+    @DisplayName("a price saved later: a set waiting takes it whoever bears it and whether or not it is made; a set nobody "
+            + "pays yet follows a change; one carried, borne, made, retired or corrected by hand does not")
+    void aLaterPrice() {
+        BigDecimal price = new BigDecimal("500000");
+        PlateSet unpriced = PlateSet.born(UUID.randomUUID(), "FLEXO", false, 4, null, PlateSetCause.NEW_DESIGN, false,
+                UUID.randomUUID(), null, BY, NOW);
+        assertThat(unpriced.priced(price).cost()).isEqualByComparingTo("2000000");
+        assertThat(unpriced.priced(price).unitPrice()).isEqualByComparingTo("500000");
+        assertThat(unpriced.made(WAREHOUSE_A, TODAY).priced(price).cost()).as("made before its price was known")
+                .isEqualByComparingTo("2000000");
+        PlateSet borne = PlateSet.born(UUID.randomUUID(), "FLEXO", false, 4, null, PlateSetCause.REMAKE_WORKSHOP, true,
+                null, UUID.randomUUID(), BY, NOW);
+        assertThat(borne.waitsForPrice()).isTrue();
+        assertThat(borne.made(WAREHOUSE_A, TODAY).priced(price).cost()).isEqualByComparingTo("2000000");
+        assertThat(unpriced.retired(PlateRetiredKind.OTHER, "x", BY, NOW).waitsForPrice()).isFalse();
+
+        assertThat(kept().priced(price).cost()).isEqualByComparingTo("2000000");
+        assertThat(perRun().priced(price).cost()).as("the next runs").isEqualByComparingTo("1000000");
+        for (PlateSet settled : List.of(kept().feeRecorded(UUID.randomUUID()), kept().made(WAREHOUSE_A, TODAY),
+                kept().costCorrected(new BigDecimal("1600000")), perRun().costCorrected(new BigDecimal("450000")),
+                kept().retired(PlateRetiredKind.OTHER, "x", BY, NOW),
+                PlateSet.born(UUID.randomUUID(), "FLEXO", false, 4, price, PlateSetCause.REMAKE_WORKSHOP, true, null,
+                        UUID.randomUUID(), BY, NOW))) {
+            assertThat(settled.followsPriceList()).isFalse();
+            assertThatThrownBy(() -> settled.priced(price)).isInstanceOf(IllegalStateException.class);
+        }
     }
 
     @Test
@@ -170,12 +218,24 @@ class PlateSetTest {
     @Test
     @DisplayName("a row that breaks a CHECK fails on load")
     void invariants() {
-        assertThatThrownBy(() -> new PlateSet(UUID.randomUUID(), "SCREEN", true, 2, BigDecimal.ONE,
+        assertThatThrownBy(() -> new PlateSet(UUID.randomUUID(), "SCREEN", true, 2, BigDecimal.ONE, null,
                 PlateSetCause.PER_RUN, false, null, PlateFeeState.NONE, null, null, null, PlateSetStatus.IN_USE, WAREHOUSE_A, TODAY, null, null,
                 null, null, null, null, null, BY, NOW, 0)).isInstanceOf(IllegalStateException.class);
-        assertThatThrownBy(() -> new PlateSet(UUID.randomUUID(), "FLEXO", false, 2, BigDecimal.ONE,
+        assertThatThrownBy(() -> new PlateSet(UUID.randomUUID(), "FLEXO", false, 2, BigDecimal.ONE, null,
                 PlateSetCause.PARTIAL, false, null, PlateFeeState.OWED, null, null, null, PlateSetStatus.NOT_MADE, null, null, null, null,
                 null, null, null, null, null, BY, NOW, 0)).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    @DisplayName("a price of one plate that does not make the cost, or without one, fails on load")
+    void theUnitPriceMakesTheCost() {
+        for (BigDecimal[] costAndPrice : new BigDecimal[][] {{new BigDecimal("999"), new BigDecimal("500")},
+                {null, new BigDecimal("500")}, {BigDecimal.ZERO, null}, {BigDecimal.TEN.negate(), new BigDecimal("-5")}}) {
+            assertThatThrownBy(() -> new PlateSet(UUID.randomUUID(), "FLEXO", false, 2, costAndPrice[0], costAndPrice[1],
+                    PlateSetCause.NEW_DESIGN, false, null, PlateFeeState.OWED, null, null, null, PlateSetStatus.NOT_MADE,
+                    null, null, null, null, null, null, null, null, null, BY, NOW, 0))
+                    .isInstanceOf(IllegalStateException.class);
+        }
     }
 
     private static PlateSet partialOn(UUID base) {
@@ -190,7 +250,7 @@ class PlateSetTest {
         PlateSet partial = partialOn(base.id()).made(WAREHOUSE_A, TODAY);
         for (PlateSetCause cause : java.util.List.of(PlateSetCause.REMAKE_EXPIRED, PlateSetCause.REMAKE_WORN,
                 PlateSetCause.REMAKE_WORKSHOP)) {
-            PlateSet remade = PlateSet.born(UUID.randomUUID(), "FLEXO", false, 4, new BigDecimal("900000"), cause,
+            PlateSet remade = PlateSet.born(UUID.randomUUID(), "FLEXO", false, 4, new BigDecimal("225000"), cause,
                     cause == PlateSetCause.REMAKE_WORKSHOP, null, base.id(), BY, NOW);
             PlateSet adopted = partial.baseAdopted(remade);
             assertThat(adopted.baseSetId()).isEqualTo(remade.id());
@@ -208,11 +268,11 @@ class PlateSetTest {
     void adoptionRefused() {
         PlateSet base = kept();
         PlateSet partial = partialOn(base.id());
-        PlateSet atWarehouse = PlateSet.born(UUID.randomUUID(), "FLEXO", false, 4, new BigDecimal("900000"),
+        PlateSet atWarehouse = PlateSet.born(UUID.randomUUID(), "FLEXO", false, 4, new BigDecimal("225000"),
                 PlateSetCause.REMAKE_PRODUCER, true, null, base.id(), BY, NOW);
-        PlateSet otherRemake = PlateSet.born(UUID.randomUUID(), "FLEXO", false, 4, new BigDecimal("900000"),
+        PlateSet otherRemake = PlateSet.born(UUID.randomUUID(), "FLEXO", false, 4, new BigDecimal("225000"),
                 PlateSetCause.REMAKE_WORN, false, null, UUID.randomUUID(), BY, NOW);
-        PlateSet remade = PlateSet.born(UUID.randomUUID(), "FLEXO", false, 4, new BigDecimal("900000"),
+        PlateSet remade = PlateSet.born(UUID.randomUUID(), "FLEXO", false, 4, new BigDecimal("225000"),
                 PlateSetCause.REMAKE_WORN, false, null, base.id(), BY, NOW);
         assertThatThrownBy(() -> partial.baseAdopted(atWarehouse)).isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(() -> partial.baseAdopted(otherRemake)).isInstanceOf(IllegalStateException.class);
@@ -241,7 +301,7 @@ class PlateSetTest {
         UUID order = UUID.randomUUID();
         PlateSet carried = kept().feeRecorded(order);
         PlateSet retired = carried.retired(PlateRetiredKind.OTHER, "film damaged", BY, NOW);
-        PlateSet remade = PlateSet.born(UUID.randomUUID(), "FLEXO", false, 4, new BigDecimal("1500000"),
+        PlateSet remade = PlateSet.born(UUID.randomUUID(), "FLEXO", false, 4, new BigDecimal("375000"),
                 PlateSetCause.REMAKE_WORN, false, null, retired.id(), BY, NOW).feeRecorded(order);
 
         PlateSet handed = retired.feeHandedOver(remade);
@@ -249,7 +309,7 @@ class PlateSetTest {
         assertThat(handed.feeState()).isEqualTo(PlateFeeState.OWED);
         assertThat(handed.status()).isEqualTo(PlateSetStatus.RETIRED);
 
-        PlateSet elsewhere = PlateSet.born(UUID.randomUUID(), "FLEXO", false, 4, new BigDecimal("1500000"),
+        PlateSet elsewhere = PlateSet.born(UUID.randomUUID(), "FLEXO", false, 4, new BigDecimal("375000"),
                 PlateSetCause.REMAKE_WORN, false, null, retired.id(), BY, NOW).feeRecorded(UUID.randomUUID());
         assertThatThrownBy(() -> retired.feeHandedOver(elsewhere)).as("another order")
                 .isInstanceOf(IllegalStateException.class);
@@ -313,8 +373,8 @@ class PlateSetTest {
     }
 
     private static PlateSet withCost(String cost) {
-        return PlateSet.born(UUID.randomUUID(), "FLEXO", false, 4, new BigDecimal(cost), PlateSetCause.NEW_DESIGN,
-                false, UUID.randomUUID(), null, BY, NOW);
+        return PlateSet.born(UUID.randomUUID(), "FLEXO", false, 4, new BigDecimal(cost).divide(BigDecimal.valueOf(4)),
+                PlateSetCause.NEW_DESIGN, false, UUID.randomUUID(), null, BY, NOW);
     }
 
     @Test

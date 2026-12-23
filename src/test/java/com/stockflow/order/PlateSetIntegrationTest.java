@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stockflow.common.security.Role;
 import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.IntegrationTest;
+import com.stockflow.support.PlatePriceRows;
 import com.stockflow.support.PlateSetRows;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.RedisContainer;
@@ -114,14 +115,19 @@ class PlateSetIntegrationTest {
     }
 
     @Test
-    @DisplayName("Sales Staff read no plate set; the Sales Manager reads but changes none; the coordinator finds it")
+    @DisplayName("Sales Staff read no plate set; the Sales Manager reads and corrects a cost, nothing else; the "
+            + "coordinator finds it and no longer says what it costs")
     void whoMay() throws Exception {
         as(Role.SALES_STAFF, sales, get(SETS), null).andExpect(status().isForbidden());
         as(Role.SALES_STAFF, sales, get(SETS + "/" + set), null).andExpect(status().isForbidden());
         as(Role.SALES_MANAGER, manager, get(SETS + "/" + set), null).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("NOT_MADE"));
-        as(Role.SALES_MANAGER, manager, put(SETS + "/" + set + "/cost"),
-                Map.of("version", 0, "cost", 1600000, "reason", "báo giá mới")).andExpect(status().isForbidden());
+        Map<String, Object> cost = Map.of("version", 0, "cost", 1600000, "reason", "báo giá mới");
+        as(Role.SALES_STAFF, sales, put(SETS + "/" + set + "/cost"), cost).andExpect(status().isForbidden());
+        as(Role.PRODUCTION_COORDINATOR, coordinator, put(SETS + "/" + set + "/cost"), cost)
+                .andExpect(status().isForbidden());
+        as(Role.SALES_MANAGER, manager, post(SETS + "/" + set + "/retirement"),
+                Map.of("version", 0, "kind", "OTHER", "reason", "x")).andExpect(status().isForbidden());
 
         JsonNode page = data(as(Role.PRODUCTION_COORDINATOR, coordinator,
                 get(SETS).param("sku", sku).param("status", "NOT_MADE"), null).andExpect(status().isOk()));
@@ -139,7 +145,9 @@ class PlateSetIntegrationTest {
     @DisplayName("Before it is made the cost is corrected with why; once made it is moved, extended and retired for good")
     void lifecycle() throws Exception {
         String one = SETS + "/" + set;
-        as(Role.PRODUCTION_COORDINATOR, coordinator, put(one + "/cost"),
+        as(Role.SALES_MANAGER, manager, put(one + "/cost"),
+                Map.of("version", 0, "cost", 1600000, "reason", " ")).andExpect(status().isBadRequest());
+        as(Role.SALES_MANAGER, manager, put(one + "/cost"),
                 Map.of("version", 0, "cost", 1600000, "reason", "báo giá xưởng")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.cost").value(1600000));
         as(Role.PRODUCTION_COORDINATOR, coordinator, post(one + "/extension"),
@@ -148,7 +156,7 @@ class PlateSetIntegrationTest {
 
         made("DNI", LocalDate.now().minusMonths(1));
         long version = version();
-        as(Role.PRODUCTION_COORDINATOR, coordinator, put(one + "/cost"),
+        as(Role.SALES_MANAGER, manager, put(one + "/cost"),
                 Map.of("version", version, "cost", 1700000, "reason", "x")).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("PLATE_SET_STATE_INVALID"));
         as(Role.PRODUCTION_COORDINATOR, coordinator, post(one + "/transfer"),
@@ -203,7 +211,7 @@ class PlateSetIntegrationTest {
                 get(SETS).param("sku", sku).param("status", "IN_USE"), null)).at("/items")).isEmpty();
 
         JsonNode remade = data(as(Role.PRODUCTION_COORDINATOR, coordinator, post(SETS + "/" + set + "/remake"),
-                Map.of("version", version(), "cause", "REMAKE_EXPIRED", "cost", 1300000, "companyBorne", false))
+                Map.of("version", version(), "cause", "REMAKE_EXPIRED", "companyBorne", false))
                 .andExpect(status().isOk()));
         assertThat(remade.at("/status").asText()).isEqualTo("NOT_MADE");
         assertThat(remade.at("/cause").asText()).isEqualTo("REMAKE_EXPIRED");
@@ -272,13 +280,13 @@ class PlateSetIntegrationTest {
         as(Role.PRODUCTION_COORDINATOR, coordinator, post(one + "/retirement"),
                 Map.of("version", version(), "kind", "OTHER", "reason", "khách đổi xưởng in")).andExpect(status().isOk());
         JsonNode remade = data(as(Role.PRODUCTION_COORDINATOR, coordinator, post(one + "/remake"),
-                Map.of("version", version(), "cause", "REMAKE_WORN", "cost", 1300000, "companyBorne", false))
+                Map.of("version", version(), "cause", "REMAKE_WORN", "companyBorne", false))
                 .andExpect(status().isOk()));
         assertThat(remade.at("/basedOnSetId").asText()).isEqualTo(set.toString());
         assertThat(remade.at("/companyBorne").asBoolean()).isFalse();
 
         as(Role.PRODUCTION_COORDINATOR, coordinator, post(one + "/remake"),
-                Map.of("version", version(), "cause", "REMAKE_WORKSHOP", "cost", 1300000, "companyBorne", true))
+                Map.of("version", version(), "cause", "REMAKE_WORKSHOP", "companyBorne", true))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("PLATE_SET_STATE_INVALID"));
         assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.plate_set WHERE based_on_set_id = ?", Long.class,
                 set)).isEqualTo(1);
@@ -310,7 +318,7 @@ class PlateSetIntegrationTest {
                 parent, 2);
         UUID chosen = tx.execute(s -> plateSets.recordAtApproval(new com.stockflow.design.spi.PlateSets.RecordPlates(
                 reusing.id(), reusing.sku(), reusing.snapshotId(), "FLEXO", 2, parent.snapshotId(),
-                com.stockflow.design.spi.PlateSets.Choice.REUSE_PARENT, null, null, coordinator)));
+                com.stockflow.design.spi.PlateSets.Choice.REUSE_PARENT, null, coordinator)));
         assertThat(chosen).isEqualTo(parentSet);
         assertThat(jdbc.queryForList("SELECT sku FROM ordering.plate_set_sku WHERE plate_set_id = ? ORDER BY sku",
                 String.class, parentSet)).containsExactlyInAnyOrder(parent.sku(), reusing.sku());
@@ -321,8 +329,7 @@ class PlateSetIntegrationTest {
                 parent, 4);
         UUID partial = tx.execute(s -> plateSets.recordAtApproval(new com.stockflow.design.spi.PlateSets.RecordPlates(
                 partly.id(), partly.sku(), partly.snapshotId(), "FLEXO", 4, parent.snapshotId(),
-                com.stockflow.design.spi.PlateSets.Choice.PARTIAL, new java.math.BigDecimal("600000"), 1,
-                coordinator)));
+                com.stockflow.design.spi.PlateSets.Choice.PARTIAL, 1, coordinator)));
         assertThat(jdbc.queryForMap("SELECT cause, base_set_id, based_on_set_id, plate_count, status, cost, "
                 + "origin_snapshot_id FROM ordering.plate_set WHERE id = ?", partial))
                 .containsEntry("cause", "PARTIAL").containsEntry("base_set_id", parentSet)
@@ -345,14 +352,13 @@ class PlateSetIntegrationTest {
                 parent, 4);
         UUID partial = tx.execute(s -> plateSets.recordAtApproval(new com.stockflow.design.spi.PlateSets.RecordPlates(
                 partly.id(), partly.sku(), partly.snapshotId(), "FLEXO", 4, parent.snapshotId(),
-                com.stockflow.design.spi.PlateSets.Choice.PARTIAL, new java.math.BigDecimal("600000"), 1,
-                coordinator)));
+                com.stockflow.design.spi.PlateSets.Choice.PARTIAL, 1, coordinator)));
         JsonNode live = data(as(Role.PRODUCTION_COORDINATOR, coordinator, get(SETS + "/" + partial), null)
                 .andExpect(status().isOk()));
         assertThat(live.at("/base/setId").asText()).isEqualTo(parentSet.toString());
         assertThat(live.at("/base/missing").asBoolean()).isFalse();
         assertThat(live.at("/base/fullSetCauses")).isEmpty();
-        assertThat(live.at("/remakeCostPrefill").isNumber()).as("no prefill").isFalse();
+        assertThat(live.at("/remakePrice").isObject()).as("nothing to make again").isFalse();
 
         long parentVersion = jdbc.queryForObject("SELECT version FROM ordering.plate_set WHERE id = ?", Long.class,
                 parentSet);
@@ -366,7 +372,11 @@ class PlateSetIntegrationTest {
         assertThat(waiting.at("/base/retiredKind").asText()).isEqualTo("WORN");
         assertThat(waiting.at("/base/fullSetCauses/0").asText()).isEqualTo("REMAKE_WORN");
         assertThat(waiting.at("/base/fullSetCauses")).hasSize(1);
-        assertThat(waiting.at("/remakeCostPrefill").asLong()).as("the base's last making").isEqualTo(1500000);
+        long onePlate = PlatePriceRows.general(jdbc, "FLEXO").longValueExact();
+        assertThat(waiting.at("/remakePrice/plateCount").asInt()).as("the full set: every plate of the revision")
+                .isEqualTo(4);
+        assertThat(waiting.at("/remakePrice/unitPrice").asLong()).isEqualTo(onePlate);
+        assertThat(waiting.at("/remakePrice/amount").asLong()).isEqualTo(4 * onePlate);
         JsonNode listed = data(as(Role.PRODUCTION_COORDINATOR, coordinator, get(SETS).param("sku", partly.sku()),
                 null).andExpect(status().isOk()));
         assertThat(listed.at("/items/0/base/missing").asBoolean()).isTrue();
@@ -375,43 +385,43 @@ class PlateSetIntegrationTest {
         assertThat(base.at("/partialSetIds/0").asText()).isEqualTo(partial.toString());
 
         // A later revision of the revision: its parent prints nothing while the base is gone.
-        var refused = plateSets.optionsFor("FLEXO", partly.snapshotId());
+        var refused = plateSets.optionsFor("FLEXO", partly.snapshotId(), null);
         assertThat(refused.refused()).containsEntry(com.stockflow.design.spi.PlateSets.Choice.REUSE_PARENT,
                 "PARENT_SET_BASE_RETIRED").containsEntry(com.stockflow.design.spi.PlateSets.Choice.PARTIAL,
                 "PARENT_SET_BASE_RETIRED");
 
         String fullSet = SETS + "/" + partial + "/full-set";
         long version = waiting.at("/version").asLong();
-        as(Role.SALES_STAFF, sales, post(fullSet), Map.of("version", version, "cause", "REMAKE_WORN", "cost",
-                1800000)).andExpect(status().isForbidden());
-        as(Role.SALES_MANAGER, manager, post(fullSet), Map.of("version", version, "cause", "REMAKE_WORN", "cost",
-                1800000)).andExpect(status().isForbidden());
+        as(Role.SALES_STAFF, sales, post(fullSet), Map.of("version", version, "cause", "REMAKE_WORN"))
+                .andExpect(status().isForbidden());
+        as(Role.SALES_MANAGER, manager, post(fullSet), Map.of("version", version, "cause", "REMAKE_WORN"))
+                .andExpect(status().isForbidden());
         as(Role.PRODUCTION_COORDINATOR, coordinator, post(fullSet), Map.of("version", version, "cause",
-                "REMAKE_WORN")).andExpect(status().isBadRequest());
-        as(Role.PRODUCTION_COORDINATOR, coordinator, post(fullSet), Map.of("version", version, "cause",
-                "REMAKE_EXPIRED", "cost", 1800000)).andExpect(status().isBadRequest())
+                "REMAKE_EXPIRED")).andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("PLATE_SET_INVALID"));
         as(Role.PRODUCTION_COORDINATOR, coordinator, post(fullSet), Map.of("version", version, "cause",
-                "REMAKE_WORKSHOP", "cost", 1800000)).andExpect(status().isConflict())
+                "REMAKE_WORKSHOP")).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("PLATE_SET_STATE_INVALID"))
                 .andExpect(jsonPath("$.details.reason").value("CAUSE_NOT_FOR_BASE"));
         JsonNode made = data(as(Role.PRODUCTION_COORDINATOR, coordinator, post(fullSet), Map.of("version", version,
-                "cause", "REMAKE_WORN", "cost", 1800000, "note", "làm đủ bộ")).andExpect(status().isOk()));
+                "cause", "REMAKE_WORN", "note", "làm đủ bộ")).andExpect(status().isOk()));
         assertThat(made.at("/cause").asText()).isEqualTo("REMAKE_WORN");
         assertThat(made.at("/companyBorne").asBoolean()).isFalse();
         assertThat(made.at("/basedOnSetId").asText()).isEqualTo(partial.toString());
         assertThat(made.at("/status").asText()).isEqualTo("NOT_MADE");
         assertThat(made.at("/plateCount").asInt()).as("the revision's own plates, all of them").isEqualTo(4);
+        assertThat(made.at("/unitPrice").asLong()).isEqualTo(onePlate);
+        assertThat(made.at("/cost").asLong()).isEqualTo(4 * onePlate);
         assertThat(made.at("/skus/0/sku").asText()).isEqualTo(partly.sku());
         assertThat(statusOf(partial)).isEqualTo("RETIRED");
         as(Role.PRODUCTION_COORDINATOR, coordinator, post(fullSet), Map.of("version", version + 1, "cause",
-                "REMAKE_WORN", "cost", 1800000)).andExpect(status().isConflict());
+                "REMAKE_WORN")).andExpect(status().isConflict());
         JsonNode after = data(as(Role.PRODUCTION_COORDINATOR, coordinator, get(SETS + "/" + partial), null));
         assertThat(after.at("/base/fullSetCauses")).as("a retired PARTIAL set has no way out left").isEmpty();
-        assertThat(after.at("/remakeCostPrefill").isNumber()).as("no prefill").isFalse();
+        assertThat(after.at("/remakePrice").isObject()).as("nothing to make again").isFalse();
 
         // The later revision builds on the full set now.
-        var options = plateSets.optionsFor("FLEXO", partly.snapshotId());
+        var options = plateSets.optionsFor("FLEXO", partly.snapshotId(), null);
         assertThat(options.allowed()).contains(com.stockflow.design.spi.PlateSets.Choice.REUSE_PARENT);
         assertThat(options.parent().plateSet().id()).isEqualTo(UUID.fromString(made.at("/id").asText()));
     }

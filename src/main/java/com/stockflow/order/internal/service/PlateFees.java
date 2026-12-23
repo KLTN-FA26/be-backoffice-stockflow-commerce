@@ -57,6 +57,9 @@ interface PlateFees {
      */
     Map<String, Removal> feesOnRemoval(UUID orderId, Collection<String> removed, Collection<String> kept);
 
+    /** The DRAFT quotes with a SKU printing with one of {@code setIds}, or with a set built on one, in id order. */
+    List<UUID> draftQuotesPrintingWith(Collection<UUID> setIds);
+
     /**
      * For a {@link Removal#KEEP} SKU: the SKUs of {@code kept}, in code order, that print with a making order
      * {@code orderId} carries and {@code removed} prints with - those the fee line may move to. {@code kept} are SKUs the

@@ -8,7 +8,7 @@ import java.util.UUID;
  * The plate choice the Production Coordinator sends with an approval over HTTP (KE-HOACH 3.11.4; B2.0): every approval
  * names one, or it is refused with {@code PLATE_CHOICE_REQUIRED}. A test that only needs the design approved sends the
  * choice its print method always allows: {@code PER_RUN} for a method whose plates are made for every run, {@code NEW}
- * otherwise, at a plausible cost.
+ * otherwise. What the plates cost is the price list's to say.
  */
 public final class PlateChoices {
 
@@ -21,8 +21,8 @@ public final class PlateChoices {
                 SELECT m.plate_reuse FROM design.design_draft d
                   JOIN product.print_methods m ON m.code = d.print_method_code
                  WHERE d.id = ?::uuid""", String.class, designId);
-        return "PER_RUN".equals(reuse) ? ",\"plateChoice\":{\"kind\":\"PER_RUN\",\"cost\":400000}"
-                : ",\"plateChoice\":{\"kind\":\"NEW\",\"cost\":1200000}";
+        return "PER_RUN".equals(reuse) ? ",\"plateChoice\":{\"kind\":\"PER_RUN\"}"
+                : ",\"plateChoice\":{\"kind\":\"NEW\"}";
     }
 
     public static String member(JdbcTemplate jdbc, UUID designId) {

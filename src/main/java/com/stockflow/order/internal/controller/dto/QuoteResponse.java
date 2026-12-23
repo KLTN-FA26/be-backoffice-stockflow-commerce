@@ -1,5 +1,7 @@
 package com.stockflow.order.internal.controller.dto;
 
+import com.stockflow.order.internal.service.PlateWork;
+
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
@@ -169,12 +171,14 @@ public record QuoteResponse(UUID id, String quoteNumber, UUID customerId, String
     }
 
     /**
-     * B2.5: one SKU's plate fee - required, refused or waiting, the floor below which it waits for approval and the
-     * prefill; never labelled a cost (R5).
+     * B2.5: one SKU's plate fee - required, refused or waiting, the floor below which it waits for approval, the
+     * prefill, and the plates it is for: their method, how many the SKU prints with, and each making with its plates and
+     * price ({@link PlateWork}).
      */
     public record PlateFeeCheck(String sku, String decision, String reason, BigDecimal floorAmount,
                                 BigDecimal prefillAmount, BigDecimal amount, String verdict, boolean needsApproval,
-                                String cause, String plateStatus, java.time.LocalDate keepUntil) {
+                                String cause, String plateStatus, java.time.LocalDate keepUntil, String methodCode,
+                                String methodName, Integer totalPlates, List<PlateWork.Making> makings) {
     }
 
     /**

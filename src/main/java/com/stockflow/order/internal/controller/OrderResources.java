@@ -271,11 +271,18 @@ public final class OrderResources {
 
     /**
      * Plate sets (ADR-0021, KE-HOACH 3.11): VIEW_PAGE and READ for the Sales Manager, the Accountant, the Production
-     * Coordinator and the administrator; UPDATE - extend, enter a remake cost, retire, move, correct a cost - for the
-     * Production Coordinator and the administrator. Seeded by V20270420000400; declared by
+     * Coordinator and the administrator; UPDATE - extend, make again, retire, move - for the Production Coordinator and
+     * the administrator. Correcting a cost is {@link #PLATE_PRICES}. Seeded by V20270420000400; declared by
      * {@code PlateSetsResourceDeclaration}.
      */
     public static final String PLATE_SETS = "production-plate-sets";
+
+    /**
+     * The plate price list: VIEW_PAGE and READ for Sales, the Sales Manager, the Production Coordinator, the Accountant
+     * and the administrator; UPDATE - saving a price, and correcting one plate set's cost by hand - for the Sales
+     * Manager and the administrator only: whoever decides which plates are made does not decide what they cost.
+     */
+    public static final String PLATE_PRICES = "sales-plate-prices";
 
     private OrderResources() {
     }

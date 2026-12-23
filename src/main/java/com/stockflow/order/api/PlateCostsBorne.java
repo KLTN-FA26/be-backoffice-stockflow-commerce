@@ -11,8 +11,9 @@ import java.util.UUID;
  * "chi phí khuôn công ty chịu". Read only, from {@code ordering.plate_set} as it stands: a making counted as
  * {@link Kind#NO_ORDER_CARRIES} today leaves the figure once an order carries its fee.
  *
- * <p>Costs are what the Production Coordinator entered: never shown to Sales Staff or a customer (R5). A set made
- * before the plate-fee rule (a backfill) is not counted - nobody knows whether its making was paid.</p>
+ * <p>Costs are the Sales Manager's plate prices times the plates, or one corrected by hand; what the company bears is
+ * never shown to Sales Staff or a customer (R5). A set made before the plate-fee rule (a backfill) is not counted -
+ * nobody knows whether its making was paid - nor one with no price yet, until it has one.</p>
  */
 public interface PlateCostsBorne {
 

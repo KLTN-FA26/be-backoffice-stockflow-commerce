@@ -4,7 +4,6 @@ import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.id.Identifiers;
 
-import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -133,13 +132,13 @@ public final class ProductionOrder {
 
     /**
      * A line's new cartons and packing requirements, by order line, and what to do when its plate set is kept by
-     * another workshop (THIET-KE c.12): TRANSFER it (the default) or make new plates at this workshop for
-     * {@code plateCost}.
+     * another workshop (THIET-KE c.12): TRANSFER it (the default) or make new plates at this workshop, which the
+     * company pays at the plate price list's price.
      */
-    public record LineEdit(int cartons, String packingRequirements, PlateAction plateAction, BigDecimal plateCost) {
+    public record LineEdit(int cartons, String packingRequirements, PlateAction plateAction) {
 
         public LineEdit(int cartons, String packingRequirements) {
-            this(cartons, packingRequirements, null, null);
+            this(cartons, packingRequirements, null);
         }
     }
 

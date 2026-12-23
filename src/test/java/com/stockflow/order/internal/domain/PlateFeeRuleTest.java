@@ -49,7 +49,7 @@ class PlateFeeRuleTest {
                                 UUID feeOrder, PlateRetiredKind retired, Long cost, UUID base, PlateFeeState state) {
         UUID id = UUID.randomUUID();
         return new PlateSet(id, perRun ? "SCREEN" : "FLEXO", perRun, 4, cost == null ? null : BigDecimal.valueOf(cost),
-                cause, companyBorne, feeOrder, state, cause.remake() ? null : UUID.randomUUID(),
+                null, cause, companyBorne, feeOrder, state, cause.remake() ? null : UUID.randomUUID(),
                 cause.remake() ? UUID.randomUUID() : null,
                 cause == PlateSetCause.PARTIAL && base == null ? UUID.randomUUID() : base, status,
                 status == PlateSetStatus.NOT_MADE || perRun ? null : UUID.randomUUID(),
@@ -119,7 +119,7 @@ class PlateFeeRuleTest {
                 // Row 2: PER_RUN - every order pays, nothing is recorded.
                 Arguments.of("per run: a method that makes plates for every run", List.of(perRun()),
                         PlateFeeRule.Reason.PER_RUN, 400_000L),
-                Arguments.of("per run, its cost never entered (backfilled): not ready (8-#3)",
+                Arguments.of("per run, with no price: not ready (8-#3)",
                         List.of(facts(set(PlateSetCause.BACKFILL, PlateSetStatus.IN_USE, true, false, null, null,
                                 null, null))), PlateFeeRule.Reason.PLATE_COST_MISSING, null),
                 // Row 3: the customer's remake, after the storage time or the wear.
@@ -423,10 +423,16 @@ class PlateFeeRuleTest {
     }
 
     @Test
-    @DisplayName("SOAT-CODE-8 #3: a cost never entered is no cost, never 0; only a backfilled set may lack one")
+    @DisplayName("SOAT-CODE-8 #3, owner decision 23/12/2026: no cost is no cost, never 0, whatever the set was made for - "
+            + "the price list may have no price for it yet")
     void noCostIsNoZero() {
-        assertThatThrownBy(() -> set(PlateSetCause.NEW_DESIGN, PlateSetStatus.NOT_MADE, false, false, null, null,
-                null, null)).isInstanceOf(IllegalStateException.class);
+        for (PlateSetCause cause : List.of(PlateSetCause.NEW_DESIGN, PlateSetCause.PARTIAL,
+                PlateSetCause.REMAKE_WORN)) {
+            assertThat(set(cause, PlateSetStatus.NOT_MADE, false, false, null, null, null, null).costEntered())
+                    .as(cause.name()).isFalse();
+            assertThatThrownBy(() -> set(cause, PlateSetStatus.NOT_MADE, false, false, null, null, 0L, null))
+                    .as(cause + " at 0").isInstanceOf(IllegalStateException.class);
+        }
         PlateSet backfilled = set(PlateSetCause.BACKFILL, PlateSetStatus.NOT_MADE, false, false, null, null, null,
                 null);
         assertThat(backfilled.costEntered()).isFalse();

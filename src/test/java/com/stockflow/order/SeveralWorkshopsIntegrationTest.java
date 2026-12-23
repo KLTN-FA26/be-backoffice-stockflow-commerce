@@ -27,7 +27,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.context.TestPropertySource;
 
-import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -314,8 +313,8 @@ class SeveralWorkshopsIntegrationTest extends ProductionOrderDispatchFixtures {
         ProductionOrder third = drawUp(orderId, 2, screens, Map.of(line, 8));
         ProductionOrder own = productionOrders.edit(third.id(), third.version(), new ProductionOrder.Draft(
                 third.needByDate(), third.note(), third.sampleApprovalRequired(), null, Map.of(line,
-                new ProductionOrder.LineEdit(8, null, ProductionOrder.PlateAction.NEW_AT_PRODUCER,
-                        new BigDecimal("900000"))), coordinator));
+                new ProductionOrder.LineEdit(8, null, ProductionOrder.PlateAction.NEW_AT_PRODUCER)),
+                coordinator));
         UUID fresh = plates(own);
         assertThat(fresh).isNotEqualTo(set);
         printing(own);

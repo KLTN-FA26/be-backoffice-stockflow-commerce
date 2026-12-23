@@ -11,6 +11,7 @@ import com.stockflow.support.Await;
 import com.stockflow.support.HandoverFlow;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.OutcomeEvidenceUploads;
+import com.stockflow.support.PlatePriceRows;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.RedisContainer;
 import com.stockflow.support.TestPdfs;
@@ -112,7 +113,6 @@ class QuoteToDeliveryHappyPathIntegrationTest {
     private static final String TSM_QUOTE = "QT-20261202-9002";
     /** Quán trà Lá's quote of the WF-05 demo (V20261222000500, order key WF5-L): md5('demo:wf05:quote:WF5-L'). */
     private static final String LA_QUOTE_KEY = "demo:wf05:quote:WF5-L";
-    private static final String NEW_PLATES_COST = "1200000";
     private static final int CARTONS = 10;
     private static final String FULFILLMENT = "/api/v1/fulfillment";
     private static final String LOADS = FULFILLMENT + "/loads";
@@ -197,8 +197,12 @@ class QuoteToDeliveryHappyPathIntegrationTest {
         String sku = VARIANT_SKU + "-" + design.substring(design.length() - 12).toUpperCase(Locale.ROOT);
         ok(send(coordinator, body(post("/api/v1/designs/" + design + "/reviews"), "{\"version\":"
                 + designVersion(design) + ",\"approved\":true,\"customerSku\":\"" + sku
-                + "\",\"plateChoice\":{\"kind\":\"NEW\",\"cost\":" + NEW_PLATES_COST + "}}")));
+                + "\",\"plateChoice\":{\"kind\":\"NEW\"}}")));
         assertThat(designStatus(design)).isEqualTo("APPROVED");
+        // Nobody typed what the plates cost: the Sales Manager's flexo price times the plates of the approved design.
+        BigDecimal newPlatesCost = PlatePriceRows.general(jdbc, "FLEXO").multiply(jdbc.queryForObject("SELECT "
+                + "plate_count FROM design.design_snapshot n JOIN product.customer_skus c ON c.design_snapshot_id = n.id "
+                + "WHERE c.sku = ?", BigDecimal.class, sku));
         assertThat(ok(send(customer, get("/api/v1/designs/" + design + "/snapshot"))).path("customerSku").asText())
                 .isEqualTo(sku);
 
@@ -224,7 +228,7 @@ class QuoteToDeliveryHappyPathIntegrationTest {
         assertThat(plateFee).as("a first making carries a plate fee line").isNotNull();
         assertThat(plateFee.path("sku").asText()).isEqualTo(sku);
         assertThat(plateFee.path("amount").decimalValue()).as("prefilled with what the plates cost")
-                .isEqualByComparingTo(NEW_PLATES_COST);
+                .isEqualByComparingTo(newPlatesCost);
         UUID plates = jdbc.queryForObject("SELECT p.id FROM ordering.plate_set p JOIN ordering.plate_set_sku k ON "
                 + "k.plate_set_id = p.id WHERE k.sku = ? AND p.status <> 'RETIRED'", UUID.class, sku);
         assertThat(jdbc.queryForObject("SELECT plate_reuse || ' ' || status || ' ' || fee_state FROM ordering.plate_set "
@@ -245,7 +249,8 @@ class QuoteToDeliveryHappyPathIntegrationTest {
         assertThat(jdbc.queryForList("SELECT m.plate_set_id || ' ' || m.plate_cause || ' ' || m.plate_cost FROM "
                 + "ordering.quote_fee_line_making m JOIN ordering.quote_fee_line f ON f.id = m.quote_fee_line_id WHERE "
                 + "f.quote_id = ? AND f.kind = 'PLATE_FEE'", String.class, quote))
-                .as("the plate fee charges the first making").containsExactly(plates + " NEW_DESIGN " + NEW_PLATES_COST);
+                .as("the plate fee charges the first making").containsExactly(plates + " NEW_DESIGN "
+                        + newPlatesCost.toPlainString());
 
         // 5. Accepted, converted, contract signed, paid on signing.
         assertThat(ok(send(customer, body(post("/api/v1/quotes/" + quote + "/acceptance"),

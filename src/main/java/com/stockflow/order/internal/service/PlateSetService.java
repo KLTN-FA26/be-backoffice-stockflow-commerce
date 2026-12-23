@@ -6,7 +6,9 @@ import com.stockflow.common.domain.BusinessCalendar;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.id.Identifiers;
+import com.stockflow.contracts.PlateCostsChanged;
 import com.stockflow.contracts.PlateMakingUnpaid;
+import com.stockflow.contracts.PlatePriceMissing;
 import com.stockflow.design.api.DesignPrint;
 import com.stockflow.design.api.DesignPrints;
 import com.stockflow.design.spi.PlateSets;
@@ -16,6 +18,8 @@ import com.stockflow.order.internal.domain.PlateFeeState;
 import com.stockflow.order.internal.domain.PlateFeeRule;
 import com.stockflow.order.internal.domain.PlateLimits;
 import com.stockflow.order.internal.domain.PlateOptions;
+import com.stockflow.order.internal.domain.PlatePrice;
+import com.stockflow.order.internal.domain.PlatePriceList;
 import com.stockflow.order.internal.domain.PlateRetiredKind;
 import com.stockflow.order.internal.domain.PlateSet;
 import com.stockflow.order.internal.domain.PlateSetCause;
@@ -68,8 +72,10 @@ import java.util.stream.Collectors;
  * The plate sets (KE-HOACH 3.11; LUONG-NGHIEP-VU 4; THIET-KE c.12, k.8), kept by the Production Coordinator: born at a
  * design's approval ({@link #recordAtApproval}, through {@code design :: spi PlateSets}), chosen for each production
  * order line ({@link #assign}), made when the first production order printing with them goes into production
- * ({@link #markMade}), and looked after on the "Khuôn" screen - extended, made again, retired, transferred, their cost
- * corrected.
+ * ({@link #markMade}), and looked after on the "Khuôn" screen - extended, made again, retired, transferred. Their cost is
+ * not the coordinator's: every set is born at the Sales Manager's price of one plate times its plates
+ * ({@link PlatePricing}; owner decision 23/12/2026), with no cost while the list has none, and only the Sales Manager
+ * corrects one by hand.
  *
  * <p><b>Locks</b> (KE-HOACH 5.2; SOAT-CODE-2 #3), on every path that writes a set: the advisory locks
  * {@code plate-set:<sku>} of every SKU of the sets touched, sorted, then the sets' rows {@code FOR UPDATE} in id order,
@@ -78,6 +84,7 @@ import java.util.stream.Collectors;
  *
  * <pre>
  * customer_order -&gt; production_order -&gt; plate-set:&lt;sku&gt; (sorted) -&gt; plate_set rows (id order)
+ *     -&gt; plate-price:&lt;method&gt; (shared, a birth or a price taken)
  *     -&gt; production_order_line rows -&gt; goods receipt -&gt; inventory SKU locks -&gt; stock_package
  * </pre>
  *
@@ -88,6 +95,12 @@ import java.util.stream.Collectors;
  * check before production) holds the plate locks of the lines' SKUs first and writes the lines after - never the
  * other way round: a line row is written under its production order's lock or under its SKU's plate lock, and a path
  * holding a line row never waits for a plate lock. Nothing here locks an order, a production order or a design.</p>
+ *
+ * <p>A birth reads its price under the shared lock {@code plate-price:<method>}; saving a price takes it exclusively
+ * ({@link PlatePriceService}) and asks for no plate lock while it holds it, and the sets it concerns are priced after
+ * its commit, in a transaction of their own that takes the plate locks first ({@link #takePrice}). So a set born while a
+ * price is being saved has the new price or is found by that later step, never neither, and the two never wait for
+ * each other.</p>
  *
  * <p>EXPIRED is worked out when read, from the method's limits as they are now ({@code product :: api}), what the set
  * printed ({@link PlateUsageQuery}) and the extension: {@link PlateSet#expired}.</p>
@@ -103,17 +116,25 @@ import java.util.stream.Collectors;
 @Service
 public class PlateSetService implements PlateFees {
 
-    /** What the screen shows of a plate set (THIET-KE k.8). {@code history} and {@code productionOrders}: detail only. */
+    /**
+     * What the screen shows of a plate set (THIET-KE k.8). {@code history} and {@code productionOrders}: detail only.
+     *
+     * @param cost        null while the price list has no price for the set
+     * @param unitPrice   the listed price of one plate the cost was made from; null with no price, and for a cost
+     *                    corrected by hand
+     * @param remakePrice what making the plates again would cost at the list's price now; null unless they are to be
+     *                    made again, or given a full set
+     */
     public record PlateSetView(UUID id, List<SkuView> skus, String methodCode, String plateReuse, int plateCount,
-                               BigDecimal cost, PlateSetCause cause, boolean companyBorne, PlateSetStatus status,
-                               boolean expired, UUID holderWorkshopId, String holderWorkshopName,
+                               BigDecimal cost, BigDecimal unitPrice, PlateSetCause cause, boolean companyBorne,
+                               PlateSetStatus status, boolean expired, UUID holderWorkshopId, String holderWorkshopName,
                                UUID holderWarehouseId, String holderWarehouseName, LocalDate madeOn,
                                LocalDate lastUsedOn, long unitsPrinted, LocalDate keepUntil, LocalDate extendedUntil,
                                Long extendedUnits, RetiredView retired, UUID feeOrderId, PlateFeeState feeState,
                                UUID borneForQuoteId, UUID borneForOrderId, UUID basedOnSetId,
                                UUID baseSetId, UUID originSnapshotId, String note, UUID enteredBy, String enteredByName,
                                Instant enteredAt, long version, List<HistoryView> history,
-                               List<ProductionOrderUseView> productionOrders, BigDecimal remakeCostPrefill,
+                               List<ProductionOrderUseView> productionOrders, RemakePriceView remakePrice,
                                BaseView base, List<UUID> partialSetIds) {
     }
 
@@ -128,6 +149,10 @@ public class PlateSetService implements PlateFees {
      */
     public record BaseView(UUID setId, PlateSetCause cause, PlateSetStatus status, boolean expired,
                            PlateRetiredKind retiredKind, boolean missing, List<PlateSetCause> fullSetCauses) {
+    }
+
+    /** Plates to make again and what the list says they cost; {@code unitPrice} and {@code amount} null with no price. */
+    public record RemakePriceView(int plateCount, BigDecimal unitPrice, BigDecimal amount) {
     }
 
     public record SkuView(UUID customerSkuId, String sku) {
@@ -205,6 +230,7 @@ public class PlateSetService implements PlateFees {
     private final ProductionOrderReferences references;
     private final IdentityService identity;
     private final DesignPrints designPrints;
+    private final PlatePricing pricing;
     private final ApplicationEventPublisher events;
     private final Clock clock;
 
@@ -213,7 +239,7 @@ public class PlateSetService implements PlateFees {
                     PlateSettingJpaRepository settings, PlateUsageQuery usage, PrintMethods printMethods,
                     CustomerSkus customerSkus, WarehouseDirectory warehouses, WorkshopRepository workshops,
                     WorkshopService workshopService, ProductionOrderReferences references, IdentityService identity,
-                    DesignPrints designPrints, ApplicationEventPublisher events, Clock clock) {
+                    DesignPrints designPrints, PlatePricing pricing, ApplicationEventPublisher events, Clock clock) {
         this.sets = sets;
         this.locks = locks;
         this.changes = changes;
@@ -227,15 +253,19 @@ public class PlateSetService implements PlateFees {
         this.references = references;
         this.identity = identity;
         this.designPrints = designPrints;
+        this.pricing = pricing;
         this.events = events;
         this.clock = clock;
     }
 
     // ---- the design approval ---------------------------------------------------------------------------------------
 
-    /** What the coordinator may choose for a design of {@code methodCode} revising {@code parentSnapshotId}. */
+    /**
+     * What the coordinator may choose for a design of {@code methodCode} revising {@code parentSnapshotId}, drawn on
+     * {@code sourceVariantId}: the variant says the print product type, and so the price of one plate.
+     */
     @Transactional(readOnly = true)
-    public PlateSets.Options optionsFor(String methodCode, UUID parentSnapshotId) {
+    public PlateSets.Options optionsFor(String methodCode, UUID parentSnapshotId, UUID sourceVariantId) {
         Function<String, PlateLimits> limitsOf = limits();
         PlateLimits limits = limitsOf.apply(methodCode);
         LocalDate today = today();
@@ -266,7 +296,7 @@ public class PlateSetService implements PlateFees {
         return new PlateSets.Options(new PlateSets.Method(methodCode, limits.perRun() ? PrintMethodSummary.PER_RUN
                 : PrintMethodSummary.REUSABLE), parent, options.allowed().stream().map(PlateSetService::spi).toList(),
                 options.refused().entrySet().stream().collect(Collectors.toMap(e -> spi(e.getKey()),
-                        Map.Entry::getValue)));
+                        Map.Entry::getValue)), pricing.ofVariant(methodCode, sourceVariantId));
     }
 
     /**
@@ -338,7 +368,7 @@ public class PlateSetService implements PlateFees {
         int plates = choice == PlateChoice.PARTIAL && command.partialPlates() != null ? command.partialPlates()
                 : command.plateCount();
         PlateSet born = PlateSet.born(Identifiers.newId(), command.methodCode(), limits.perRun(), plates,
-                command.cost(), cause, false, command.snapshotId(),
+                pricing.atBirth(command.methodCode(), List.of(command.sku())), cause, false, command.snapshotId(),
                 choice == PlateChoice.PARTIAL ? primary.id() : null, command.by(), now);
         insert(born, List.of(new PlateUsageQuery.SkuRef(command.customerSkuId(), command.sku())), null, now);
         return born.id();
@@ -425,13 +455,14 @@ public class PlateSetService implements PlateFees {
 
     /**
      * "Làm khuôn mới ở đó": new plates at {@code workshopId} for a SKU whose set is kept by another workshop, borne by
-     * the company (REMAKE_PRODUCER), NOT_MADE until the order goes into production. Takes the locks of {@link #assign}.
+     * the company (REMAKE_PRODUCER), NOT_MADE until the order goes into production. They cost the list's price; with
+     * none the order goes ahead and the set takes its cost when the price is saved. Takes the locks of {@link #assign}.
      *
      * @throws BusinessException {@code PLATE_SET_STATE_INVALID} unless the SKU's set is kept elsewhere and it has none
-     *         at {@code workshopId} nor one not made; {@code PLATE_SET_INVALID} for the cost
+     *         at {@code workshopId} nor one not made
      */
     @Transactional(propagation = Propagation.MANDATORY)
-    public UUID newAtWorkshop(String sku, UUID workshopId, BigDecimal cost, UUID by) {
+    public UUID newAtWorkshop(String sku, UUID workshopId, UUID by) {
         Assignment current = assign(workshopId, List.of(sku)).get(sku);
         if (!current.holderDiffers() || current.status() != PlateSetStatus.IN_USE) {
             throw new BusinessException(ErrorCode.PLATE_SET_STATE_INVALID, "SKU " + sku + " already has a plate set "
@@ -442,8 +473,9 @@ public class PlateSetService implements PlateFees {
         CustomerSku own = customerSkus.find(sku).orElseThrow();
         Instant now = clock.instant();
         // SOAT-CODE-9 #2: new plates of a set built on a base complete the same base (tg_plate_set_remake_keeps_base).
-        PlateSet born = PlateSet.born(Identifiers.newId(), base.methodCode(), false, base.plateCount(), cost,
-                PlateSetCause.REMAKE_PRODUCER, true, null, base.id(), base.baseSetId(), by, now);
+        PlateSet born = PlateSet.born(Identifiers.newId(), base.methodCode(), false, base.plateCount(),
+                pricing.atBirth(base.methodCode(), List.of(sku)), PlateSetCause.REMAKE_PRODUCER, true, null,
+                base.id(), base.baseSetId(), by, now);
         insert(born, List.of(new PlateUsageQuery.SkuRef(own.id(), sku)), "New plates at another workshop than the "
                 + "one keeping set " + base.id(), now);
         return born.id();
@@ -463,7 +495,7 @@ public class PlateSetService implements PlateFees {
     /**
      * Refuses to send production order {@code productionOrderId} while a line would print with plates retired or
      * expired (SOAT-CODE-2 #1; LUONG-NGHIEP-VU 4.3: the coordinator decides at the production order - "Vẫn dùng được"
-     * extends the set, "Nhập chi phí làm lại" makes it again). Sending is the moment the plates are promised to the
+     * extends the set, "Làm lại khuôn" makes it again). Sending is the moment the plates are promised to the
      * workshop, so expiry is checked here, on the day of sending; once sent, the start checks only that the plates
      * still exist ({@link #prepareForProduction}). A PARTIAL set prints with its base's other plates, so its base is
      * checked the same way.
@@ -681,13 +713,12 @@ public class PlateSetService implements PlateFees {
      */
     @Transactional
     @SuppressWarnings("java:S107") // one argument per fact of the request
-    public PlateSetView remake(UUID id, long version, PlateSetCause cause, BigDecimal cost, boolean companyBorne,
+    public PlateSetView remake(UUID id, long version, PlateSetCause cause, boolean companyBorne,
                                UUID borneForQuoteId, UUID borneForOrderId, String note, UUID by) {
         if (cause != PlateSetCause.REMAKE_EXPIRED && cause != PlateSetCause.REMAKE_WORN
                 && cause != PlateSetCause.REMAKE_WORKSHOP) {
             throw invalid("cause", "OneOf", "A remake is REMAKE_EXPIRED, REMAKE_WORN or REMAKE_WORKSHOP");
         }
-        PlateSet.requireCost(cost);
         // The base's SKUs too: a remake of the base in force serialises with this one (F7).
         Map<UUID, PlateSet> family = lockFamily(id, true);
         PlateSet set = family.get(id);
@@ -744,8 +775,8 @@ public class PlateSetService implements PlateFees {
         // SOAT-CODE-9 #2: a remake of a set built on a base prints on the same base, with as many plates - the base in
         // force, made again since if it was (SOAT-CODE-12 F7).
         UUID base = baseInForce(set.baseSetId());
-        PlateSet born = PlateSet.born(Identifiers.newId(), set.methodCode(), false, set.plateCount(), cost, cause,
-                borne, null, set.id(), base, by, now);
+        PlateSet born = PlateSet.born(Identifiers.newId(), set.methodCode(), false, set.plateCount(),
+                priceAtBirth(set.methodCode(), active), cause, borne, null, set.id(), base, by, now);
         insert(born, active, why, now, borneForQuoteId, borneForOrderId);
         if (!Objects.equals(base, set.baseSetId())) {
             record(born, born, PlateSetChangeAction.BASE_ADOPTED, "Base " + set.baseSetId() + " made again as " + base
@@ -806,15 +837,14 @@ public class PlateSetService implements PlateFees {
      *
      * @throws BusinessException {@code PLATE_SET_NOT_FOUND}; {@code OPTIMISTIC_LOCK}; {@code PLATE_SET_STATE_INVALID}
      *         ({@code details.reason}: {@code NOT_PARTIAL}, {@code BASE_LIVE}, {@code BASE_REMADE},
-     *         {@code CAUSE_NOT_FOR_BASE}, {@code NO_SKU_SOLD}); {@code PLATE_SET_INVALID} (cause, cost, note)
+     *         {@code CAUSE_NOT_FOR_BASE}, {@code NO_SKU_SOLD}); {@code PLATE_SET_INVALID} (cause, note)
      */
     @Transactional
-    public PlateSetView fullSet(UUID id, long version, PlateSetCause cause, BigDecimal cost, String note, UUID by) {
+    public PlateSetView fullSet(UUID id, long version, PlateSetCause cause, String note, UUID by) {
         if (cause != PlateSetCause.REMAKE_WORN && cause != PlateSetCause.REMAKE_WORKSHOP) {
             throw invalid("cause", "OneOf", "A full set is REMAKE_WORN (the customer pays) or REMAKE_WORKSHOP (the "
                     + "company bears it)");
         }
-        PlateSet.requireCost(cost);
         String why = note == null || note.isBlank() ? null : requireText(note, "note");
         Map<UUID, PlateSet> family = lockFamily(id, true);
         PlateSet set = family.get(id);
@@ -829,7 +859,7 @@ public class PlateSetService implements PlateFees {
             throw fullSetRefused(set, null, cause, "NOT_PARTIAL", "is not a set built on a base still to be replaced");
         }
         if (!set.live()) {
-            return fullSetOfRetired(set, cause, cost, why, by, now);
+            return fullSetOfRetired(set, cause, why, by, now);
         }
         PlateSet base = family.get(set.baseSetId());
         // SOAT-CODE-9 #5: an expired base stays IN_USE; its end of storage is the customer's, so REMAKE_WORN only.
@@ -857,8 +887,9 @@ public class PlateSetService implements PlateFees {
         PlateSet retired = set.retired(PlateRetiredKind.REPLACED, why, by, now);
         save(retired);
         record(set, retired, PlateSetChangeAction.RETIRED, retiredWhy, null, by, now);
-        PlateSet born = PlateSet.born(Identifiers.newId(), set.methodCode(), false, fullPlateCount(set, base), cost,
-                cause, cause == PlateSetCause.REMAKE_WORKSHOP, null, set.id(), null, by, now);
+        PlateSet born = PlateSet.born(Identifiers.newId(), set.methodCode(), false, fullPlateCount(set, base),
+                priceAtBirth(set.methodCode(), active), cause, cause == PlateSetCause.REMAKE_WORKSHOP, null, set.id(),
+                null, by, now);
         insert(born, active, why != null ? why : "Full set of the revision: base " + base.id() + " " + baseState, now);
         usage.repoint(set.id(), born.id(), active.stream().map(PlateUsageQuery.SkuRef::sku).toList());
         adoptPartials(set.id(), born, family, by, now);
@@ -872,8 +903,7 @@ public class PlateSetService implements PlateFees {
      * made again - the other way out besides its remake on the base in force. Who pays follows why the PARTIAL set was
      * retired ({@link PlateRetiredKind#fullSetCauses}); the set is retired already, so nothing is retired here.
      */
-    private PlateSetView fullSetOfRetired(PlateSet set, PlateSetCause cause, BigDecimal cost, String why, UUID by,
-                                          Instant now) {
+    private PlateSetView fullSetOfRetired(PlateSet set, PlateSetCause cause, String why, UUID by, Instant now) {
         if (usage.remade(set.id())) {
             throw fullSetRefused(set, null, cause, "BASE_REMADE", "was made again already");
         }
@@ -886,8 +916,9 @@ public class PlateSetService implements PlateFees {
             throw fullSetRefused(set, null, cause, "NO_SKU_SOLD", "prints no SKU still sold");
         }
         PlateSet base = toDomain(sets.findById(set.baseSetId()).orElseThrow());
-        PlateSet born = PlateSet.born(Identifiers.newId(), set.methodCode(), false, fullPlateCount(set, base), cost,
-                cause, cause == PlateSetCause.REMAKE_WORKSHOP, null, set.id(), null, by, now);
+        PlateSet born = PlateSet.born(Identifiers.newId(), set.methodCode(), false, fullPlateCount(set, base),
+                priceAtBirth(set.methodCode(), active), cause, cause == PlateSetCause.REMAKE_WORKSHOP, null, set.id(),
+                null, by, now);
         insert(born, active, why != null ? why : "Full set of the revision: set " + set.id() + " retired "
                 + set.retiredKind(), now);
         usage.repoint(set.id(), born.id(), active.stream().map(PlateUsageQuery.SkuRef::sku).toList());
@@ -1009,7 +1040,8 @@ public class PlateSetService implements PlateFees {
     }
 
     /**
-     * The cost corrected, with the reason: only while NOT_MADE, or for a set made for every run.
+     * The cost corrected by hand, with the reason, by the Sales Manager: only while NOT_MADE, or for a set made for
+     * every run, or the first cost of a set that has none. The set leaves the price list ({@link PlateSet#costCorrected}).
      *
      * @throws BusinessException {@code PLATE_SET_NOT_FOUND}; {@code OPTIMISTIC_LOCK}; {@code PLATE_SET_STATE_INVALID};
      *         {@code PLATE_SET_INVALID}
@@ -1021,7 +1053,65 @@ public class PlateSetService implements PlateFees {
         PlateSet next = set.costCorrected(cost);
         save(next);
         record(set, next, PlateSetChangeAction.COST_CORRECTED, why, null, by, clock.instant());
+        events.publishEvent(new PlateCostsChanged(List.of(id)));
         return get(id);
+    }
+
+    /**
+     * A price of {@code methodCode} was saved ({@code savedTypeId} null: the general one): the sets it concerns that wait
+     * for a cost take it, and those nobody pays yet move to it ({@link PlateSet#waitsForPrice},
+     * {@link PlateSet#followsPriceList}), each with its COST_CORRECTED history row by whoever saved the price.
+     *
+     * <p>Runs after that save committed ({@link PlatePriceSavedListener}). It reads the list as it is now rather than the
+     * price the event was about, and judges every set again under its locks, so running it twice, or late after another
+     * save, changes nothing it should not. A price removed meanwhile concerns no set. The draft quotes charging the sets
+     * follow once this commits ({@link QuotePlateCostListener}).</p>
+     *
+     * @return how many sets changed cost
+     */
+    @Transactional
+    public int takePrice(String methodCode, UUID savedTypeId, UUID by) {
+        List<UUID> candidates = usage.takingListPrice(methodCode);
+        if (candidates.isEmpty()) {
+            return 0;
+        }
+        Map<UUID, PlateSet> locked = lockSkuSets(List.of(), candidates).sets();
+        PlatePriceList list = pricing.lockedForReading(methodCode);
+        Map<UUID, UUID> types = pricing.typesOf(skuCodes(candidates));
+        Instant now = clock.instant();
+        List<UUID> changed = new ArrayList<>();
+        for (UUID id : new TreeSet<>(candidates)) {
+            PlateSet set = locked.get(id);
+            if (set == null || !(set.waitsForPrice() || set.followsPriceList())
+                    || !list.takesRowOf(savedTypeId, types.get(id))) {
+                continue;
+            }
+            BigDecimal price = list.unitPriceOf(types.get(id));
+            if (set.unitPrice() != null && set.unitPrice().compareTo(price) == 0) {
+                continue;
+            }
+            PlateSet next = set.priced(price);
+            save(next);
+            record(set, next, PlateSetChangeAction.COST_CORRECTED, "Plate price list: " + set.plateCount() + " x "
+                    + price.toPlainString(), null, by, now);
+            changed.add(id);
+        }
+        if (!changed.isEmpty()) {
+            events.publishEvent(new PlateCostsChanged(changed));
+        }
+        return changed.size();
+    }
+
+    /** What one plate costs a set being born for {@code skus}, whose plate locks are held ({@link PlatePricing#atBirth}). */
+    private BigDecimal priceAtBirth(String methodCode, List<PlateUsageQuery.SkuRef> skus) {
+        return pricing.atBirth(methodCode, skus.stream().map(PlateUsageQuery.SkuRef::sku).toList());
+    }
+
+    private Map<UUID, List<String>> skuCodes(Collection<UUID> setIds) {
+        Map<UUID, List<String>> codes = new HashMap<>();
+        usage.skusOf(setIds).forEach((id, refs) -> codes.put(id, refs.stream().map(PlateUsageQuery.SkuRef::sku)
+                .toList()));
+        return codes;
     }
 
     /**
@@ -1388,6 +1478,13 @@ public class PlateSetService implements PlateFees {
     /** {@inheritDoc} */
     @Override
     @Transactional(readOnly = true)
+    public List<UUID> draftQuotesPrintingWith(Collection<UUID> setIds) {
+        return usage.draftQuotesPrinting(usage.builtOn(setIds));
+    }
+
+    /** {@inheritDoc} */
+    @Override
+    @Transactional(readOnly = true)
     public Set<UUID> givenBackOn(UUID orderId, Collection<String> kept) {
         Set<UUID> found = new TreeSet<>();
         if (orderId == null) {
@@ -1627,6 +1724,11 @@ public class PlateSetService implements PlateFees {
         skus.forEach(s -> usage.addSku(set.id(), s.customerSkuId(), s.sku()));
         changes.save(new PlateSetChangeJpaEntity(Identifiers.newId(), set.id(), PlateSetChangeAction.CREATED.name(),
                 null, set.cost(), null, null, null, null, null, null, note, null, set.enteredBy(), now));
+        if (set.waitsForPrice()) {
+            // Nothing is refused for it: the Sales Managers are told the method has no price while a set waits for one.
+            events.publishEvent(new PlatePriceMissing(set.methodCode(), printMethods.methodByCode(set.methodCode())
+                    .map(PrintMethodSummary::name).orElse(set.methodCode()), pricing.lastChangeOf(set.methodCode())));
+        }
     }
 
     private void save(PlateSet set) {
@@ -1636,8 +1738,8 @@ public class PlateSetService implements PlateFees {
     }
 
     private static void apply(PlateSetJpaEntity row, PlateSet set) {
-        row.apply(set.status().name(), set.cost(), set.feeOrderId(), set.feeState().name(), set.holderWorkshopId(),
-                set.madeOn(),
+        row.apply(set.status().name(), set.cost(), set.unitPrice(), set.feeOrderId(), set.feeState().name(),
+                set.holderWorkshopId(), set.madeOn(),
                 set.extendedUntil(), set.extendedUnits(), set.retiredKind() == null ? null : set.retiredKind().name(),
                 set.retiredReason(), set.retiredBy(), set.retiredAt());
     }
@@ -1720,8 +1822,12 @@ public class PlateSetService implements PlateFees {
 
     /** The plates of a revision's full set: what its approved design confirms, else as many as its base has. */
     private int fullPlateCount(PlateSet partial, PlateSet base) {
-        DesignPrint print = partial.originSnapshotId() == null ? null
-                : designPrints.ofSnapshots(List.of(partial.originSnapshotId())).get(partial.originSnapshotId());
+        return fullPlateCount(partial, base, partial.originSnapshotId() == null ? null
+                : designPrints.ofSnapshots(List.of(partial.originSnapshotId())).get(partial.originSnapshotId()));
+    }
+
+    /** @param print the print of the revision's approved design; null when it has none */
+    private static int fullPlateCount(PlateSet partial, PlateSet base, DesignPrint print) {
         int plates = print != null && print.plateCount() > 0 ? print.plateCount() : base.plateCount();
         return Math.min(Math.max(plates, partial.plateCount()), PlateSet.MAX_PLATES);
     }
@@ -2009,12 +2115,16 @@ public class PlateSetService implements PlateFees {
         LocalDate today = today();
         Set<UUID> remade = usage.remadeOf(ids);
         Map<UUID, PlateUsageQuery.BorneFor> borneFor = usage.borneFor(ids);
+        Map<UUID, BaseView> baseViews = new HashMap<>();
+        loaded.forEach(s -> baseViews.put(s.id(), baseView(s, bases.get(s.baseSetId()), remakes,
+                remade.contains(s.id()), limitsOf, baseUse, today)));
+        Map<UUID, RemakePriceView> remakePrices = remakePrices(loaded, skus, bases, baseViews, remade, used, limitsOf,
+                today);
         List<PlateSetView> views = new ArrayList<>();
         for (PlateSet s : loaded) {
             PlateLimits limits = limitsOf.apply(s.methodCode());
             PlateUsage use = used.get(s.id());
-            BaseView base = baseView(s, bases.get(s.baseSetId()), remakes, remade.contains(s.id()), limitsOf, baseUse,
-                    today);
+            BaseView base = baseViews.get(s.id());
             RetiredView retired = s.retiredKind() == null ? null : new RetiredView(s.retiredKind(),
                     s.retiredReason(), s.retiredBy(), names.get(s.retiredBy()), s.retiredAt());
             List<HistoryView> lines = detail ? history.get(s.id()).stream().map(c -> new HistoryView(
@@ -2031,15 +2141,15 @@ public class PlateSetService implements PlateFees {
             views.add(new PlateSetView(s.id(), skus.getOrDefault(s.id(), List.of()).stream()
                     .map(r -> new SkuView(r.customerSkuId(), r.sku())).toList(), s.methodCode(),
                     s.perRun() ? PrintMethodSummary.PER_RUN : PrintMethodSummary.REUSABLE, s.plateCount(), s.cost(),
-                    s.cause(), s.companyBorne(), s.status(), s.expired(limits, use, today), s.holderWorkshopId(),
+                    s.unitPrice(), s.cause(), s.companyBorne(), s.status(), s.expired(limits, use, today),
+                    s.holderWorkshopId(),
                     nameOf(keeper), place == null ? null : place.id(), place == null ? null : place.name(), s.madeOn(),
                     use.lastUsedOn(), use.unitsPrinted(),
                     s.keepUntil(limits, use), s.extendedUntil(), s.extendedUnits(), retired, s.feeOrderId(),
                     s.feeState(), borneFor.getOrDefault(s.id(), PlateUsageQuery.BorneFor.NONE).quoteId(),
                     borneFor.getOrDefault(s.id(), PlateUsageQuery.BorneFor.NONE).orderId(), s.basedOnSetId(), s.baseSetId(), s.originSnapshotId(), s.note(), s.enteredBy(), names.get(s.enteredBy()),
-                    s.enteredAt(), s.version(), lines, uses, remakeCostPrefill(s, remade.contains(s.id()), base,
-                            bases.get(s.baseSetId()), limits, use, today),
-                    base, partials.getOrDefault(s.id(), List.of())));
+                    s.enteredAt(), s.version(), lines, uses, remakePrices.get(s.id()), base,
+                    partials.getOrDefault(s.id(), List.of())));
         }
         return views;
     }
@@ -2071,23 +2181,55 @@ public class PlateSetService implements PlateFees {
     }
 
     /**
-     * B2.8 T5: a set to be made again (expired, worn, workshop-damaged) offers its last making's cost, and none once
-     * it was made again (SOAT-CODE-5 F4); a PARTIAL set that may be given a full set (D3) offers its base's - the last
-     * making of the whole set of those plates.
+     * What making each set again would cost now: a set to be made again (expired, worn, workshop-damaged) its own
+     * plates, and none once it was made again (SOAT-CODE-5 F4); a PARTIAL set that may be given a full set (D3) the
+     * plates of that full set. At the list's price, as {@link #remake} and {@link #fullSet} will price it. The prints and
+     * the prices are read once for all the sets.
      */
-    private static BigDecimal remakeCostPrefill(PlateSet s, boolean remade, BaseView base, PlateSet baseSet,
-                                                PlateLimits limits, PlateUsage use, LocalDate today) {
-        if (s.perRun()) {
-            return null;
+    @SuppressWarnings("java:S107") // what views already read of the sets
+    private Map<UUID, RemakePriceView> remakePrices(List<PlateSet> loaded, Map<UUID, List<PlateUsageQuery.SkuRef>> skus,
+                                                    Map<UUID, PlateSet> bases, Map<UUID, BaseView> baseViews,
+                                                    Set<UUID> remade, Map<UUID, PlateUsage> used,
+                                                    Function<String, PlateLimits> limitsOf, LocalDate today) {
+        List<PlateSet> again = new ArrayList<>();
+        List<PlateSet> full = new ArrayList<>();
+        for (PlateSet s : loaded) {
+            BaseView base = baseViews.get(s.id());
+            if (s.perRun()) {
+                continue;
+            }
+            if (!remade.contains(s.id()) && (s.retiredKind() == PlateRetiredKind.WORN
+                    || s.retiredKind() == PlateRetiredKind.DAMAGED_OR_LOST_BY_WORKSHOP
+                    || s.expired(limitsOf.apply(s.methodCode()), used.get(s.id()), today))) {
+                again.add(s);
+            } else if (base != null && !base.fullSetCauses().isEmpty()) {
+                full.add(s);
+            }
         }
-        if (!remade && (s.retiredKind() == PlateRetiredKind.WORN || s.retiredKind() == PlateRetiredKind.DAMAGED_OR_LOST_BY_WORKSHOP
-                || (s.status() == PlateSetStatus.IN_USE && s.expired(limits, use, today)))) {
-            return s.cost();
+        if (again.isEmpty() && full.isEmpty()) {
+            return Map.of();
         }
-        if (base != null && !base.fullSetCauses().isEmpty() && baseSet != null) {
-            return baseSet.cost();
-        }
-        return null;
+        Set<UUID> snapshots = full.stream().map(PlateSet::originSnapshotId).filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        Map<UUID, DesignPrint> prints = snapshots.isEmpty() ? Map.of() : designPrints.ofSnapshots(snapshots);
+        Map<UUID, Integer> plates = new LinkedHashMap<>();
+        again.forEach(s -> plates.put(s.id(), s.plateCount()));
+        full.forEach(s -> plates.put(s.id(), fullPlateCount(s, bases.get(s.baseSetId()),
+                s.originSnapshotId() == null ? null : prints.get(s.originSnapshotId()))));
+        List<PlateSet> asked = loaded.stream().filter(s -> plates.containsKey(s.id())).toList();
+        Map<String, PlatePriceList> lists = pricing.listsOf(asked.stream().map(PlateSet::methodCode)
+                .collect(Collectors.toSet()));
+        Map<UUID, List<String>> codes = new HashMap<>();
+        asked.forEach(s -> codes.put(s.id(), skus.getOrDefault(s.id(), List.of()).stream()
+                .map(PlateUsageQuery.SkuRef::sku).toList()));
+        Map<UUID, UUID> types = pricing.typesOf(codes);
+        Map<UUID, RemakePriceView> priced = new HashMap<>();
+        asked.forEach(s -> {
+            BigDecimal unit = lists.get(s.methodCode()).unitPriceOf(types.get(s.id()));
+            int count = plates.get(s.id());
+            priced.put(s.id(), new RemakePriceView(count, unit, PlatePrice.amount(unit, count)));
+        });
+        return priced;
     }
 
     /** The workshops of {@code ids}, nulls left out; a HashMap: a set kept by nobody looks its keeper up by a null id. */
@@ -2123,7 +2265,8 @@ public class PlateSetService implements PlateFees {
 
     static PlateSet toDomain(PlateSetJpaEntity row) {
         return new PlateSet(row.getId(), row.getMethodCode(), "PER_RUN".equals(row.getPlateReuse()),
-                row.getPlateCount(), row.getCost(), PlateSetCause.valueOf(row.getCause()), row.isCompanyBorne(),
+                row.getPlateCount(), row.getCost(), row.getUnitPrice(), PlateSetCause.valueOf(row.getCause()),
+                row.isCompanyBorne(),
                 row.getFeeOrderId(), PlateFeeState.valueOf(row.getFeeState()), row.getOriginSnapshotId(),
                 row.getBasedOnSetId(), row.getBaseSetId(),
                 PlateSetStatus.valueOf(row.getStatus()), row.getHolderWorkshopId(), row.getMadeOn(),

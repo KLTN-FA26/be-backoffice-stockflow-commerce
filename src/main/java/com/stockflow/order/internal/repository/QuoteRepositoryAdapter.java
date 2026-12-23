@@ -221,6 +221,15 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
     }
 
     @Override
+    public void touch(UUID quoteId, Instant at) {
+        entityManager.createNativeQuery("""
+                        UPDATE ordering.quote SET version = version + 1, last_modified_at = :at,
+                               last_modified_by = 'system'
+                         WHERE id = :quote""")
+                .setParameter("at", Timestamp.from(at)).setParameter("quote", quoteId).executeUpdate();
+    }
+
+    @Override
     public List<UUID> sentAndExpiredBy(Instant now, int limit) {
         return jpa.findSentExpiredBy(now, PageRequest.of(0, limit));
     }

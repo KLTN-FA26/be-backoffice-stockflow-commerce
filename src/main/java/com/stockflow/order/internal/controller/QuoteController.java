@@ -265,7 +265,7 @@ class QuoteController {
                 m.plateFees().stream().map(p -> new QuotePriceReviewMarginsResponse.PlateFee(p.lineNo(), p.sku(),
                         p.price(), p.plateCost(), p.zone(), p.submittedPlateCost(), p.submittedZone(),
                         p.makings().stream().map(k -> new QuotePriceReviewMarginsResponse.Making(k.plateSetId(),
-                                k.cause(), k.cost())).toList(), p.makingsChanged())).toList()));
+                                k.cause(), k.cost(), k.plateCount(), k.unitPrice())).toList(), p.makingsChanged())).toList()));
     }
 
     @PostMapping("/{quoteId}/price-rejection")

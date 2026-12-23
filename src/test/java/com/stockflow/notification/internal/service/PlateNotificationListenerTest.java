@@ -1,6 +1,7 @@
 package com.stockflow.notification.internal.service;
 
 import com.stockflow.contracts.PlateMakingUnpaid;
+import com.stockflow.contracts.PlatePriceMissing;
 import com.stockflow.contracts.PlateSetExpiring;
 import com.stockflow.identity.api.SalesStaff;
 import com.stockflow.identity.api.StaffContact;
@@ -14,6 +15,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Collection;
 import java.util.List;
@@ -146,6 +148,29 @@ class PlateNotificationListenerTest {
             assertThat(p.message().title() + p.message().body()).as("no figure: no cost to Sales")
                     .doesNotContainPattern("\\d{3}[.,]?\\d{3}");
         }
+    }
+
+    @Test
+    @DisplayName("A print method with no plate price: the Sales Managers, once while its list stays as it is, again once it "
+            + "changed; the method named, no figure")
+    void priceMissing() {
+        when(salesStaff.activeSalesManagers()).thenReturn(List.of(manager));
+        listener.on(new PlatePriceMissing("FLEXO", "In flexo", null));
+
+        List<Posted> posted = posted(1);
+        assertThat(posted.get(0).recipients()).containsExactly(manager);
+        InboxMessage message = posted.get(0).message();
+        assertThat(message.category()).isEqualTo("PLATE");
+        assertThat(message.title()).contains("In flexo");
+        assertThat(message.link()).isEqualTo("/admin/plate-prices");
+        assertThat(message.dedupeKey()).isEqualTo("plate-price-missing:FLEXO:never");
+        assertThat(message.title() + message.body()).doesNotContainPattern("\\d");
+
+        Instant removed = Instant.parse("2026-12-23T03:00:00Z");
+        String after = PlateNotificationListener.priceMissing(new PlatePriceMissing("FLEXO", "In flexo", removed))
+                .dedupeKey();
+        assertThat(after).isEqualTo("plate-price-missing:FLEXO:" + removed.toEpochMilli())
+                .isNotEqualTo(message.dedupeKey());
     }
 
     @Test

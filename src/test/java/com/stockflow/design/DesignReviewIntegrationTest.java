@@ -946,10 +946,12 @@ class DesignReviewIntegrationTest {
     @Test
     void theApprovalChoosesThePlatesAndTheSkuIsBornWithItsSet() throws Exception {
         as(coordinator, true);
+        java.math.BigDecimal screenPrice = com.stockflow.support.PlatePriceRows.general(jdbc, "SCREEN");
         mvc.perform(get("/api/v1/designs/" + design + "/plate-options")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.method.code").value("SCREEN"))
                 .andExpect(jsonPath("$.data.method.plateReuse").value("PER_RUN"))
                 .andExpect(jsonPath("$.data.allowed[0]").value("PER_RUN"))
+                .andExpect(jsonPath("$.data.unitPrice").value(screenPrice.intValueExact()))
                 .andExpect(jsonPath("$.data.refused.NEW").value("PER_RUN_METHOD"));
         String base = "/api/v1/designs/" + design + "/reviews";
         String approve = "{\"version\":" + version() + ",\"approved\":true,\"customerSku\":\"" + customerSku(design)
@@ -957,22 +959,25 @@ class DesignReviewIntegrationTest {
         mvc.perform(post(base).contentType(MediaType.APPLICATION_JSON).content(approve + "}"))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errorCode").value("PLATE_CHOICE_REQUIRED"));
         mvc.perform(post(base).contentType(MediaType.APPLICATION_JSON)
-                        .content(approve + ",\"plateChoice\":{\"kind\":\"NEW\",\"cost\":1200000}}"))
+                        .content(approve + ",\"plateChoice\":{\"kind\":\"NEW\"}}"))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("PLATE_CHOICE_NOT_ALLOWED"));
         assertThat(decisions()).doesNotContain("APPROVED");
 
         mvc.perform(post(base).contentType(MediaType.APPLICATION_JSON)
-                        .content(approve + ",\"plateChoice\":{\"kind\":\"PER_RUN\",\"cost\":450000}}"))
+                        .content(approve + ",\"plateChoice\":{\"kind\":\"PER_RUN\"}}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("APPROVED"));
         assertThat(jdbc.queryForMap("""
-                SELECT s.method_code, s.plate_reuse, s.status, s.cause, s.cost::text AS cost, s.entered_by,
+                SELECT s.method_code, s.plate_reuse, s.status, s.cause, s.unit_price, s.entered_by,
+                       s.cost = s.unit_price * n.plate_count AS priced_by_its_plates,
                        p.sku, s.origin_snapshot_id = c.design_snapshot_id AS from_snapshot
                   FROM ordering.plate_set s
                   JOIN ordering.plate_set_sku p ON p.plate_set_id = s.id
                   JOIN product.customer_skus c ON c.id = p.customer_sku_id
+                  JOIN design.design_snapshot n ON n.id = c.design_snapshot_id
                  WHERE c.sku = ?""", customerSku(design)))
                 .containsEntry("method_code", "SCREEN").containsEntry("plate_reuse", "PER_RUN")
-                .containsEntry("status", "IN_USE").containsEntry("cause", "PER_RUN").containsEntry("cost", "450000")
+                .containsEntry("status", "IN_USE").containsEntry("cause", "PER_RUN")
+                .containsEntry("unit_price", screenPrice).containsEntry("priced_by_its_plates", true)
                 .containsEntry("entered_by", coordinator).containsEntry("from_snapshot", true);
         mvc.perform(get("/api/v1/designs/" + design + "/plate-options")).andExpect(status().isNotFound());
     }

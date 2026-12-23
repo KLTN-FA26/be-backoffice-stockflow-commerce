@@ -131,7 +131,8 @@ public final class PlateSetRows {
     /**
      * SOAT-CODE-8 #3: a kept set of SKU {@code customerSkuId} the backfill wrote with no cost on record (NULL, never a
      * placeholder), not made, in place of the SKU's live sets (retired REPLACED): what a quote needing its making is
-     * held back by until the coordinator enters the cost. Inside the caller's transaction.
+     * held back by until the Sales Manager enters the cost, or their price list prices it. Inside the caller's
+     * transaction.
      */
     public static UUID backfilledWithNoCost(JdbcTemplate jdbc, UUID customerSkuId) {
         retireLive(jdbc, customerSkuId);
