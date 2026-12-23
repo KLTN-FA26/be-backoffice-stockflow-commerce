@@ -80,6 +80,7 @@ class OrderShortfallSettledTest {
         assertThat(shipment(order, S1).openShortfall(cups(order))).isEqualTo(2);
         assertThat(shipment(order, S1).shortfallOpen()).isTrue();
         assertThat(shipment(order, S1).deliveredUnits()).isEqualTo(8);
+        assertThat(shipment(order, S1).receivedUnitsOf(cups(order))).isEqualTo(8);
         assertThat(order.deliveredInFullAt()).isEmpty();
     }
 
@@ -93,6 +94,7 @@ class OrderShortfallSettledTest {
         assertThat(shipment(order, S1).reducedCartons()).containsEntry(cups(order), 2);
         assertThat(shipment(order, S1).deliveredSettled()).isTrue();
         assertThat(shipment(order, S1).deliveredUnits()).isEqualTo(10);
+        assertThat(shipment(order, S1).receivedUnitsOf(cups(order))).as("the customer has eight").isEqualTo(8);
         assertThat(order.deliveriesOver()).isTrue();
         assertThat(order.deliveredInFullAt()).as("owner 12/12/2026: as of the reduction").contains(day(3));
         assertThat(shipment(order, S1).shortfallSettledAt()).isEqualTo(day(3));

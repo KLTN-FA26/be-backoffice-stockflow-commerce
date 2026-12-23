@@ -332,7 +332,8 @@ stands in a quarantine area.
 Stock the business does not have is not bought: **production orders** the Production Coordinator draws up and sends
 (`ProductionOrderService`, `order/internal/service/`; DRAFT → SENT, no approval step since 2026-11-20, kltn-docs 17
 BR-23; `PENDING_APPROVAL` and `approved_*` are history) are printed at one workshop of the order's own warehouse
-(`workshop_id`, `receiving_warehouse_id`, ADR-0023), for what a delivery batch lacks after the stock held for it. While
+(`workshop_id`, `receiving_warehouse_id`, ADR-0023), for what a delivery batch lacks after the stock held for it, what
+its production orders still bring and what they brought that is not put away yet (`ProductionCartons`). While
 the warehouse has one workshop in use nothing is chosen: one production order per batch, all it lacks. With several, the
 coordinator names the workshop, the lines and the cartons (`WorkshopChoice`, 409 `WORKSHOP_CHOICE_REQUIRED`; the system
 suggests nothing, `WorkshopOptionsService` only shows facts) and a batch may take several production orders: what the

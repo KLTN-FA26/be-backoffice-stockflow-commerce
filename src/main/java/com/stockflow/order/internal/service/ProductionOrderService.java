@@ -793,8 +793,9 @@ public class ProductionOrderService {
 
     /**
      * How one line of a delivery batch's shortage is counted (17 §4.3 step 6), in cartons: what the batch needs, what is
-     * held for it at the shipping warehouse, what open production orders bring that counts for it - their own batch's
-     * cartons plus what earlier batches did not need, never more than the batch still lacks once held stock counts - and
+     * held for it at the shipping warehouse, what its production orders bring that counts for it - the cartons still to
+     * come and those received and not put away yet (held for nobody until they are, and printed all the same), their own
+     * batch's plus what earlier batches did not need, never more than the batch still lacks once held stock counts - and
      * what is left, so {@code lacking == needed - held - arriving}, never below zero.
      */
     public record LineShortage(int needed, int held, int arriving, int lacking) {
@@ -806,12 +807,23 @@ public class ProductionOrderService {
     }
 
     private Breakdown breakdown(Order order, List<DeliveryBatch> schedule, UUID excluding) {
-        return breakdown(schedule, excluding, productionOrders.ofSalesOrder(order.id().value()),
+        List<ProductionOrder> production = productionOrders.ofSalesOrder(order.id().value());
+        return breakdown(order, schedule, excluding, production, awaitingPutaway(production),
                 shippingWarehouses.coverage(order.id().value()));
     }
 
-    /** {@link #breakdown(Order, List, UUID)} from the order's production orders and coverage, already read. */
-    private static Breakdown breakdown(List<DeliveryBatch> schedule, UUID excluding, List<ProductionOrder> production,
+    /** The cartons these production orders brought that are not put away yet, by production order and SKU. */
+    private Map<UUID, Map<String, Integer>> awaitingPutaway(Collection<ProductionOrder> production) {
+        List<UUID> received = production.stream()
+                .filter(p -> p.lines().stream().anyMatch(line -> line.receivedCartons() > 0))
+                .map(ProductionOrder::id).toList();
+        return received.isEmpty() ? Map.of() : productionCartons.awaitingPutaway(received);
+    }
+
+    /** {@link #breakdown(Order, List, UUID)} from what is known of the order already read. */
+    private static Breakdown breakdown(Order order, List<DeliveryBatch> schedule, UUID excluding,
+                                       List<ProductionOrder> production,
+                                       Map<UUID, Map<String, Integer>> awaitingPutaway,
                                        ShippingWarehouseService.Coverage coverage) {
         Map<UUID, Integer> seqOf = new HashMap<>();
         schedule.forEach(b -> seqOf.put(b.id(), b.seq()));
@@ -823,8 +835,11 @@ public class ProductionOrderService {
                 continue;
             }
             Map<UUID, Integer> bySeq = coming.computeIfAbsent(seq, key -> new HashMap<>());
-            other.lines().forEach(line -> bySeq.merge(line.orderLineId(), other.outstandingCartons(line.orderLineId()),
-                    Integer::sum));
+            // Received at a warehouse the order has since left: stock never changes warehouse, so not this order's.
+            Map<String, Integer> inbound = Objects.equals(other.receivingWarehouseId(), order.shippingWarehouseId())
+                    ? awaitingPutaway.getOrDefault(other.id(), Map.of()) : Map.of();
+            other.lines().forEach(line -> bySeq.merge(line.orderLineId(), other.outstandingCartons(line.orderLineId())
+                    + inbound.getOrDefault(line.sku(), 0), Integer::sum));
         }
         return new Breakdown(count(coverage.batches(), coming), coverage);
     }
@@ -834,7 +849,7 @@ public class ProductionOrderService {
      * plus what earlier batches did not need; each batch takes what it still lacks once held stock counts, and the rest
      * goes on.
      *
-     * @param coming per batch number, per order line, the cartons open production orders of that batch still bring
+     * @param coming per batch number, per order line, the cartons production orders of that batch bring
      */
     static Map<Integer, Map<UUID, LineShortage>> count(List<ShippingWarehouseService.BatchCoverage> batches,
                                                        Map<Integer, Map<UUID, Integer>> coming) {
@@ -889,8 +904,9 @@ public class ProductionOrderService {
         Map<String, Integer> damaged = others.isEmpty() ? Map.of() : damagedWriteOffs.cartonsSince(
                 Set.copyOf(skuOf.values()), warehouses.find(card.makeUpWarehouseId()).orElseThrow().code(),
                 card.executedAt());
-        Map<String, Integer> inbound = others.isEmpty() ? Map.of()
-                : productionCartons.awaitingPutaway(others.stream().map(ProductionOrder::id).toList());
+        Map<String, Integer> inbound = new HashMap<>();
+        awaitingPutaway(others).values().forEach(bySku -> bySku.forEach((sku, cartons) -> inbound.merge(sku, cartons,
+                Integer::sum)));
         lacking.replaceAll((lineId, missing) -> {
             int made = -damaged.getOrDefault(skuOf.get(lineId), 0);
             int coming = inbound.getOrDefault(skuOf.get(lineId), 0);
@@ -1188,7 +1204,7 @@ public class ProductionOrderService {
 
     /**
      * Per delivery batch of the order's contract (by batch id), the cartons each line still lacks once held stock and
-     * every open production order are counted - what a production order would be drawn up for (4A-7: the batches the
+     * what every production order brings are counted - what a production order would be drawn up for (4A-7: the batches the
      * production schedule lists as short, and PO_NEEDED). Empty for an order with no contract. Not scoped: the caller
      * decides who sees which order.
      */
@@ -1238,13 +1254,15 @@ public class ProductionOrderService {
         List<Order> counted = orders.findAllForReading(live.keySet()).stream().filter(Order::paidByContract).toList();
         List<UUID> ids = counted.stream().map(o -> o.id().value()).toList();
         Map<UUID, List<ProductionOrder>> production = productionOrders.ofSalesOrders(ids);
+        Map<UUID, Map<String, Integer>> awaitingPutaway = awaitingPutaway(production.values().stream()
+                .flatMap(List::stream).toList());
         Map<UUID, ShippingWarehouseService.Coverage> coverages = shippingWarehouses.coverages(counted, live);
         Map<UUID, Shortage> shortages = new HashMap<>();
         for (Order order : counted) {
             UUID id = order.id().value();
             SalesContract contract = live.get(id);
-            shortages.put(id, shortageOf(order, contract, breakdown(contract.schedule(), null,
-                    production.getOrDefault(id, List.of()), coverages.get(id))));
+            shortages.put(id, shortageOf(order, contract, breakdown(order, contract.schedule(), null,
+                    production.getOrDefault(id, List.of()), awaitingPutaway, coverages.get(id))));
         }
         return shortages;
     }

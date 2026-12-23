@@ -47,10 +47,10 @@ import java.util.stream.Collectors;
  * template's print areas and colour mode (and, for a bag, its flat sheet and folds), the layout's and the print file's
  * checksums and when it was approved - rather than drawn by the customer.
  *
- * <p>An internal order to production ("lệnh sản xuất"), so it carries the company's head and no Quốc hiệu, no price,
- * and three places to sign - who drew it up, the workshop, who approved - as such an order does on a shop floor. The
- * print areas are a table: a template may have many, and a table carries on over pages where the single page this
- * sheet once was let them run off the paper.</p>
+ * <p>An internal paper for the shop floor ("hướng dẫn sản xuất", kltn-docs 12 §4.5; the production order is another
+ * document), so it carries the company's head and no Quốc hiệu, no price, and three places to sign - who drew it up,
+ * the workshop, who approved. The print areas are a table: a template may have many, and a table carries on over pages
+ * where the single page this sheet once was let them run off the paper.</p>
  *
  * <p>Vietnamese, as the printer reads it; the words are the {@code design.instruction.*} keys of the bundle, the
  * layout the kit's ({@link BusinessDocument}) with its embedded serif, which draws every Vietnamese letter.</p>

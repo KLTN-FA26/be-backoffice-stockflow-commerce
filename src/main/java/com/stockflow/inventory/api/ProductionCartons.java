@@ -11,8 +11,8 @@ import java.util.UUID;
 public interface ProductionCartons {
 
     /**
-     * Per SKU, the cartons of the lots of {@code productionOrderIds} received and not put away yet ({@code INBOUND});
-     * a SKU with none is left out.
+     * Per production order and SKU, the cartons of its lots received and not put away yet ({@code INBOUND}); a
+     * production order or a SKU with none is left out.
      */
-    Map<String, Integer> awaitingPutaway(Collection<UUID> productionOrderIds);
+    Map<UUID, Map<String, Integer>> awaitingPutaway(Collection<UUID> productionOrderIds);
 }
