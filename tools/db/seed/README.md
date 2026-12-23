@@ -8,14 +8,22 @@ holds users, warehouses or customers.
 What it holds and what it leaves out is in the file's header. In short: the team's staff accounts, warehouses BDG and
 HNI drawn on the map as pallet warehouses (88 and 42 four-level shelves: an east-west block and a north-south block by
 the docks, single against the edges and back to back between, each faced by a forklift aisle; walls, six dock doors, a walled quarantine room, an office, a charging
-bay), 5 printable products, 40 customers with about 100 SKUs of their own, 6 producers, and 300
+bay), 5 printable products, 40 customers with about 100 SKUs of their own, 3 print workshops in the warehouses, and 300
 quotes. 271 of those became orders, spread over every stage from draft to delivered (186 delivered). Since
 2026-11-24 it also fills every other table a screen reads: e-invoices, returns, delivery outcomes, cycle counts and
 adjustments, trucks booked by hand, design studio, product attributes, chat, notifications and the audit log; since
 2026-11-28 (section 100) every customer has a Sales owner with history, and there are owner transfers, change
-requests, covers and leads, and contracts carry their signers, signing deadline and revision (207 of 245 tables; the
+requests, covers and leads, and contracts carry their signers, signing deadline and revision. Since 2026-12-23 every
+quote comes from a pricing request (requested in the design project, checked by the coordinator, costed by the
+Accountant), and section 110 adds each warehouse's own trucks and drivers, customer contacts, and pricing requests
+waiting at every step, one of them a draft quote waiting for the Sales Manager's price review (220 of 309 tables; the
 header says which are left empty and why). It holds no files and no events, so nothing is mailed when it
 loads. Stock is whole LPN cartons, and every size and weight is the carton's.
+
+Nothing in CI loads it, so it falls behind whenever a migration adds a rule: on 2026-12-23 it had not loaded since the
+quote-project rule of 2026-12-04. Before a reset, load it into a copy of an empty database migrated to the VPS's
+`IMAGE_TAG` (a `pg_dump` of the freshly migrated VPS database restored locally is the quickest way) and fix what it
+refuses.
 
 Sections 10-90 (between the `-- >>> sections 10-90` markers) were written one area at a time over the rows of
 sections 0-20, each in the order the application writes them; change one, then load the whole file into a freshly
