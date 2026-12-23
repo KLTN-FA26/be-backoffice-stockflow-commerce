@@ -197,7 +197,10 @@ public record OrderSummary(
         }
     }
 
-    /** How much of one line went out: in shipments not returned, delivered, and closed. */
+    /**
+     * How much of one line went out: in shipments not returned (a carton a make-up delivery carries again counts there
+     * only), received by the customer (of a delivery with exceptions, the cartons received), and closed.
+     */
     public record LineProgress(UUID lineId, int shippedQuantity, int deliveredQuantity, int cancelledQuantity) {
     }
 
