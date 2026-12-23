@@ -259,6 +259,18 @@ screen rather than in a migration. A period is added, changed or removed only be
 its first day - one that has started is read only, so what was drawn at a day's rate keeps it; two periods of a class
 never share a day (checked first by the service, `ex_tax_rate_period_overlap` decides a race). Nothing caches the rates.
 
+**The plate price list is the Sales Manager's** (owner 23/12/2026, `PlatePriceService`, `/api/v1/plate-prices`,
+`sales-plate-prices`, V20270422000530-550): the price of ONE plate by print method, optionally by print product type
+(the type's row wins over the general one). Nobody types a plate's cost at a design approval or a remake: a set is born
+at price x plates (`PlatePricing.atBirth`), or with no cost when the list has none - nothing is refused, the Sales
+Managers are told (`PlatePriceMissing`) and its quote waits (`PLATE_COST_MISSING`). Saving a price moves only the sets
+nobody pays yet (`PlateSet.waitsForPrice` / `followsPriceList`); a set corrected by hand leaves the list; a quote sent
+keeps the plates and prices it was sent with. Everything after the save runs after its commit, each step in its own
+transaction, because a birth takes the locks the other way round: `PlatePriceSaved` -> `takePrice` (plate locks) ->
+`PlateCostsChanged` -> `followPlateCosts` (draft quotes' rows, nothing after them), which adds or moves the plate fee of
+a draft and its version. Sales read the plate work (what is made, how many, at what price: `PlateWorks`) on the pricing
+request, the quote and its price review.
+
 ### Holding an order's stock — what still justifies the single transaction
 
 When the coordinator (or the system, from the quote) chooses the shipping warehouse, `ShippingWarehouseService.choose` holds the order's stock there, one
