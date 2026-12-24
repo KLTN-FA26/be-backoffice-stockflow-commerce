@@ -47,7 +47,8 @@ outdated, as a file rendered on another template version is. There is no `rules_
 **4. Colours are counted over the whole design.** One set of plates or screens prints the whole cup, so the count is
 the number of inks the whole layout needs, not per side. The inks are the layout document's `print.inks` list; the
 server checks every element colour against it and analyses stored images itself (`DesignImageAnalysisService`,
-`InkCheck`) rather than trusting the browser's count. The approved snapshot freezes method, layout, the colour and
+`LayoutInks`) rather than trusting the browser's count: a colour measured in an image is counted whether the layout
+lists it or not (2026-12-24; until then a differing reading was only a review flag). The approved snapshot freezes method, layout, the colour and
 plate counts the coordinator confirmed, and the effective rule as JSON (`design_snapshot.print_rule`).
 
 **5. Three levels of finding.** `LayoutPreflight` grades each finding `BLOCK`, `REVIEW` or `NOTE`. What the machine

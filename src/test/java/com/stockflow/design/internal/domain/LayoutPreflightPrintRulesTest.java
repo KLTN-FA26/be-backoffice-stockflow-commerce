@@ -546,59 +546,20 @@ class LayoutPreflightPrintRulesTest {
         return new ImageAnalysis(ImageAnalysis.Format.PNG, ImageAnalysis.Outcome.ANALYSED,
                 ImageAnalysis.UnsureReason.NONE, 1200, 1200, colours,
                 List.of("#1A1A1A", "#FF0000", "#00FF00", "#0000FF").subList(0, Math.min(colours, 4)), tone, false,
-                false);
-    }
-
-    private static LayoutPreflight.ImageReadings reading(String asset, InkCheck check, ImageAnalysis analysis) {
-        return new LayoutPreflight.ImageReadings(Map.of(asset, new LayoutPreflight.ImageReading(analysis, check)), 0);
-    }
-
-    @Test
-    void anImageThatMeasuresMoreInksThanDeclaredGoesToReviewWithTheMeasuredValues() {
-        ImageAnalysis four = measured(4, ImageTone.FLAT);
-        InkCheck check = InkCheck.judge(List.of("#1A1A1A"), ImageTone.FLAT, four);
-        Object document = cleanCup(print("ONE_SIDE", false, ink("#1A1A1A")));
-
-        LayoutPreflight.Result result = assess(document, cup(PET), new Rule().build(), reading(LOGO, check, four));
-
-        Issue uncertain = only(result, "COLOR_COUNT_UNCERTAIN");
-        assertThat(uncertain.level()).isEqualTo(Level.REVIEW);
-        assertThat(uncertain.elementId()).isEqualTo("logo");
-        assertThat(uncertain.values()).containsEntry("verdict", "SUSPECT").containsEntry("cause",
-                "FEWER_INKS_DECLARED").containsEntry("declaredInks", 1).containsEntry("measuredInks", 4)
-                .containsEntry("measuredTone", "FLAT").containsEntry("estimated", 4).containsEntry("limit", 3)
-                .containsKey("measuredColours");
-        assertThat(result.blocked()).isFalse();
-        // The count stays the ink list's: the browser and the server count the same entries.
-        assertThat(result.countedColours()).isEqualTo(1);
-    }
-
-    @Test
-    void anImageTheServerCannotTellIsANoteUnlessTheEstimateReachesTheLimit() {
-        ImageAnalysis unreadable = ImageAnalysis.unsure(ImageAnalysis.Format.OTHER,
-                ImageAnalysis.UnsureReason.UNSUPPORTED_FORMAT);
-        InkCheck check = InkCheck.judge(List.of("#1A1A1A"), ImageTone.FLAT, unreadable);
-
-        Issue note = only(assess(cleanCup(print("ONE_SIDE", false, ink("#1A1A1A"))), cup(PET), new Rule().build(),
-                reading(LOGO, check, unreadable)), "COLOR_COUNT_UNCERTAIN");
-        assertThat(note.level()).isEqualTo(Level.NOTE);
-        assertThat(note.values()).containsEntry("verdict", "UNSURE").containsEntry("reason", "UNSUPPORTED_FORMAT");
-
-        String atLimit = print("ONE_SIDE", false, ink("#1A1A1A"), ink("#FF0000"), ink("#00FF00"));
-        assertThat(only(assess(cleanCup(atLimit), cup(PET), new Rule().build(), reading(LOGO, check, unreadable)),
-                "COLOR_COUNT_UNCERTAIN").level()).isEqualTo(Level.REVIEW);
+                false, false);
     }
 
     @Test
     void theSameImagePlacedTwiceIsFlaggedOnceAndImagesNotReadAreFlagged() {
-        ImageAnalysis four = measured(4, ImageTone.FLAT);
-        InkCheck check = InkCheck.judge(List.of("#1A1A1A"), ImageTone.FLAT, four);
+        LayoutPreflight.ImageReadings estimate = new LayoutPreflight.ImageReadings(
+                Map.of(LOGO, measured(2, ImageTone.UNSURE)), 0);
         String second = image("again", LOGO, mid(PET) + 10, middleV(PET), 10, "flat", "\"#1A1A1A\"");
         Object twice = doc(print("ONE_SIDE", false, ink("#1A1A1A")), "BODY", NONE,
                 logo(mid(PET) - 10, middleV(PET), 10), second);
 
-        assertThat(rules(assess(twice, cup(PET), new Rule().build(), reading(LOGO, check, four))))
-                .containsExactly("COLOR_COUNT_UNCERTAIN");
+        LayoutPreflight.Result result = assess(twice, cup(PET), new Rule().build(), estimate);
+        assertThat(rules(result)).containsExactly("COLOR_COUNT_UNCERTAIN");
+        assertThat(only(result, "COLOR_COUNT_UNCERTAIN").elementId()).isEqualTo("logo");
 
         LayoutPreflight.ImageReadings skipped = new LayoutPreflight.ImageReadings(Map.of(), 3);
         Issue unread = only(assess(cleanCup(print("ONE_SIDE", false, ink("#1A1A1A"))), cup(PET), new Rule().build(),

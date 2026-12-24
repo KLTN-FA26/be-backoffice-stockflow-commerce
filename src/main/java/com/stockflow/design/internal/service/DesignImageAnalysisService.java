@@ -19,8 +19,8 @@ import org.springframework.stereotype.Service;
 
 /**
  * The server's own coarse reading of a design image (KE-HOACH §10.1 V5, task 2.5): loads the stored file of a
- * {@code design_asset} and measures it with {@link ImageAnalyser}, so the studio's declared inks and tone can be
- * checked ({@code InkCheck}) rather than believed.
+ * {@code design_asset} and measures it with {@link ImageAnalyser}, so its colours are counted from the file and not
+ * from what a browser says of it ({@code LayoutInks}).
  *
  * <p>Deliberately not transactional: the asset row is read by the repository's own short transaction, and the file is
  * downloaded and analysed with no connection held - an analysis of a 50 MB image must not pin a database connection.

@@ -7,11 +7,11 @@ import java.util.Locale;
 
 /**
  * Measures a design image coarsely from its bytes (KE-HOACH §10.1 V5, task 2.5): the server's own reading of what the
- * studio declares, so a reviewer is pointed at the images where the two disagree. Plain JDK, no state, deterministic.
+ * studio declares, so a reviewer is pointed at the images where the two disagree. No state, deterministic.
  *
- * <p>The format is sniffed from the content - a PNG or JPEG signature, or markup whose root is {@code <svg>} - never
- * taken from a declared content type, which the client chose. PNG and JPEG go to {@link RasterAnalysis}, SVG to
- * {@link SvgColours}; anything else (a WebP, which the JDK does not decode, included) is
+ * <p>The format is sniffed from the content - a PNG, JPEG or WebP signature, or markup whose root is {@code <svg>} - never
+ * taken from a declared content type, which the client chose. PNG, JPEG and WebP go to {@link RasterAnalysis} (the
+ * WebP decoder is TwelveMonkeys' ImageIO plugin), SVG to {@link SvgColours}; anything else is
  * {@link UnsureReason#UNSUPPORTED_FORMAT}. Input beyond {@value #MAX_BYTES} bytes (the design-image upload limit), or an
  * SVG beyond {@value #MAX_SVG_BYTES}, is not read at all.</p>
  */
@@ -37,7 +37,7 @@ public final class ImageAnalyser {
             return ImageAnalysis.unsure(format, UnsureReason.TOO_LARGE);
         }
         return switch (format) {
-            case PNG, JPEG -> RasterAnalysis.analyse(content, format);
+            case PNG, JPEG, WEBP -> RasterAnalysis.analyse(content, format);
             case SVG -> SvgColours.analyse(content);
             case OTHER -> ImageAnalysis.unsure(format, UnsureReason.UNSUPPORTED_FORMAT);
         };
@@ -52,6 +52,10 @@ public final class ImageAnalyser {
         if (content.length >= 3 && (content[0] & 0xFF) == 0xFF && (content[1] & 0xFF) == 0xD8
                 && (content[2] & 0xFF) == 0xFF) {
             return Format.JPEG;
+        }
+        if (content.length >= 12 && content[0] == 'R' && content[1] == 'I' && content[2] == 'F' && content[3] == 'F'
+                && content[8] == 'W' && content[9] == 'E' && content[10] == 'B' && content[11] == 'P') {
+            return Format.WEBP;
         }
         String head = new String(content, 0, Math.min(content.length, SNIFF_BYTES), StandardCharsets.UTF_8)
                 .replace("﻿", "").stripLeading().toLowerCase(Locale.ROOT);

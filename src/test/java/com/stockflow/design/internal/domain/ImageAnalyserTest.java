@@ -11,6 +11,9 @@ import java.awt.RenderingHints;
 import java.awt.geom.Ellipse2D;
 import java.awt.geom.QuadCurve2D;
 import java.awt.image.BufferedImage;
+import java.awt.image.DataBuffer;
+import java.awt.image.Raster;
+import java.awt.image.WritableRaster;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -20,6 +23,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Iterator;
 import java.util.Random;
 import java.util.function.Consumer;
@@ -45,6 +49,34 @@ class ImageAnalyserTest {
     private static final Color RED = new Color(0xD8, 0x2C, 0x35);
     private static final Color NAVY = new Color(0x1B, 0x2A, 0x6B);
 
+    private static final String WEBP_LOSSLESS = "UklGRvIBAABXRUJQVlA4TOUBAAAvV8KVAM/BoJEkRZf3rxEtME49iWDQSJKi8+/ppZAH/oUrBm0jORr+0I7J"
+                    + "6QCUL+P5rwPu8QEiXUDs8cksyOSIz9XAHp+Cq+mPBQgoqNfpzB+RWZms7wMIIAoMiH5fzvoBkQmc9UsznBuY"
+                    + "nF0FxPa/fqfBVVUtAyA5kqRIqmFmZmbuHqj9/99mOrW3WPCI/k+Aw//4H//jf/yP//E//sf/+B//43/8j//x"
+                    + "P/7H//gf/+N//I//8T/+x//4H//jf/yP//E//sf/+B//43/8j//x//+Av741/sN/+A//4T/8h//wH2v4v2u6"
+                    + "Nd1cns/LZtJMKUlpHvo3w1lRRRL9l//w2YtLSHHvI1zlBKR68ZEeK/JRvPiIj1nxiO985NuEdvS9YVs6Si+L"
+                    + "W1Y55t50IBzp0CZI6UbLGzd0Y2o11o2N1Uo3rlZn3XhY3X8fuVqddWNjtdKNidVIN5pWNd1IBjZBUjfczGbi"
+                    + "hLP4tHgUlMP1LLpOOuOr6JYx7XDZQ1SnvFPPyjGaQ9npZ2YRxTLrFDTWDj55dGJORLOD4J1gXHBCmmyM1ufH"
+                    + "47we1pMO/+N//I//8T/+x//4H//jf/yP//E//sf/+B//43/8j//xP/7H//gf/+N//I//8T/+x//4H//j/1/b"
+                    + "AQA=";
+    private static final String WEBP_LOSSY = "UklGRjQEAABXRUJQVlA4ICgEAABQWQCdASpYAlgCPrVarVCnJiSioJnoAOAWiWlu4XdhHe7z3O29556yi8h1"
+                    + "c02eQEnwRsQVHPbEXiCo57Yi8QVHPbEXiCo57Yi8QVHPbEXiCo57Yi8QVHPbEXiCo57Yi8QVHPbEXiCo57Yi"
+                    + "8QVHPbEXiCo57Yi8QVHPbEXiCo57Yi8QVHPbEXiCo57Yi8QVHPbEXiCo57Yi8QVHPbEXiCo57Yi8QVHPbEXi"
+                    + "Co57Yi8QVHPbEXiCo57Yi8QVHPbEXiCo57Yi8QVHPbEXiCo57Yi8QVHPbEXiCo57Yi8QVHPbEXiCo57Yi8QV"
+                    + "HPbEXiCo57Yi8QVHPbEXiCo57Yi8QVHPbEXiCo57Yi8QVHPbEXiCo57Yi8QVHPbEXiCo57Yi8QVHPbEXiCo5"
+                    + "7Yi8QVHPbEXiCo57Yi8QVHPbEXiCo5RgB++PnnzoREcDbYi8QVHPbEXiCo57WjsT7qeHAuvL89sReIKjntiL"
+                    + "xBT1YuoWPyNIy8vz2xF4gqOe2IvEAnZI2D4cC68vz2xF4gqOe2IvEFPQCYwj4wDVkXRfR1jwVWExKM22IvEF"
+                    + "Rz2xF4gqOe2MH980gAJHGlqZfiCo57Yi8QVHPbEXiCo5RJjZnIGkKGcF2yXDoBxF4gqOe2IvEFRz2xF4gru+"
+                    + "u6s5yCNiCo57Yi8QVHPbEXiCo57Yi8QVHPbEXiCo57Yi8QVHPbEXiCo57Yi8QVHPbEXiCo57Yi8QVHPbEXiC"
+                    + "o57Yi8QVHPbEXiCo57Yi8QVHPbEXiCo57Yi8QVHPbEXiCo57Yi8QVHPbEXiCo57Yi8QVHPbEXiCo57Yi8QVH"
+                    + "PbEXiCo57Yi8QVHPbEXiCo57Yi8QVHPbEXiCo57Yi8QVHPbEXiCo57Yi8QVHPbEXiCo57Yi8QVHPbEXiCo57"
+                    + "Yi8QVHPbEXiCo57Yi8QVHPbEXiCo57Yi8QVHPbEXiCo57Yi8QVHPbEXiCo57Yi8QTYAA/v/MsnHGAAAAAAAA"
+                    + "AAAAAAAAAABR+FJgu2/xHRrtfcbynvMtKjnfAcIAeIQ/C/fIWO/yqKBmU/20E/jn9PB87N6yqaH0wVpfVS19"
+                    + "Hk/DKkpG7Ba8s6ANzj26Le40FJqF7jkCYk++ZvWPTbmc06xh/wsxPp6/Tm6+ZH3jfGW/CF7CezM9Og9P/t7L"
+                    + "Tsp9cGbng0ULMAQngww4aqXdEGu3ShyFIFf+QoF+rf/8sfp/qNf5tTwTQc/36+M7SaPtDqSDJ5H8xvicZi1m"
+                    + "Rord3/gfU8zsc7JTI/U7uizFK8X3GD77tkqq/WtXZhcqDv9h0IBofaSifHnN2XCs4oFkoPdITPKMY8Nz5QkT"
+                    + "G6x4KiyqycRimJKQpNK6MtmDCU4P8LKfGW7SWQUCwP3BliAsaCIl6wvMQ5miJOzuuwSqN+abZDR45YEAAAAA"
+                    + "AAAAAAAAAAAAAAAAAA==";
+
     // ----- raster: flat, anti-aliased, continuous -----------------------------------------------------------------
 
     @Test
@@ -64,8 +96,9 @@ class ImageAnalyserTest {
         assertThat(analysis.heightPx()).isEqualTo(600);
         assertThat(analysis.tone()).isEqualTo(ImageTone.FLAT);
         assertThat(analysis.colourCount()).isEqualTo(2);
-        assertThat(analysis.dominantColours()).containsExactly("#FFFFFF", "#D82C35");
+        assertThat(analysis.dominantColours()).containsExactlyInAnyOrder("#FFFFFF", "#D82C35");
         assertThat(analysis.nearWhite()).isTrue();
+        assertThat(analysis.whiteBackground()).isTrue();
         assertThat(analysis.transparent()).isFalse();
     }
 
@@ -190,6 +223,159 @@ class ImageAnalyserTest {
         assertThat(analysis.colourCount()).isEqualTo(2);
     }
 
+    // ----- a small subject on a large ground ------------------------------------------------------------------------
+
+    /** A logo a hundredth of its sheet: every colour of it is under 1 % of the image, and each is a plate. */
+    @Test
+    void aSmallLogoOnALargeWhiteSheetHasAllItsColours() {
+        for (int size : new int[] {600, 240, 120, 60}) {
+            ImageAnalysis analysis = ImageAnalyser.analyse(png(1200, 1200, BufferedImage.TYPE_INT_RGB,
+                    g -> smallLogo(g, size, Color.WHITE)));
+
+            assertThat(analysis.dominantColours()).as(size + " px").containsExactlyInAnyOrder("#FFFFFF", "#D82C35",
+                    "#1B2A6B", "#1F8A4C");
+            assertThat(analysis.tone()).isEqualTo(ImageTone.FLAT);
+            assertThat(analysis.whiteBackground()).isTrue();
+        }
+    }
+
+    @Test
+    void theSameLogoSavedAsAPoorJpegHasNoMoreColours() {
+        for (float quality : new float[] {0.9f, 0.7f, 0.5f, 0.3f}) {
+            BufferedImage image = new BufferedImage(1200, 1200, BufferedImage.TYPE_INT_RGB);
+            Graphics2D g = image.createGraphics();
+            smallLogo(g, 300, Color.WHITE);
+            g.dispose();
+
+            ImageAnalysis analysis = ImageAnalyser.analyse(jpeg(image, quality));
+
+            assertThat(analysis.colourCount()).as("quality " + quality).isEqualTo(4);
+            // Heavy compression may leave the tone open ("an estimate"); it must not make a photo of a logo.
+            assertThat(analysis.tone()).isNotEqualTo(ImageTone.CONTINUOUS);
+        }
+    }
+
+    @Test
+    void aGroundOfAnotherColourIsAnInkAndNotWhite() {
+        ImageAnalysis analysis = ImageAnalyser.analyse(png(1200, 1200, BufferedImage.TYPE_INT_RGB,
+                g -> smallLogo(g, 120, new Color(0xF2, 0xB7, 0x05))));
+
+        assertThat(analysis.dominantColours()).containsExactlyInAnyOrder("#F2B705", "#D82C35", "#1B2A6B", "#1F8A4C");
+        assertThat(analysis.whiteBackground()).isFalse();
+        assertThat(analysis.nearWhite()).isFalse();
+    }
+
+    /** White type inside a red shape on a transparent canvas: white is one of the inks, and there is no white ground. */
+    @Test
+    void whiteInsideATransparentLogoIsAnInkButNoGround() {
+        ImageAnalysis analysis = ImageAnalyser.analyse(png(1200, 1200, BufferedImage.TYPE_INT_ARGB, g -> {
+            g.setColor(RED);
+            g.fillRect(500, 500, 200, 200);
+            g.setColor(Color.WHITE);
+            g.fillRect(560, 560, 80, 12);
+        }));
+
+        assertThat(analysis.dominantColours()).containsExactly("#D82C35", "#FFFFFF");
+        assertThat(analysis.transparent()).isTrue();
+        assertThat(analysis.nearWhite()).isTrue();
+        assertThat(analysis.whiteBackground()).isFalse();
+    }
+
+    @Test
+    void aBlankWhiteImageIsOneWhite() {
+        ImageAnalysis analysis = ImageAnalyser.analyse(png(1200, 1200, BufferedImage.TYPE_INT_RGB, g -> {
+            g.setColor(Color.WHITE);
+            g.fillRect(0, 0, 1200, 1200);
+        }));
+
+        assertThat(analysis.dominantColours()).containsExactly("#FFFFFF");
+        assertThat(analysis.tone()).isEqualTo(ImageTone.FLAT);
+    }
+
+    /** Close up a gradient's steps are finer than from afar: it must stay one however little of the sheet it fills. */
+    @Test
+    void aSmallGradientOnAWhiteSheetIsContinuous() {
+        for (int size : new int[] {900, 400, 200}) {
+            ImageAnalysis analysis = ImageAnalyser.analyse(png(1200, 1200, BufferedImage.TYPE_INT_RGB, g -> {
+                g.setColor(Color.WHITE);
+                g.fillRect(0, 0, 1200, 1200);
+                int at = (1200 - size) / 2;
+                g.setPaint(new GradientPaint(at, at, RED, at + size, at + size, NAVY));
+                g.fill(new Ellipse2D.Double(at, at, size, size));
+            }));
+
+            assertThat(analysis.tone()).as(size + " px").isEqualTo(ImageTone.CONTINUOUS);
+        }
+    }
+
+    /** No method prints more than twelve inks: such an image prints as a picture or not at all. */
+    @Test
+    void moreFlatColoursThanAnyMethodPrintsIsContinuous() {
+        ImageAnalysis analysis = ImageAnalyser.analyse(png(1200, 300, BufferedImage.TYPE_INT_RGB, g -> {
+            for (int i = 0; i < 15; i++) {
+                g.setColor(new Color(i % 3 * 120, i / 3 % 3 * 120, i / 9 * 120));
+                g.fillRect(i * 80, 0, 80, 300);
+            }
+        }));
+
+        assertThat(analysis.tone()).isEqualTo(ImageTone.CONTINUOUS);
+    }
+
+    // ----- other encodings -----------------------------------------------------------------------------------------
+
+    /** The small red and navy logo on white of the tests above, 600 px, as sharp writes it: lossless, then quality 60. */
+    @Test
+    void aWebpIsReadLikeAnyOtherImage() {
+        for (String file : new String[] {WEBP_LOSSLESS, WEBP_LOSSY}) {
+            ImageAnalysis analysis = ImageAnalyser.analyse(Base64.getDecoder().decode(file));
+
+            assertThat(analysis.format()).isEqualTo(Format.WEBP);
+            assertThat(analysis.widthPx()).isEqualTo(600);
+            assertThat(analysis.colourCount()).isEqualTo(3);
+            assertThat(analysis.tone()).isEqualTo(ImageTone.FLAT);
+            assertThat(analysis.whiteBackground()).isTrue();
+        }
+    }
+
+    /** A mid grey is what the browser shows, not the paler one Java's conversion from linear light makes of it. */
+    @Test
+    void aGreyscaleImageKeepsItsGrey() {
+        ImageAnalysis analysis = ImageAnalyser.analyse(greyPng(400, 0x60));
+
+        assertThat(analysis.dominantColours()).containsExactly("#606060");
+    }
+
+    /** As Adobe's programs and the print trade write it: an Adobe marker, and the inks stored inverted. */
+    @Test
+    void aCmykJpegIsReadByItsInks() throws IOException {
+        WritableRaster inks = Raster.createInterleavedRaster(DataBuffer.TYPE_BYTE, 400, 400, 4, null);
+        for (int y = 0; y < 400; y++) {
+            for (int x = 0; x < 400; x++) {
+                // Full magenta and yellow on the left, half black on the right.
+                inks.setPixel(x, y, x < 200 ? new int[] {255, 0, 0, 255}
+                        : new int[] {255, 255, 255, 127});
+            }
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ImageWriter writer = ImageIO.getImageWritersByFormatName("jpeg").next();
+        try (var stream = new MemoryCacheImageOutputStream(out)) {
+            writer.setOutput(stream);
+            writer.write(null, new IIOImage(inks, null, null), null);
+        } finally {
+            writer.dispose();
+        }
+
+        byte[] plain = out.toByteArray();
+        byte[] adobe = {(byte) 0xFF, (byte) 0xEE, 0, 14, 'A', 'd', 'o', 'b', 'e', 0, 100, 0, 0, 0, 0, 0};
+        byte[] jpeg = ByteBuffer.allocate(plain.length + adobe.length).put(plain, 0, 2).put(adobe)
+                .put(plain, 2, plain.length - 2).array();
+
+        ImageAnalysis analysis = ImageAnalyser.analyse(jpeg);
+
+        assertThat(analysis.colourCount()).isEqualTo(2);
+        assertThat(analysis.dominantColours()).allMatch(hex -> close(hex, "#FF0000") || close(hex, "#7F7F7F"));
+    }
+
     // ----- transparency, white -------------------------------------------------------------------------------------
 
     @Test
@@ -284,7 +470,7 @@ class ImageAnalyserTest {
         byte[] webp = "RIFF\0\0\0\0WEBPVP8 ".getBytes(StandardCharsets.ISO_8859_1);
 
         assertThat(ImageAnalyser.analyse(truncated).reason()).isEqualTo(UnsureReason.UNREADABLE);
-        assertThat(ImageAnalyser.analyse(webp).reason()).isEqualTo(UnsureReason.UNSUPPORTED_FORMAT);
+        assertThat(ImageAnalyser.analyse(webp).reason()).isEqualTo(UnsureReason.UNREADABLE);
         assertThat(ImageAnalyser.analyse("hello".getBytes(StandardCharsets.UTF_8)).reason())
                 .isEqualTo(UnsureReason.UNSUPPORTED_FORMAT);
         assertThat(ImageAnalyser.analyse(new byte[0]).reason()).isEqualTo(UnsureReason.UNREADABLE);
@@ -418,6 +604,32 @@ class ImageAnalyserTest {
     }
 
     // ----- helpers -------------------------------------------------------------------------------------------------
+
+    /** Three flat colours, {@code size} px across, in the middle of a 1200 px sheet of {@code ground}. */
+    private static void smallLogo(Graphics2D g, int size, Color ground) {
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        g.setColor(ground);
+        g.fillRect(0, 0, 1200, 1200);
+        double at = (1200 - size) / 2.0;
+        g.setColor(RED);
+        g.fill(new Ellipse2D.Double(at, at, size, size));
+        g.setColor(NAVY);
+        g.fill(new Ellipse2D.Double(at + size * 0.2, at + size * 0.2, size * 0.35, size * 0.35));
+        g.setColor(new Color(0x1F, 0x8A, 0x4C));
+        g.fill(new Ellipse2D.Double(at + size * 0.5, at + size * 0.55, size * 0.3, size * 0.3));
+    }
+
+    private static boolean close(String hex, String wanted) {
+        return HexColour.parse(hex).orElseThrow().distance(HexColour.parse(wanted).orElseThrow()) <= 12;
+    }
+
+    private static byte[] greyPng(int side, int level) {
+        BufferedImage image = new BufferedImage(side, side, BufferedImage.TYPE_BYTE_GRAY);
+        for (int i = 0; i < side * side; i++) {
+            image.getRaster().setSample(i % side, i / side, 0, level);
+        }
+        return write(image, "png");
+    }
 
     private static int clamp(int v) {
         return Math.max(0, Math.min(255, v));

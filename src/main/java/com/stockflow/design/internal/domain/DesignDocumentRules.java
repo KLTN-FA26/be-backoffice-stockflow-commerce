@@ -24,7 +24,7 @@ import java.util.Set;
  *       a background colour or a pattern's two colours) is one of those inks; each image element declares the inks it
  *       uses ({@code inks}, each one of the list) and its {@code tone}. The ink list is the source of the colour
  *       count, so the browser and the server count the same entries (V5); what the browser says of an image is
- *       measured again at submission ({@code InkCheck}).</li>
+ *       measured again at submission ({@link LayoutInks}).</li>
  * </ul>
  *
  * <p>A {@code shape} element and a pattern background with a {@code drawing} are painted from the document's own
