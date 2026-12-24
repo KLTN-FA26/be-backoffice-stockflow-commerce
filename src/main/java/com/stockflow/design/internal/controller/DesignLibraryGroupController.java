@@ -28,7 +28,7 @@ import org.springframework.web.bind.annotation.RestController;
 /** The groups of the design library (kltn-docs 12 §4.13). Handlers are public so the permission proxy advises them. */
 @RestController
 @RequestMapping("/api/v1/design-library-groups")
-@Tag(name = "Design library groups", description = "The headings the studio's backgrounds and elements are under")
+@Tag(name = "Design library groups", description = "The headings the studio's backgrounds, elements and text templates are under")
 class DesignLibraryGroupController {
 
     private final DesignLibraryGroupService groups;

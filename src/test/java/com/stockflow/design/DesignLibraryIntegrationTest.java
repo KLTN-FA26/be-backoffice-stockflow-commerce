@@ -214,6 +214,19 @@ class DesignLibraryIntegrationTest {
     }
 
     @Test
+    @DisplayName("A text template is no item: every item route refuses the kind")
+    void refusesTextTemplates() throws Exception {
+        for (var request : List.of(get(ITEMS).param("kind", "TEXT"),
+                multipart(ITEMS + "/readings").file(file(svg("#000000"))).param("kind", "TEXT"),
+                creation("TEXT", group("TEXT", "Khuyến mãi"), "Chữ", svg("#000000")))) {
+            JsonNode refused = call("SALES_MANAGER", request, 400);
+            assertThat(refused.path("errorCode").asText()).isEqualTo("VALIDATION_FAILED");
+            assertThat(refused.path("fieldErrors").get(0).path("field").asText()).isEqualTo("kind");
+        }
+        call("CUSTOMER", get(ITEMS + "/studio").param("kind", "TEXT"), 400);
+    }
+
+    @Test
     @DisplayName("An upload is read, stored and hidden; its file downloads again under its own name")
     void createsAnItem() throws Exception {
         byte[] content = svg("#1F4D3A", "#FF0000");

@@ -33,4 +33,8 @@ public interface DesignLibraryGroupJpaRepository extends BaseJpaRepository<Desig
             select i.group.id, count(i) from DesignLibraryItemJpaEntity i where i.kind = :kind group by i.group.id
             """)
     List<Object[]> itemCounts(@Param("kind") LibraryKind kind);
+
+    /** Group id → how many text templates it holds, hidden ones included; a group with none is absent. */
+    @Query("select t.group.id, count(t) from DesignLibraryTextJpaEntity t group by t.group.id")
+    List<Object[]> textCounts();
 }

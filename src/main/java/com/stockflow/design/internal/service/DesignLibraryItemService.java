@@ -26,10 +26,8 @@ import com.stockflow.design.internal.repository.DesignLibraryItemJpaRepository;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.text.Normalizer;
 import java.time.Instant;
 import java.util.List;
-import java.util.Locale;
 import java.util.UUID;
 import java.util.function.Function;
 import org.slf4j.Logger;
@@ -96,18 +94,21 @@ public class DesignLibraryItemService {
     /** What an upload would become, without keeping anything. */
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public SvgDrawingReader.Reading read(LibraryKind kind, FileUpload upload) {
+        requireDrawn(kind);
         return SvgDrawingReader.read(bytes(upload), kind);
     }
 
     @Transactional(readOnly = true)
     public Page<ItemView> search(Filter filter, Pageable page) {
+        requireDrawn(filter.kind());
         return items.search(filter.kind(), filter.groupId(), filter.status(), filter.colourCount(),
-                pattern(filter.q()), page).map(DesignLibraryItemService::view);
+                LibraryNames.pattern(filter.q()), page).map(DesignLibraryItemService::view);
     }
 
     /** The shown items of a kind, in the studio's order, each with its group. */
     @Transactional(readOnly = true)
     public List<ItemView> shown(LibraryKind kind) {
+        requireDrawn(kind);
         return items.shown(kind).stream().map(DesignLibraryItemService::view).toList();
     }
 
@@ -121,6 +122,7 @@ public class DesignLibraryItemService {
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public ItemView create(LibraryKind kind, String name, UUID groupId, Integer sortOrder,
                                              FileUpload upload) {
+        requireDrawn(kind);
         String wanted = LibraryNames.require(name, MAX_NAME);
         tx.executeWithoutResult(status -> {
             group(groupId, kind);
@@ -259,6 +261,15 @@ public class DesignLibraryItemService {
                 item.getLastModifiedAt() == null ? item.getCreatedAt() : item.getLastModifiedAt());
     }
 
+    /** A text template has no file and no outlines: {@link DesignLibraryTextService} keeps those. */
+    private static void requireDrawn(LibraryKind kind) {
+        if (!kind.isDrawn()) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Text templates are not library items",
+                    List.of(FieldError.localized("kind", "Text templates are not library items", "Kind",
+                            "refusal.designLibrary.kind"))).localized("refusal.designLibrary.kind");
+        }
+    }
+
     private void requireFree(LibraryKind kind, String name, UUID excluding) {
         if (items.nameTaken(kind, name, excluding)) {
             throw LibraryNames.taken(name);
@@ -266,11 +277,7 @@ public class DesignLibraryItemService {
     }
 
     private DesignLibraryGroupJpaEntity group(UUID id, LibraryKind kind) {
-        return (id == null ? java.util.Optional.<DesignLibraryGroupJpaEntity>empty() : groups.findById(id))
-                .filter(group -> group.getKind() == kind)
-                .orElseThrow(() -> new BusinessException(ErrorCode.DESIGN_LIBRARY_GROUP_NOT_FOUND,
-                        "No group " + id + " for " + kind, List.of(FieldError.localized("groupId", "No such group",
-                                "NotFound", "refusal.designLibrary.group"))).localized("refusal.designLibrary.group"));
+        return LibraryNames.group(groups, id, kind);
     }
 
     private DesignLibraryItemJpaEntity found(UUID id) {
@@ -296,15 +303,5 @@ public class DesignLibraryItemService {
                 }
             }
         });
-    }
-
-    /** "Cà phê" → {@code %ca phe%}, folded as {@code public.unaccent} folds the stored name. */
-    private static String pattern(String q) {
-        if (q == null || q.isBlank()) {
-            return null;
-        }
-        String folded = Normalizer.normalize(q.strip().toLowerCase(Locale.ROOT), Normalizer.Form.NFD)
-                .replaceAll("\\p{M}+", "").replace('đ', 'd');
-        return "%" + folded.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
     }
 }

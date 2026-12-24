@@ -76,7 +76,7 @@ public class DesignLibraryGroupService {
 
     private Map<UUID, Long> counts(LibraryKind kind) {
         Map<UUID, Long> counts = new HashMap<>();
-        for (Object[] row : groups.itemCounts(kind)) {
+        for (Object[] row : kind.isDrawn() ? groups.itemCounts(kind) : groups.textCounts()) {
             counts.put((UUID) row[0], (Long) row[1]);
         }
         return counts;

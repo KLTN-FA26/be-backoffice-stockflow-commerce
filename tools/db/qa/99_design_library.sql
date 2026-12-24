@@ -77,5 +77,28 @@ SELECT pg_temp.expect_fail('DL13 deleting a group that holds an item',
 SELECT pg_temp.expect_fail('DL14 a group named twice in its kind', $q$
     INSERT INTO design.design_library_group (id, kind, name, sort_order, version, created_at)
     VALUES (gen_random_uuid(), 'ELEMENT', 'qa HÌNH', 0, 0, NOW()) $q$);
+
+-- Text templates (V20270424000100; BR-28).
+SELECT pg_temp.expect_true('DL15 the five groups of texts',
+    (SELECT count(*) >= 5 FROM design.design_library_group WHERE kind = 'TEXT'));
+INSERT INTO design.design_library_group (id, kind, name, sort_order, version, created_at)
+VALUES (md5('qa:library:text')::uuid, 'TEXT', 'QA chữ', 0, 0, NOW());
+CREATE FUNCTION pg_temp.words(text_name TEXT, grp TEXT DEFAULT 'text', parts TEXT DEFAULT '[{"content":"A"}]',
+                              colours TEXT DEFAULT '["#111111"]', colour_count INT DEFAULT 1,
+                              fonts TEXT DEFAULT '{mali}', kind TEXT DEFAULT 'TEXT') RETURNS TEXT LANGUAGE sql AS $$
+    SELECT format($f$INSERT INTO design.design_library_text (id, kind, group_id, name, parts, colours, colour_count,
+                         font_codes, status, sort_order, version, created_at)
+                  VALUES (gen_random_uuid(), %L, %L, %L, %L, %L, %s, %L, 'ACTIVE', 0, 0, NOW())$f$,
+                  kind, md5('qa:library:' || grp)::uuid, text_name, parts, colours, colour_count, fonts)
+$$;
+SELECT pg_temp.expect_ok('DL16 a text in a group of texts', pg_temp.words('QA cảm ơn'));
+SELECT pg_temp.expect_fail('DL17 a text in an element group', pg_temp.words('QA lạc', 'element'));
+SELECT pg_temp.expect_fail('DL18 a text that calls itself an element', pg_temp.words('QA lạc', 'element',
+    kind => 'ELEMENT'));
+SELECT pg_temp.expect_fail('DL19 the same name in another case', pg_temp.words('QA CẢM ƠN'));
+SELECT pg_temp.expect_fail('DL20 no part', pg_temp.words('QA rỗng', parts => '[]'));
+SELECT pg_temp.expect_fail('DL21 seven colours', pg_temp.words('QA bảy màu',
+    colours => '["#1","#2","#3","#4","#5","#6","#7"]', colour_count => 7));
+SELECT pg_temp.expect_fail('DL22 no font', pg_temp.words('QA không phông', fonts => '{}'));
 ROLLBACK;
 \echo 'PASS 99_design_library'
