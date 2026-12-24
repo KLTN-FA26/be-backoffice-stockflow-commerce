@@ -21,6 +21,9 @@ import java.util.Set;
  *       of an ink already listed is that ink, unless one of the two is white and the other is not;</li>
  *   <li>a photo or a gradient brings no ink of its own, only the process colours ({@link PrintColours}) - and a white
  *       one when it has white areas;</li>
+ *   <li>under a method without white ink the white of an image is no ink: it is left bare, the stock showing through,
+ *       as printers do, and the studio tells the customer (settled 2026-12-24). A white text, drawing or background is
+ *       the design's own and stays an ink, which {@link PrintColours} refuses;</li>
  *   <li>an ink only a measured image claims, which the reading does not show, is dropped; one it shows keeps the name
  *       and the marks the customer gave it, except the white mark: its colour says that. Where a text or a drawing is
  *       of nearly that colour, the image is printed with its ink, whichever of the two was placed first; an ink the
@@ -37,8 +40,9 @@ record LayoutInks(PrintBlock block, boolean continuous) {
 
     private static final String WHITE = "#FFFFFF";
 
+    /** @param whiteInk whether the print method has white ink */
     static LayoutInks of(Object document, PrintBlock block, List<PlacedImage> images,
-                         Map<String, ImageAnalysis> readings) {
+                         Map<String, ImageAnalysis> readings, boolean whiteInk) {
         Set<String> claimed = new HashSet<>();
         Set<String> painted = paintedColours(document);
         Set<String> used = new HashSet<>(painted);
@@ -54,6 +58,9 @@ record LayoutInks(PrintBlock block, boolean continuous) {
             } else if (read && reading.nearWhite()) {
                 measured.add(WHITE);
             }
+        }
+        if (!whiteInk) {
+            measured.removeIf(hex -> HexColour.parse(hex).map(HexColour::nearWhite).orElse(false));
         }
         List<Ink> paints = block.inks().stream().filter(ink -> painted.contains(ink.hex())).toList();
         List<Ink> inks = new ArrayList<>();

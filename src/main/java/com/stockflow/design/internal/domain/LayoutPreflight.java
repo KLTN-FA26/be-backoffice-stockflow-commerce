@@ -194,7 +194,7 @@ public final class LayoutPreflight {
         PrintColours.Count count = null;
         if (block != null) {
             List<PlacedImage> images = placedImages(document);
-            LayoutInks inks = LayoutInks.of(document, block, images, readings.byAsset());
+            LayoutInks inks = LayoutInks.of(document, block, images, readings.byAsset(), rule.whiteInk());
             count = PrintColours.count(inks.block(), rule, template.material(), inks.continuous(), designIssues);
             if (readings.skipped() > 0) {
                 designIssues.add(new Issue("IMAGES_NOT_ANALYSED", Level.REVIEW, null, null, readings.skipped()
