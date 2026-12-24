@@ -16,7 +16,8 @@ import java.util.UUID;
  * extension, retirement - and the columns a set never changes are not updatable. {@code base_set_id} is updatable
  * for one move only: a set built on a base adopting that base's remake ({@link #adoptBase}; owner decision D3,
  * {@code tg_plate_set_base_adopted}); {@code based_on_set_id}, the set a remake replaces, never changes
- * (V20270420002800, SOAT-CODE-9 #2). {@code cost} is null while nobody entered it (a backfill; SOAT-CODE-8 #3).
+ * (V20270420002800, SOAT-CODE-9 #2). {@code cost} is null while the price list has no price for the set, and
+ * {@code unit_price} is set exactly while the cost came from that list.
  */
 @Entity
 @Table(name = "plate_set", schema = "ordering")
@@ -26,6 +27,7 @@ public class PlateSetJpaEntity extends BaseEntity {
     @Column(name = "plate_reuse", nullable = false, updatable = false, length = 16) private String plateReuse;
     @Column(name = "plate_count", nullable = false, updatable = false) private short plateCount;
     @Column(name = "cost", precision = 19, scale = 0) private BigDecimal cost;
+    @Column(name = "unit_price", precision = 19, scale = 0) private BigDecimal unitPrice;
     @Column(name = "cause", nullable = false, updatable = false, length = 24) private String cause;
     // Written at birth, and once more only when an order cancelled after the plates were made leaves the making to the
     // company (SOAT-CODE-14 M3, bearAfterCancellation; tg_plate_set_transition).
@@ -77,11 +79,12 @@ public class PlateSetJpaEntity extends BaseEntity {
 
     /** What a move of the set changed. */
     @SuppressWarnings("java:S107") // one argument per column a move changes
-    public void apply(String status, BigDecimal cost, UUID feeOrderId, String feeState, UUID holderWorkshopId,
-                      LocalDate madeOn, LocalDate extendedUntil, Long extendedUnits, String retiredKind,
+    public void apply(String status, BigDecimal cost, BigDecimal unitPrice, UUID feeOrderId, String feeState,
+                      UUID holderWorkshopId, LocalDate madeOn, LocalDate extendedUntil, Long extendedUnits, String retiredKind,
                       String retiredReason, UUID retiredBy, Instant retiredAt) {
         this.status = status;
         this.cost = cost;
+        this.unitPrice = unitPrice;
         this.feeOrderId = feeOrderId;
         this.feeState = feeState;
         this.holderWorkshopId = holderWorkshopId;
@@ -125,6 +128,7 @@ public class PlateSetJpaEntity extends BaseEntity {
     public String getPlateReuse() { return plateReuse; }
     public int getPlateCount() { return plateCount; }
     public BigDecimal getCost() { return cost; }
+    public BigDecimal getUnitPrice() { return unitPrice; }
     public String getCause() { return cause; }
     public boolean isCompanyBorne() { return companyBorne; }
     public UUID getFeeOrderId() { return feeOrderId; }

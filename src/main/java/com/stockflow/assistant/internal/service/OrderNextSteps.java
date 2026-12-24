@@ -125,7 +125,9 @@ public class OrderNextSteps {
             case "STOCK_NOT_HELD" -> step(reason, WaitingOn.PRODUCTION, "stockNotHeld", orderPage, batch,
                     reason.sku(), count(reason.shortCartons()), count(reason.cartons()), count(reason.heldCartons()));
             case "PRODUCTION_NOT_RECEIVED" -> step(reason, WaitingOn.PRODUCTION, "productionNotReceived", orderPage,
-                    reason.productionOrderCode(), reason.productionOrderStatus(), batch,
+                    reason.productionOrderCode(),
+                    messages.get(KEY + "productionStatus." + reason.productionOrderStatus(),
+                            reason.productionOrderStatus()), batch,
                     count(reason.receivedCartons()), count(reason.cartons()),
                     reason.expectedCompletionDate() == null ? messages.get(KEY + "noDate", "not given")
                             : day(reason.expectedCompletionDate()));

@@ -556,6 +556,12 @@ Enum ordering.order_shipment_status {
   RETURNED
 }
 
+Enum ordering.plate_price_change_action {
+  CREATE
+  UPDATE
+  DELETE
+}
+
 Enum ordering.plate_set_plate_reuse {
   REUSABLE
   PER_RUN
@@ -3513,6 +3519,33 @@ Table ordering.order_status_transition [headercolor: #C0392B] {
   }
 }
 
+Table ordering.plate_price [headercolor: #C0392B] {
+  id                    uuid [pk]
+  method_code           varchar(32) [not null]
+  print_product_type_id uuid
+  unit_price            decimal(19,0) [not null]
+  updated_by            uuid [not null]
+  version               bigint [not null, default: 0]
+  created_at            timestamptz [not null, default: `now()`]
+  created_by            varchar(100)
+  last_modified_at      timestamptz
+  last_modified_by      varchar(100)
+}
+
+Table ordering.plate_price_change [headercolor: #C0392B] {
+  id                    uuid [pk]
+  plate_price_id        uuid [not null]
+  action                ordering.plate_price_change_action [not null]
+  method_code           varchar(32) [not null]
+  print_product_type_id uuid
+  unit_price_before     decimal(19,0)
+  unit_price_after      decimal(19,0)
+  note                  varchar(500)
+  changed_by            uuid [not null]
+  changed_at            timestamptz [not null]
+  created_at            timestamptz [not null, default: `now()`]
+}
+
 Table ordering.plate_set [headercolor: #C0392B] {
   id                   uuid [pk]
   method_code          varchar(32) [not null]
@@ -3549,6 +3582,7 @@ Table ordering.plate_set [headercolor: #C0392B] {
   borne_after_order_id uuid
   borne_amount         decimal(19,0)
   borne_at             timestamptz
+  unit_price           decimal(19,0)
 }
 
 Table ordering.plate_set_change [headercolor: #C0392B] {
@@ -7652,6 +7686,12 @@ Ref: ordering.order_shipment_loss_closure.order_id > ordering.customer_order.id 
 Ref: ordering.order_shipment_loss_closure.shipment_id > ordering.order_shipment.id [delete: restrict]
 Ref: ordering.order_status_history.actor_id > identity.app_user.id
 Ref: ordering.order_status_history.order_id > ordering.customer_order.id [delete: cascade]
+Ref: ordering.plate_price.method_code > product.print_methods.code [delete: restrict]
+Ref: ordering.plate_price.print_product_type_id > product.print_product_types.id [delete: restrict]
+Ref: ordering.plate_price.updated_by > identity.app_user.id
+Ref: ordering.plate_price_change.changed_by > identity.app_user.id
+Ref: ordering.plate_price_change.method_code > product.print_methods.code [delete: restrict]
+Ref: ordering.plate_price_change.print_product_type_id > product.print_product_types.id [delete: restrict]
 Ref: ordering.plate_set.base_set_id > ordering.plate_set.id [delete: restrict]
 Ref: ordering.plate_set.based_on_set_id > ordering.plate_set.id [delete: restrict]
 Ref: ordering.plate_set.borne_after_order_id > ordering.customer_order.id [delete: restrict]
@@ -8377,6 +8417,8 @@ TableGroup ordering_group [color: #C0392B] {
   ordering.order_shipment_loss_closure
   ordering.order_status_history
   ordering.order_status_transition
+  ordering.plate_price
+  ordering.plate_price_change
   ordering.plate_set
   ordering.plate_set_change
   ordering.plate_set_expiry_notice

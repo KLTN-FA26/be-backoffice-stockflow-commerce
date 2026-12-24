@@ -335,6 +335,19 @@ public final class OrderShipment {
     }
 
     /**
+     * The units of {@code orderLineId} the customer has from it: all it carried when it was delivered whole, the cartons
+     * received when it was delivered with exceptions, nothing of anything else. Unlike {@link #deliveredUnits}, a carton
+     * reduced off the order is not among them: it is owed to nobody, and nobody has it.
+     */
+    public int receivedUnitsOf(UUID orderLineId) {
+        return switch (status) {
+            case DELIVERED -> quantityOf(orderLineId);
+            case DELIVERED_WITH_EXCEPTIONS -> receivedCartons.getOrDefault(orderLineId, 0) * perCarton(orderLineId);
+            default -> 0;
+        };
+    }
+
+    /**
      * Whether it delivered and nothing of it is owed any more: DELIVERED, or a delivery with exceptions whose every
      * missing carton was reduced or made up (P7c, BR-40 "phần thiếu đã xử lý xong bằng bớt / giao bù").
      */

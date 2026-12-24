@@ -14,7 +14,7 @@ import java.util.UUID;
 /**
  * "Tiền khuôn công ty chịu" for the margin report (SOAT-CODE-8 BLOCKER, coordinator choice C1; LUONG-NGHIEP-VU 4.3):
  * the plate sets made in a period whose making no order pays for in full. One SQL statement for the facts
- * ({@link PlateUsageQuery#borne}), one for the SKUs; a backfilled set, one with no cost entered and a set made for every
+ * ({@link PlateUsageQuery#borne}), one for the SKUs; a backfilled set, one with no cost yet and a set made for every
  * run are not in it (a backfill is history; every run's plates are on the quote that prints them).
  */
 @Service

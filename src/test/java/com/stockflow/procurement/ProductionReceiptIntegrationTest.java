@@ -838,8 +838,7 @@ class ProductionReceiptIntegrationTest {
         List<Throwable> outcomes = com.stockflow.support.AdvisoryLockRace.run(dataSource, jdbc,
                 "plate-set:" + sku.sku(), List.of(
                         () -> plateSetService.remake(kept, retired,
-                                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN,
-                                new BigDecimal("1300000"), false, null, null, null, coordinator),
+                                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN, false, null, null, null, coordinator),
                         () -> receipts.confirm(receipt.id(), clerk)));
 
         assertThat(outcomes).as("no deadlock, no failure").containsOnlyNulls();

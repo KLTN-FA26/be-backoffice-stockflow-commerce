@@ -24,4 +24,9 @@ public interface PlateSetJpaRepository extends BaseJpaRepository<PlateSetJpaEnti
     @Query(value = "SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))) AS locked",
             nativeQuery = true)
     Integer lockKey(@Param("key") String key);
+
+    /** {@link #lockKey} shared: any number of readers together, none beside the holder of the exclusive lock. */
+    @Query(value = "SELECT 1 FROM (SELECT pg_advisory_xact_lock_shared(hashtextextended(:key, 0))) AS locked",
+            nativeQuery = true)
+    Integer lockKeyShared(@Param("key") String key);
 }

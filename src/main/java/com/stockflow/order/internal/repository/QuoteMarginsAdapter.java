@@ -322,6 +322,9 @@ class QuoteMarginsAdapter implements QuoteMargins {
      * once made its cost is frozen ({@code tg_plate_set_transition}). And (SOAT-CODE-15 P1/P3) each made set whose
      * carrier was cancelled with a fee short of it: what the fee did not cover ({@code borne_amount}), dated by the
      * cancellation ({@code borne_at}), on the cancelled order - never at its cost on the order that made it.
+     *
+     * <p>A borne set made while the plate price list had no price for it is left out until it has one, as the borne
+     * report leaves it out: no cost is not a cost of 0. Once the price is saved it appears, dated by its making.</p>
      */
     private static final String PLATE_ROW = """
             plate_row AS (
@@ -329,6 +332,7 @@ class QuoteMarginsAdapter implements QuoteMargins {
                        o.id AS order_id, o.customer_id, sc.sales_owner_id
                   FROM ordering.plate_set_change c
                   JOIN ordering.plate_set ps ON ps.id = c.plate_set_id AND ps.company_borne AND ps.borne_reason IS NULL
+                                           AND ps.cost IS NOT NULL
                   JOIN ordering.production_order po ON po.id = c.production_order_id
                   JOIN ordering.customer_order o ON o.id = po.sales_order_id AND o.status <> 'CANCELLED'
                   LEFT JOIN ordering.sales_contract sc ON sc.order_id = o.id AND sc.status <> 'CANCELLED'

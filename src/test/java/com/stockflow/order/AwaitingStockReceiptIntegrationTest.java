@@ -2,6 +2,8 @@ package com.stockflow.order;
 
 import com.stockflow.common.domain.Money;
 import com.stockflow.common.domain.Sku;
+import com.stockflow.common.error.BusinessException;
+import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.id.Identifiers;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.DataScope;
@@ -73,6 +75,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * 4A-5 and 4A-6 together against the real database, through the real code paths only (no SQL standing in for a state
@@ -377,6 +380,12 @@ class AwaitingStockReceiptIntegrationTest {
         }
     }
 
+    /** What a production order drawn up now for delivery batch {@code batch} would make, in cartons. */
+    private int lackingCartons(UUID orderId, int batch) {
+        return productionOrders.lackingOf(orderId, batch).cartonsByLine().values().stream()
+                .mapToInt(Integer::intValue).sum();
+    }
+
     /** The cancellation listener has handled the event: its publication is completed in the registry. */
     /** {@code ProductionOrderStopped} published for the production order: what tells its warehouse. */
     private long stopsPublished(UUID productionOrderId) {
@@ -427,6 +436,8 @@ class AwaitingStockReceiptIntegrationTest {
         assertThat(started).as("BR-11: set by the first production order in production").isNotNull();
         assertThat(reread(production.id()).productionStartedAt()).isNotNull();
         assertThat(status(orderId)).isEqualTo(OrderStatus.AWAITING_STOCK);
+        assertThat(lackingCartons(orderId, 1)).as("5 received and not put away, 7 still to come: nothing to print again")
+                .isZero();
 
         // Second receipt: the other 7 cartons. RECEIVED; printing_started_at is written once.
         ReceiptView second = start(reread(production.id()));
@@ -435,6 +446,14 @@ class AwaitingStockReceiptIntegrationTest {
         assertThat(reread(production.id()).status()).isEqualTo(ProductionOrderStatus.RECEIVED);
         assertThat(printingStartedAt(orderId)).as("written once").isEqualTo(started);
         assertThat(status(orderId)).as("nothing is held until the goods are put away").isEqualTo(OrderStatus.AWAITING_STOCK);
+        assertThat(lackingCartons(orderId, 1)).as("all 12 stand in the receiving area").isZero();
+        assertThat(productionOrders.shortages(List.of(orderId)).get(orderId).lackingByBatch())
+                .as("the production schedule counts them the same way")
+                .isEqualTo(productionOrders.lackingByBatch(orderId));
+        assertThatThrownBy(() -> draftWithoutSample(orderId, 1)).as("no second production order for them")
+                .isInstanceOfSatisfying(BusinessException.class, refused -> assertThat(refused.errorCode())
+                        .isEqualTo(ErrorCode.PRODUCTION_ORDER_NOTHING_SHORT));
+        assertThat(lackingCartons(orderId, 2)).as("batch 2 is untouched").isEqualTo(8);
 
         // Batch 2 (8 cartons) is produced and received too: release wants the whole order held, not only batch 1.
         ProductionOrder later = sentWithoutSample(orderId, 2);

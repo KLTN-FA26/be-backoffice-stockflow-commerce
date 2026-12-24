@@ -154,10 +154,8 @@ class ProductionOrderController {
                            String packingRequirements,
                            @Schema(description = "When the line's plates are kept by another workshop: TRANSFER them "
                                    + "when it goes into production (default), or NEW_AT_PRODUCER: new plates there, "
-                                   + "borne by the company, for plateCost")
-                           ProductionOrder.PlateAction plateAction,
-                           @Schema(description = "With NEW_AT_PRODUCER only: what the new plates cost, VND, whole")
-                           java.math.BigDecimal plateCost) {
+                                   + "borne by the company, at the plate price list's price")
+                           ProductionOrder.PlateAction plateAction) {
     }
 
     /** The coordinator's changes to a draft, read at {@code version} (B33). */
@@ -606,8 +604,7 @@ class ProductionOrderController {
         Map<UUID, ProductionOrder.LineEdit> lines = new LinkedHashMap<>();
         if (request.lines() != null) {
             request.lines().forEach(line -> lines.put(line.orderLineId(),
-                    new ProductionOrder.LineEdit(line.cartons(), line.packingRequirements(), line.plateAction(),
-                            line.plateCost())));
+                    new ProductionOrder.LineEdit(line.cartons(), line.packingRequirements(), line.plateAction())));
         }
         return ApiResponse.ok(respond(productionOrders.edit(id, request.version(),
                 new ProductionOrder.Draft(request.needByDate(),

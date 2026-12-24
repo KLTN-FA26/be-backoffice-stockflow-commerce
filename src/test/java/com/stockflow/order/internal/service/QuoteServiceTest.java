@@ -89,7 +89,9 @@ class QuoteServiceTest {
             mock(com.stockflow.order.internal.domain.PricingRequestRepository.class);
     private final QuoteService service = new QuoteService(quotes, search, customers, units, quotedOrders,
             orders, new ObjectMapper(), Clock.fixed(NOW, ZoneOffset.UTC), events, products, customerSkus,
-            taxRates, production, skuDesigns, identities,
+            taxRates, production, new PlateWorks(production, skuDesigns,
+                    mock(com.stockflow.product.api.PrintMethods.class),
+                    mock(com.stockflow.order.internal.repository.PlateUsageQuery.class)), skuDesigns, identities,
             new LineNames(products, customerSkus), priceReviews, marginPolicies, ownership,
             requestRows, mock(DeliveryAddressSnapshots.class),
             mock(com.stockflow.order.internal.repository.PricingRequestQueries.class), customerDesigns);
@@ -648,7 +650,7 @@ class QuoteServiceTest {
                 boolean made = cost == null;
                 com.stockflow.order.internal.domain.PlateSet set = new com.stockflow.order.internal.domain.PlateSet(
                         UUID.nameUUIDFromBytes(("plate-set:" + sku).getBytes()), "FLEXO", false, 4,
-                        BigDecimal.valueOf(made ? 1_500_000 : cost),
+                        BigDecimal.valueOf(made ? 1_500_000 : cost), null,
                         com.stockflow.order.internal.domain.PlateSetCause.NEW_DESIGN, false, null,
                         made ? com.stockflow.order.internal.domain.PlateFeeState.NONE
                         : com.stockflow.order.internal.domain.PlateFeeState.OWED, UUID.randomUUID(),

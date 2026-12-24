@@ -38,6 +38,9 @@ public interface PrintMethods {
     /** A print method by its code, ACTIVE or not. */
     Optional<PrintMethodSummary> methodByCode(String code);
 
+    /** Every print method, ACTIVE or not, in display order, in one read. */
+    List<PrintMethodSummary> all();
+
     /**
      * The print methods of {@code ids}, ACTIVE or not, by id, in one read: a warehouse names the methods it prints by
      * id (task 3.5). An unknown id is absent; empty in, empty out.

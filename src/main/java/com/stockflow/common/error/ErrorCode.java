@@ -421,9 +421,10 @@ public enum ErrorCode {
             403),
     /**
      * Quote rework 2026-12-15 (ADR-0021, BR-Q09): a price break of a line has no price band yet - no cost sheet in force
-     * covers its cartons, or its plate remake has no cost - so the quote is drafted but neither sent nor approved.
+     * covers its cartons, its plates must be made again and nobody decided it, or they have no price in the plate price
+     * list - so the quote is drafted but neither sent nor approved.
      * {@code details.lines[{lineNo, sku, cartons, reason}]}, reason NO_COST, COST_EXPIRED, BELOW_LOWEST_BREAK or
-     * PLATE_REMAKE_COST_MISSING. Sales see it, so the message never says "cost": the floor would give the cost away.
+     * PLATE_REMAKE_COST_MISSING or PLATE_COST_MISSING. Sales see it, so the message never says "cost": the floor would give the cost away.
      */
     QUOTE_PRICING_NOT_READY("Some price breaks of this quote have no price band yet; it can be drafted but not sent",
             409),
@@ -459,8 +460,8 @@ public enum ErrorCode {
     /** ADR-0021 (BR-Q06): a SKU's own price band is always set with a reason. */
     MARGIN_OVERRIDE_REASON_REQUIRED("A SKU's own price band needs a reason", 400),
     /**
-     * ADR-0021 (KE-HOACH 3.11.4): a design is approved with its plate choice - new plates and their cost, or the
-     * plates of the SKU it revises. {@code details.designId}.
+     * ADR-0021 (KE-HOACH 3.11.4): a design is approved with its plate choice - new plates, or the plates of the SKU
+     * it revises. {@code details.designId}.
      */
     PLATE_CHOICE_REQUIRED("Choose the plates for this design before approving it", 400),
     /**
@@ -475,6 +476,10 @@ public enum ErrorCode {
     PLATE_SET_INVALID("The plate set details are not valid", 400),
     /** ADR-0021 (3.11.8): no plate set with this id. */
     PLATE_SET_NOT_FOUND("Plate set not found", 404),
+    /** Plate price list: the price of one plate missing, not above 0, not whole or too large, or the note too long. */
+    PLATE_PRICE_INVALID("The plate price is not valid", 400),
+    /** Plate price list: no price with this id, or it was removed meanwhile. */
+    PLATE_PRICE_NOT_FOUND("Plate price not found", 404),
     // --- Quote rework 18/12: pricing requests and their costs (THIET-KE-BE §6; owner 20/12: no route) ---
     /** No pricing request by that id, or not one the caller may see. */
     PRICING_REQUEST_NOT_FOUND("Pricing request not found", 404),

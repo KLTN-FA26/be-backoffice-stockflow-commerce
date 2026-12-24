@@ -32,6 +32,12 @@ public interface QuoteRepository {
     Quote save(Quote quote);
 
     /**
+     * Moves the quote's version and its last change, for a change only its fee lines carry: whoever has the quote open
+     * is told it changed instead of sending a total they have not seen, and the list puts it first.
+     */
+    void touch(UUID quoteId, Instant at);
+
+    /**
      * One history row per transition. {@code offer} is the commercial content as sent, kept as JSON on
      * the SENT rows so later revisions cannot rewrite what the customer saw.
      */

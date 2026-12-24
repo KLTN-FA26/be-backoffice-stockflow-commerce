@@ -259,6 +259,18 @@ screen rather than in a migration. A period is added, changed or removed only be
 its first day - one that has started is read only, so what was drawn at a day's rate keeps it; two periods of a class
 never share a day (checked first by the service, `ex_tax_rate_period_overlap` decides a race). Nothing caches the rates.
 
+**The plate price list is the Sales Manager's** (owner 23/12/2026, `PlatePriceService`, `/api/v1/plate-prices`,
+`sales-plate-prices`, V20270422000530-550): the price of ONE plate by print method, optionally by print product type
+(the type's row wins over the general one). Nobody types a plate's cost at a design approval or a remake: a set is born
+at price x plates (`PlatePricing.atBirth`), or with no cost when the list has none - nothing is refused, the Sales
+Managers are told (`PlatePriceMissing`) and its quote waits (`PLATE_COST_MISSING`). Saving a price moves only the sets
+nobody pays yet (`PlateSet.waitsForPrice` / `followsPriceList`); a set corrected by hand leaves the list; a quote sent
+keeps the plates and prices it was sent with. Everything after the save runs after its commit, each step in its own
+transaction, because a birth takes the locks the other way round: `PlatePriceSaved` -> `takePrice` (plate locks) ->
+`PlateCostsChanged` -> `followPlateCosts` (draft quotes' rows, nothing after them), which adds or moves the plate fee of
+a draft and its version. Sales read the plate work (what is made, how many, at what price: `PlateWorks`) on the pricing
+request, the quote and its price review.
+
 ### Holding an order's stock — what still justifies the single transaction
 
 When the coordinator (or the system, from the quote) chooses the shipping warehouse, `ShippingWarehouseService.choose` holds the order's stock there, one
@@ -320,7 +332,8 @@ stands in a quarantine area.
 Stock the business does not have is not bought: **production orders** the Production Coordinator draws up and sends
 (`ProductionOrderService`, `order/internal/service/`; DRAFT → SENT, no approval step since 2026-11-20, kltn-docs 17
 BR-23; `PENDING_APPROVAL` and `approved_*` are history) are printed at one workshop of the order's own warehouse
-(`workshop_id`, `receiving_warehouse_id`, ADR-0023), for what a delivery batch lacks after the stock held for it. While
+(`workshop_id`, `receiving_warehouse_id`, ADR-0023), for what a delivery batch lacks after the stock held for it, what
+its production orders still bring and what they brought that is not put away yet (`ProductionCartons`). While
 the warehouse has one workshop in use nothing is chosen: one production order per batch, all it lacks. With several, the
 coordinator names the workshop, the lines and the cartons (`WorkshopChoice`, 409 `WORKSHOP_CHOICE_REQUIRED`; the system
 suggests nothing, `WorkshopOptionsService` only shows facts) and a batch may take several production orders: what the

@@ -46,7 +46,7 @@ class PlateSetServiceSupplementLocksTest {
                 mock(PlateSettingJpaRepository.class), usage, mock(PrintMethods.class), mock(CustomerSkus.class),
                 mock(WarehouseDirectory.class), mock(WorkshopRepository.class), mock(WorkshopService.class),
                 mock(ProductionOrderReferences.class), mock(IdentityService.class),
-                mock(DesignPrints.class), mock(ApplicationEventPublisher.class), Clock.systemUTC());
+                mock(DesignPrints.class), mock(PlatePricing.class), mock(ApplicationEventPublisher.class), Clock.systemUTC());
         when(usage.setsCarryingFeeOf(ORDER)).thenReturn(List.of());
     }
 

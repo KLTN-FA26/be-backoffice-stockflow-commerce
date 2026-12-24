@@ -120,6 +120,14 @@ public class PrintOptionService implements PrintMethods {
         return methods.findByCode(code).map(PrintOptionService::summary);
     }
 
+    @Override
+    @Transactional(readOnly = true)
+    public List<PrintMethodSummary> all() {
+        return methods.findAll().stream().map(PrintOptionService::summary)
+                .sorted(java.util.Comparator.comparingInt(PrintMethodSummary::sortOrder)
+                        .thenComparing(PrintMethodSummary::code)).toList();
+    }
+
     /** Every method is read and filtered: the configuration is a few dozen rows, one statement whatever is asked. */
     @Override
     @Transactional(readOnly = true)

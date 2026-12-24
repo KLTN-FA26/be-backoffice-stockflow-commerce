@@ -2302,15 +2302,16 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
                 surcharged.isEmpty() ? null : surcharged.getFirst().cartonSurcharge().reason(), cartons);
     }
 
-    /** The hold, the milestones, how much of each line went out and the shipments (G3-2). */
+    /**
+     * The hold, the milestones, how much of each line went out and the shipments (G3-2). A carton missing from a delivery
+     * with exceptions is counted as the order counts it (P7c): not delivered, and once a make-up delivery carries it
+     * again, shipped by that one only - so a line never went out more than it ordered.
+     */
     static OrderSummary.Lifecycle lifecycleOf(Order order) {
         List<OrderSummary.LineProgress> progress = order.lines().stream()
                 .map(line -> new OrderSummary.LineProgress(line.id(),
-                        order.shipments().stream().filter(com.stockflow.order.internal.domain.OrderShipment::holdsUnits)
-                                .mapToInt(s -> s.quantities().getOrDefault(line.id(), 0)).sum(),
-                        order.shipments().stream()
-                                .filter(s -> s.status() == com.stockflow.order.api.OrderShipmentStatus.DELIVERED)
-                                .mapToInt(s -> s.quantities().getOrDefault(line.id(), 0)).sum(),
+                        order.shipments().stream().mapToInt(s -> s.heldUnitsOf(line.id())).sum(),
+                        order.shipments().stream().mapToInt(s -> s.receivedUnitsOf(line.id())).sum(),
                         line.cancelledQuantity()))
                 .toList();
         List<OrderSummary.Shipment> shipments = order.shipments().stream()

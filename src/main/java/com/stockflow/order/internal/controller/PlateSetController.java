@@ -59,12 +59,11 @@ class PlateSetController {
                             @Size(max = 500, message = "note is at most 500 characters") String note) {
     }
 
-    /** "Nhập chi phí làm lại". */
+    /** "Làm lại khuôn". */
     @Schema(name = "PlateSetRemakeRequest")
     record RemakeRequest(@NotNull(message = "version is required") Long version,
                          @NotNull(message = "cause is required")
                          @Schema(description = "REMAKE_EXPIRED, REMAKE_WORN or REMAKE_WORKSHOP") PlateSetCause cause,
-                         @NotNull(message = "cost is required") BigDecimal cost,
                          @Schema(description = "REMAKE_EXPIRED only: the company bears it, for the quote or order "
                                  + "named (agreed before the plates expired)") boolean companyBorne,
                          @Schema(description = "With companyBorne: the quote (SENT or ACCEPTED, sent by the keep-until "
@@ -82,7 +81,6 @@ class PlateSetController {
                           @Schema(description = "REMAKE_WORN (the customer pays) or REMAKE_WORKSHOP (the company bears "
                                   + "it), as the base's retirement allows: base.fullSetCauses of the PARTIAL set")
                           PlateSetCause cause,
-                          @NotNull(message = "cost is required") BigDecimal cost,
                           @Size(max = 500, message = "note is at most 500 characters") String note) {
     }
 
@@ -157,28 +155,29 @@ class PlateSetController {
     }
 
     @PostMapping(BASE + "/{id}/remake")
-    @Operation(summary = "New plates for an expired, worn or workshop-damaged set: answers the new set (NOT_MADE). An "
+    @Operation(summary = "New plates for an expired, worn or workshop-damaged set, at the plate price list's price (no cost "
+            + "when it has none): answers the new set (NOT_MADE). An "
             + "expired set is retired REPLACED. Every live PARTIAL set built on the old set takes the new one as its "
             + "base. 409 PLATE_SET_STATE_INVALID, OPTIMISTIC_LOCK; 400 PLATE_SET_INVALID")
     @RequiresPermission(resource = OrderResources.PLATE_SETS, action = Action.UPDATE)
     public ApiResponse<PlateSetView> remake(@PathVariable UUID id, @Valid @RequestBody RemakeRequest request,
                                             @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
-        return ApiResponse.ok(plateSets.remake(id, request.version(), request.cause(), request.cost(),
+        return ApiResponse.ok(plateSets.remake(id, request.version(), request.cause(),
                 request.companyBorne(), request.borneForQuoteId(), request.borneForOrderId(), request.note(),
                 user.userId()));
     }
 
     @PostMapping(BASE + "/{id}/full-set")
     @Operation(summary = "A full set of plates for the revision SKU of a PARTIAL set whose base is retired and not made "
-            + "again: answers the new set (NOT_MADE); the PARTIAL set is retired REPLACED and production orders not yet "
+            + "again, at the plate price list's price: answers the new set (NOT_MADE); the PARTIAL set is retired REPLACED and production orders not yet "
             + "in production print with the new set. Who pays follows why the base was retired. 409 "
             + "PLATE_SET_STATE_INVALID (details.reason), OPTIMISTIC_LOCK; 400 PLATE_SET_INVALID")
     @RequiresPermission(resource = OrderResources.PLATE_SETS, action = Action.UPDATE)
     public ApiResponse<PlateSetView> fullSet(@PathVariable UUID id, @Valid @RequestBody FullSetRequest request,
                                              @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
-        return ApiResponse.ok(plateSets.fullSet(id, request.version(), request.cause(), request.cost(),
+        return ApiResponse.ok(plateSets.fullSet(id, request.version(), request.cause(),
                 request.note(), user.userId()));
     }
 
@@ -205,9 +204,10 @@ class PlateSetController {
     }
 
     @PutMapping(BASE + "/{id}/cost")
-    @Operation(summary = "Correct the cost, with why: while NOT_MADE, or for a set made for every run. 409 "
+    @Operation(summary = "Correct the cost by hand, with why: while NOT_MADE, for a set made for every run, or the "
+            + "first cost of a set that has none. The set no longer follows the plate price list. Sales Manager. 409 "
             + "PLATE_SET_STATE_INVALID, OPTIMISTIC_LOCK; 400 PLATE_SET_INVALID")
-    @RequiresPermission(resource = OrderResources.PLATE_SETS, action = Action.UPDATE)
+    @RequiresPermission(resource = OrderResources.PLATE_PRICES, action = Action.UPDATE)
     public ApiResponse<PlateSetView> correctCost(@PathVariable UUID id, @Valid @RequestBody CostRequest request,
                                                  @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);

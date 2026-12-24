@@ -740,10 +740,11 @@ public record OrderResponse(
             UUID designSnapshotId,
             String designChecksum,
 
-            @Schema(description = "Units in shipments still with the carrier or the customer")
+            @Schema(description = "Units in shipments still with the carrier or the customer; a carton that went missing "
+                    + "and goes out again with a make-up delivery counts once")
             Integer shippedQuantity,
 
-            @Schema(description = "Units in delivered shipments")
+            @Schema(description = "Units the customer received: of a delivery with exceptions, the cartons received")
             Integer deliveredQuantity,
 
             @Schema(description = "Units closed out of a partly fulfilled order: they will not be delivered")

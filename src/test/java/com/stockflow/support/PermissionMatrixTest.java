@@ -769,6 +769,13 @@ class PermissionMatrixTest {
             Map.entry("production-plate-sets:READ", Set.of(Role.SALES_MANAGER, Role.ACCOUNTANT,
                     Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
             Map.entry("production-plate-sets:UPDATE", Set.of(Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
+            // V20270422000550 (owner 23/12/2026): the price of one plate is the Sales Manager's, a plate set's cost
+            // corrected by hand with it; whoever sells, prints or costs reads the list. Never the customer.
+            Map.entry("sales-plate-prices:VIEW_PAGE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
+                    Role.PRODUCTION_COORDINATOR, Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
+            Map.entry("sales-plate-prices:READ", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
+                    Role.PRODUCTION_COORDINATOR, Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
+            Map.entry("sales-plate-prices:UPDATE", Set.of(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
             // sales-cost-requests:* went with the per-SKU cost requests (V20270421002100).
             // V20270421000700 (quote rework 18/12, owner 20/12): Sales confirm pricing requests; the coordinator
             // confirms the delivery schedule can be met (code kept: production-pricing-routes); the Accountant costs

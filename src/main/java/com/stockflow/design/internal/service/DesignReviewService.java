@@ -192,12 +192,12 @@ public class DesignReviewService {
     }
 
     /**
-     * The coordinator's plate choice (KE-HOACH 3.11.3; LUONG-NGHIEP-VU 4.1), written by {@code order} with the SKU.
+     * The coordinator's plate choice (KE-HOACH 3.11.3; LUONG-NGHIEP-VU 4.1), written by {@code order} with the SKU and
+     * priced there from the plate price list.
      *
-     * @param cost          NEW, PARTIAL, PER_RUN: whole dong above 0; REUSE_PARENT: none
      * @param partialPlates PARTIAL: the plates made again; null for every plate
      */
-    public record Plates(PlateSets.Choice choice, java.math.BigDecimal cost, Integer partialPlates) {
+    public record Plates(PlateSets.Choice choice, Integer partialPlates) {
     }
 
     /**
@@ -211,7 +211,8 @@ public class DesignReviewService {
                 || draft.getPrintMethodCode() == null) {
             throw new BusinessException(ErrorCode.NOT_FOUND);
         }
-        return sets.optionsFor(draft.getPrintMethodCode(), draft.getParentSnapshotId());
+        return sets.optionsFor(draft.getPrintMethodCode(), draft.getParentSnapshotId(),
+                draft.getVariantId());
     }
 
     /**
@@ -417,8 +418,8 @@ public class DesignReviewService {
         if (sets != null) {
             Plates plates = approval.confirmation().plates();
             sets.record(new PlateSets.RecordPlates(issued.id(), issued.sku(), snapshotId, approvedPrint.methodCode(),
-                    approvedPrint.plateCount(), draft.getParentSnapshotId(), plates.choice(), plates.cost(),
-                    plates.partialPlates(), actor));
+                    approvedPrint.plateCount(), draft.getParentSnapshotId(), plates.choice(), plates.partialPlates(),
+                    actor));
         }
 
         // From here what was approved is what is printed: no file or image of it can be overwritten or deleted for the
@@ -451,7 +452,8 @@ public class DesignReviewService {
         if (plates == null || plates.choice() == null) {
             throw new BusinessException(ErrorCode.PLATE_CHOICE_REQUIRED, "Choose the plates of the design first");
         }
-        PlateSets.Options options = sets.optionsFor(draft.getPrintMethodCode(), draft.getParentSnapshotId());
+        PlateSets.Options options = sets.optionsFor(draft.getPrintMethodCode(), draft.getParentSnapshotId(),
+                draft.getVariantId());
         if (!options.allows(plates.choice())) {
             String reason = options.refused().getOrDefault(plates.choice(), "NOT_OFFERED");
             throw new BusinessException(ErrorCode.PLATE_CHOICE_NOT_ALLOWED, "Plate choice " + plates.choice()

@@ -125,6 +125,40 @@ class OrderServiceImplLifecycleTest {
     }
 
     @Test
+    @DisplayName("P7c: of a delivery with exceptions a line counts the cartons received as delivered, and a carton a "
+            + "make-up carries again as shipped once - never more than was ordered")
+    void aShortDeliveryCountsWhatWasReceived() {
+        Order order = OrderFixtures.released();
+        order.decidePartialShipment(true);
+        order.startPicking(STAFF, NOW);
+        order.markPacked(NOW, STAFF);
+        UUID first = UUID.randomUUID();
+        order.recordHandover(new ShipmentHandover(first, List.of(new ShipmentHandover.Line(cups(order), 10)), NOW,
+                STAFF));
+        assertThat(cupsProgress(order)).containsExactly(10, 0);
+
+        order.recordShipmentDeliveredWithExceptions(first, 8, java.util.Map.of(cups(order), 8),
+                java.time.LocalDate.of(2026, 10, 28), NOW, STAFF);
+        assertThat(cupsProgress(order)).as("two missing, not settled yet").containsExactly(10, 8);
+
+        order.makeUpShortfall(first, java.util.Map.of(cups(order), 2), NOW, STAFF);
+        assertThat(cupsProgress(order)).as("the two are owed again").containsExactly(8, 8);
+
+        UUID makeUp = UUID.randomUUID();
+        order.recordHandover(new ShipmentHandover(makeUp, List.of(new ShipmentHandover.Line(cups(order), 2)), NOW,
+                STAFF));
+        assertThat(cupsProgress(order)).containsExactly(10, 8);
+        order.recordShipmentDelivered(makeUp, NOW, STAFF);
+        assertThat(cupsProgress(order)).containsExactly(10, 10);
+    }
+
+    /** Units of the cups shipped and delivered, as the order's summary tells them. */
+    private static List<Integer> cupsProgress(Order order) {
+        return OrderServiceImpl.lifecycleOf(order).lines().stream().filter(line -> line.lineId().equals(cups(order)))
+                .findFirst().map(line -> List.of(line.shippedQuantity(), line.deliveredQuantity())).orElseThrow();
+    }
+
+    @Test
     @DisplayName("a delivery is recorded once; a second report for the same order changes nothing (09 §4.3)")
     void deliveryIsIdempotent() {
         Order order = OrderFixtures.released();

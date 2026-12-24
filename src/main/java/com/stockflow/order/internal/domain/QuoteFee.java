@@ -139,7 +139,7 @@ public record QuoteFee(UUID id, FeeKind kind, Sku sku, Money amount, String taxC
     }
 
     /**
-     * SOAT-CODE-8 #2: a plate fee Sales left as prefilled follows what the plates cost now - a cost the coordinator
+     * SOAT-CODE-8 #2: a plate fee Sales left as prefilled follows what the plates cost now - a price the Sales Manager
      * corrected reaches the draft, at its next edit or send. A fee Sales typed is kept, and judged against the new
      * floor. Unchanged when it is not prefilled or already at {@code floor}.
      */
@@ -148,6 +148,16 @@ public record QuoteFee(UUID id, FeeKind kind, Sku sku, Money amount, String taxC
             return this;
         }
         return new QuoteFee(id, kind, sku, new Money(floor, amount.currency()), taxClass, taxRate, plate, true);
+    }
+
+    /**
+     * {@link #followingFloor}, and a fee nobody has put an amount on yet starts from {@code floor}: its plates had no
+     * cost when the draft was saved.
+     */
+    public QuoteFee takingFloor(BigDecimal floor) {
+        return amount == null && floor != null
+                ? new QuoteFee(id, kind, sku, new Money(floor, Money.VND), taxClass, taxRate, null, true)
+                : followingFloor(floor);
     }
 
     /** Below its floor: waits for the Sales Manager's approval (B2.5). False with no plate charge taken. */

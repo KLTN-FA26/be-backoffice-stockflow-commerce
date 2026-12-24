@@ -96,7 +96,7 @@ class SkuComparisonPlateSetsTest {
     }
 
     private static PlateSetService.PlateSetView view(UUID id) {
-        return new PlateSetService.PlateSetView(id, List.of(), null, null, 0, null, null, false,
+        return new PlateSetService.PlateSetView(id, List.of(), null, null, 0, null, null, null, false,
                 PlateSetStatus.NOT_MADE, false, null, null, null, null, null, null, 0, null, null, null, null, null, null, null,
                 null, null, null, null, null, null, null, null, 0, List.of(), List.of(), null, null, List.of());
     }

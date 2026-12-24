@@ -5,6 +5,7 @@ import com.stockflow.common.error.ErrorCode;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -879,8 +880,8 @@ public final class Quote {
 
     /**
      * SOAT-CODE-8 #2: each plate fee Sales left as prefilled takes what its plates cost now ({@code floorBySku}, the
-     * plate fee rule's floor), before the quote is sent - a cost the coordinator corrected since the draft was edited
-     * reaches the quote; a fee Sales typed is kept and judged against the new floor. On a DRAFT not waiting for review.
+     * plate fee rule's floor), before the quote is sent - a plate price saved, or a cost corrected, since the draft was
+     * edited reaches the quote; a fee Sales typed is kept and judged against the new floor. On a DRAFT not waiting for review.
      */
     public void followPlateCosts(Map<String, java.math.BigDecimal> floorBySku) {
         Objects.requireNonNull(floorBySku, "floorBySku");
@@ -891,10 +892,33 @@ public final class Quote {
     }
 
     /**
+     * What this draft's plates cost moved while Sales were not editing it - a plate price saved, a cost corrected (owner
+     * decision 23/12/2026: the system fills the plate fee): {@code added}, the fees of plates to pay for the draft has no
+     * line for yet, join it, and a fee left as prefilled or without an amount takes {@code floorBySku}. A fee Sales typed
+     * is kept, as at the send. On a DRAFT not waiting for review.
+     *
+     * @return whether a fee was added or changed
+     */
+    public boolean takePlateCosts(Map<String, java.math.BigDecimal> floorBySku, List<QuoteFee> added) {
+        Objects.requireNonNull(floorBySku, "floorBySku");
+        requireStatus(QuoteStatus.DRAFT, "price");
+        requireNoPriceReview("priced");
+        List<QuoteFee> fees = new ArrayList<>(offer.fees().stream()
+                .map(fee -> fee.kind() == com.stockflow.order.api.FeeKind.PLATE_FEE && fee.sku() != null
+                        ? fee.takingFloor(floorBySku.get(fee.sku().code())) : fee).toList());
+        fees.addAll(added);
+        if (fees.equals(offer.fees())) {
+            return false;
+        }
+        offer = offer.withFees(fees);
+        return true;
+    }
+
+    /**
      * SOAT-CODE-12 F4 (QUYET-DINH-16-12 C5): at the approval each plate fee Sales left as prefilled follows the makings
      * still to charge ({@code floorBySku}: what they cost now) - another order may have carried one meanwhile, or the
-     * coordinator corrected a cost, and the customer is charged what is still owed. A fee Sales typed is kept, and judged
-     * against the floor of the makings still to charge. A fee with no making left is not dropped here: the approval
+     * Sales Manager saved a plate price or corrected a cost, and the customer is charged what is still owed. A fee Sales
+     * typed is kept, and judged against the floor of the makings still to charge. A fee with no making left is not dropped here: the approval
      * measures the breaks Sales submitted, so the manager returns the quote instead (QuoteService.approvePrice). On a
      * DRAFT waiting for review, before {@link #retakeBands}.
      */

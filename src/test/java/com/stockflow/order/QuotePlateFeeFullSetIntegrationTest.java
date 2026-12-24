@@ -16,6 +16,7 @@ import com.stockflow.order.internal.service.PlateSetService;
 import com.stockflow.order.internal.service.Quotes;
 import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.IntegrationTest;
+import com.stockflow.support.PlatePriceRows;
 import com.stockflow.support.PlateSetRows;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.ReferenceRows;
@@ -56,7 +57,6 @@ class QuotePlateFeeFullSetIntegrationTest {
 
     /** What {@link PlateSetRows#partial} gives the revision's own plate. */
     private static final BigDecimal PARTIAL_COST = new BigDecimal("600000");
-    private static final BigDecimal FULL_SET_COST = new BigDecimal("1800000");
     @Autowired
     com.stockflow.support.DrawnQuotes drawnQuotes;
 
@@ -151,6 +151,11 @@ class QuotePlateFeeFullSetIntegrationTest {
                 .convertedOrder().orderId();
     }
 
+    /** What the price list makes of a set's plates. */
+    private BigDecimal listed(UUID set) {
+        return PlatePriceRows.listedCostOf(jdbc, set);
+    }
+
     private static ErrorCode code(Throwable e) {
         return ((BusinessException) e).errorCode();
     }
@@ -177,13 +182,13 @@ class QuotePlateFeeFullSetIntegrationTest {
         World world = world();
         UUID orderId = carriedThenBaseRetired(world, PlateRetiredKind.WORN);
         PlateSetService.PlateSetView full = plateSets.fullSet(world.partial(), version(world.partial()),
-                PlateSetCause.REMAKE_WORN, FULL_SET_COST, null, coordinator);
+                PlateSetCause.REMAKE_WORN, null, coordinator);
 
         assertThat(feeOrderOf(full.id())).as("taken over").isEqualTo(orderId);
         assertThat(drafted(world.revisionSku(), List.of()).fees()).as("not charged again").isEmpty();
         assertThat(borneRowOf(full.id())).satisfies(row -> {
             assertThat(row.kind()).isEqualTo(com.stockflow.order.api.PlateCostsBorne.Kind.FULL_SET_EXCESS);
-            assertThat(row.amount()).isEqualByComparingTo(FULL_SET_COST.subtract(PARTIAL_COST));
+            assertThat(row.amount()).isEqualByComparingTo(listed(full.id()).subtract(PARTIAL_COST));
             assertThat(row.orderId()).isEqualTo(orderId);
         });
     }
@@ -195,15 +200,15 @@ class QuotePlateFeeFullSetIntegrationTest {
         World world = world();
         UUID orderId = carriedThenBaseRetired(world, PlateRetiredKind.DAMAGED_OR_LOST_BY_WORKSHOP);
         PlateSetService.PlateSetView full = plateSets.fullSet(world.partial(), version(world.partial()),
-                PlateSetCause.REMAKE_WORKSHOP, FULL_SET_COST, null, coordinator);
+                PlateSetCause.REMAKE_WORKSHOP, null, coordinator);
 
         assertThat(feeOrderOf(full.id())).as("a set the company bears carries no fee").isNull();
         assertThat(feeOrderOf(world.partial())).as("what the customer paid stays where it was paid").isEqualTo(orderId);
         assertThat(drafted(world.revisionSku(), List.of()).fees()).as("not charged again").isEmpty();
         assertThat(borneRowOf(full.id())).satisfies(row -> {
             assertThat(row.kind()).isEqualTo(com.stockflow.order.api.PlateCostsBorne.Kind.FULL_SET_EXCESS);
-            assertThat(row.amount()).as("1,800,000 less the 600,000 the order paid")
-                    .isEqualByComparingTo(FULL_SET_COST.subtract(PARTIAL_COST));
+            assertThat(row.amount()).as("the full set less the 600,000 the order paid")
+                    .isEqualByComparingTo(listed(full.id()).subtract(PARTIAL_COST));
             assertThat(row.orderId()).isEqualTo(orderId);
         });
     }
@@ -215,13 +220,13 @@ class QuotePlateFeeFullSetIntegrationTest {
         World world = world();
         plateSets.retire(world.base(), version(world.base()), PlateRetiredKind.WORN, "Mòn", coordinator);
         PlateSetService.PlateSetView full = plateSets.fullSet(world.partial(), version(world.partial()),
-                PlateSetCause.REMAKE_WORN, FULL_SET_COST, null, coordinator);
+                PlateSetCause.REMAKE_WORN, null, coordinator);
         assertThat(full.companyBorne()).isFalse();
 
         Quotes.QuoteView draft = drafted(world.revisionSku(), List.of());
         assertThat(draft.fees()).singleElement().satisfies(fee -> {
             assertThat(fee.kind()).isEqualTo(FeeKind.PLATE_FEE);
-            assertThat(fee.amount()).as("prefilled with the full set's cost").isEqualByComparingTo(FULL_SET_COST);
+            assertThat(fee.amount()).as("prefilled with the full set's cost").isEqualByComparingTo(listed(full.id()));
         });
         Quotes.PlateFeeCheck check = draft.priceCheck().plateFees().getFirst();
         assertThat(check.decision()).isEqualTo("REQUIRED");
@@ -246,11 +251,11 @@ class QuotePlateFeeFullSetIntegrationTest {
         plateSets.retire(world.base(), version(world.base()), PlateRetiredKind.DAMAGED_OR_LOST_BY_WORKSHOP,
                 "Xưởng làm mất", coordinator);
         PlateSetService.PlateSetView full = plateSets.fullSet(world.partial(), version(world.partial()),
-                PlateSetCause.REMAKE_WORKSHOP, FULL_SET_COST, null, coordinator);
+                PlateSetCause.REMAKE_WORKSHOP, null, coordinator);
         assertThat(full.companyBorne()).isTrue();
 
         assertThatThrownBy(() -> drafted(world.revisionSku(),
-                List.of(new Quotes.Fee(FeeKind.PLATE_FEE, world.revisionSku(), FULL_SET_COST))))
+                List.of(new Quotes.Fee(FeeKind.PLATE_FEE, world.revisionSku(), listed(full.id())))))
                 .as("a typed fee is refused").extracting(QuotePlateFeeFullSetIntegrationTest::code)
                 .isEqualTo(ErrorCode.VALIDATION_FAILED);
         Quotes.QuoteView draft = drafted(world.revisionSku(), List.of());
@@ -273,12 +278,12 @@ class QuotePlateFeeFullSetIntegrationTest {
 
         plateSets.retire(world.base(), version(world.base()), PlateRetiredKind.WORN, "Mòn", coordinator);
         PlateSetService.PlateSetView remade = plateSets.remake(world.base(), version(world.base()),
-                PlateSetCause.REMAKE_WORN, new BigDecimal("1300000"), false, null, null, null, coordinator);
+                PlateSetCause.REMAKE_WORN, false, null, null, null, coordinator);
         assertThat(baseOf(world.partial())).as("adopted").isEqualTo(remade.id());
 
         Quotes.QuoteView draft = drafted(world.revisionSku(), List.of());
         Quotes.PlateFeeCheck after = draft.priceCheck().plateFees().getFirst();
-        BigDecimal both = PARTIAL_COST.add(new BigDecimal("1300000"));
+        BigDecimal both = PARTIAL_COST.add(listed(remade.id()));
         assertThat(after.decision()).isEqualTo(before.decision());
         assertThat(after.reason()).isEqualTo(before.reason());
         assertThat(after.floorAmount()).as("its own plates and the base made again").isEqualByComparingTo(both);

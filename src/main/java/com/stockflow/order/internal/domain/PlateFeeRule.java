@@ -38,9 +38,10 @@ import java.util.UUID;
  *   <li><b>Refused</b> when nothing is owed: a usable set in use and every base of it whose making is paid, made
  *       before the rule or the company's, a making an order carries already, a making the company bears, or makings
  *       another SKU of the same quote is charged for. A refused line is removed by Sales without any approval.</li>
- *   <li><b>Not ready</b> when the plates must be made again and the coordinator has not said what it costs (an expired
+ *   <li><b>Not ready</b> when the plates must be made again and the coordinator has not decided it (an expired
  *       or worn set with no remake yet, a base retired or expired with neither a remake nor a full set), when a making
- *       has no cost entered (a backfill, SOAT-CODE-8 #3: never charged as 0), or the SKU has no plate set at all.</li>
+ *       has no cost - no price in the plate price list (never charged as 0, SOAT-CODE-8 #3) - or the SKU has no plate
+ *       set at all.</li>
  * </ul>
  *
  * <p>Who pays for a making is the set's stored {@link PlateFeeState}, read as it is: nothing here works it out from
@@ -61,7 +62,7 @@ public final class PlateFeeRule {
         REQUIRED,
         /** No line may be on the quote: Sales remove it, without approval. */
         REFUSED,
-        /** The quote is not sent until the coordinator acts. */
+        /** The quote is not sent until someone acts: the coordinator, or for a missing price the Sales Manager. */
         NOT_READY
     }
 
@@ -86,9 +87,9 @@ public final class PlateFeeRule {
         COMPANY_BORNE,
         /** REFUSED: another SKU of the same quote prints with these sets and carries their fee. */
         SHARED_ON_QUOTE,
-        /** NOT_READY: the plates must be made again and nobody entered the cost of it yet. */
+        /** NOT_READY: the plates must be made again and the Production Coordinator has not decided it yet. */
         PLATE_REMAKE_COST_MISSING,
-        /** NOT_READY: a making the fee is for has no cost entered (a backfilled set): enter it first. */
+        /** NOT_READY: a making the fee is for has no price in the Sales Manager's plate price list. */
         PLATE_COST_MISSING,
         /** NOT_READY: the SKU has no plate set (none was written at its approval). */
         PLATE_SET_MISSING;
