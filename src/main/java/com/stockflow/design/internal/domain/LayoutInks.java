@@ -22,7 +22,9 @@ import java.util.Set;
  *   <li>a photo or a gradient brings no ink of its own, only the process colours ({@link PrintColours}) - and a white
  *       one when it has white areas;</li>
  *   <li>an ink only a measured image claims, which the reading does not show, is dropped; one it shows keeps the name
- *       and the marks the customer gave it, except the white mark: its colour says that.</li>
+ *       and the marks the customer gave it, except the white mark: its colour says that. Where a text or a drawing is
+ *       of nearly that colour, the image is printed with its ink, whichever of the two was placed first; an ink the
+ *       customer named stays.</li>
  * </ul>
  *
  * <p>An image the server could not read keeps what the studio wrote for it. The studio counts the same way
@@ -38,7 +40,8 @@ record LayoutInks(PrintBlock block, boolean continuous) {
     static LayoutInks of(Object document, PrintBlock block, List<PlacedImage> images,
                          Map<String, ImageAnalysis> readings) {
         Set<String> claimed = new HashSet<>();
-        Set<String> used = paintedColours(document);
+        Set<String> painted = paintedColours(document);
+        Set<String> used = new HashSet<>(painted);
         List<String> measured = new ArrayList<>();
         boolean continuous = false;
         for (PlacedImage image : images) {
@@ -52,6 +55,7 @@ record LayoutInks(PrintBlock block, boolean continuous) {
                 measured.add(WHITE);
             }
         }
+        List<Ink> paints = block.inks().stream().filter(ink -> painted.contains(ink.hex())).toList();
         List<Ink> inks = new ArrayList<>();
         for (Ink ink : block.inks()) {
             if (!claimed.contains(ink.hex()) || used.contains(ink.hex())) {
@@ -59,7 +63,9 @@ record LayoutInks(PrintBlock block, boolean continuous) {
                 continue;
             }
             Ink unmarked = new Ink(ink.hex(), ink.name(), ink.ref(), false, ink.spot(), ink.special());
-            if (measured.stream().anyMatch(hex -> isSame(unmarked, hex))) {
+            boolean named = ink.name() != null || ink.ref() != null;
+            if (measured.stream().anyMatch(hex -> isSame(unmarked, hex)
+                    && (named || paints.stream().noneMatch(paint -> isSame(paint, hex))))) {
                 inks.add(unmarked);
             }
         }
