@@ -559,11 +559,12 @@ class DesignReviewIntegrationTest {
             as(reviewer ? coordinator : owner, reviewer);
             mvc.perform(get("/api/v1/design-fonts"))
                     .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.data.length()").value(8))
+                    .andExpect(jsonPath("$.data.length()").value(14))
                     .andExpect(jsonPath("$.data[0].code").value("be-vietnam-pro"))
                     .andExpect(jsonPath("$.data[0].label").value("Be Vietnam Pro"))
                     .andExpect(jsonPath("$.data[7].code").value("pacifico"))
-                    .andExpect(jsonPath("$.data[7].label").value("Pacifico"));
+                    .andExpect(jsonPath("$.data[7].label").value("Pacifico"))
+                    .andExpect(jsonPath("$.data[13].code").value("bungee"));
         }
     }
 

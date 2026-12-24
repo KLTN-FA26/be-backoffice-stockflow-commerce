@@ -1,6 +1,12 @@
 package com.stockflow.design.internal.typesetting;
 
+import com.stockflow.product.api.PrintFont;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.zip.GZIPInputStream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
@@ -55,5 +61,29 @@ class TextMetricsTest {
         assertThat(TextMetrics.measure("COMIC", false, false, TEN_MM_PT, 1.2, 0, "A")).isEmpty();
         // An emoji is drawn by the browser in some other font: unmeasured, the caller checks the anchor.
         assertThat(TextMetrics.measure("montserrat", false, false, TEN_MM_PT, 1.2, 0, "Hi 😀")).isEmpty();
+    }
+
+    @Test
+    void theFontsAddedForTextTemplatesAreMeasuredAsTheStudioDrawsThem() {
+        // measureText at 1000 px: Mali bold 7.248 em, Bungee 6.772 em, Great Vibes 3.622 em.
+        assertThat(TextMetrics.measure("mali", true, false, TEN_MM_PT, 1.2, 0, "Cà phê sữa đá"))
+                .hasValueSatisfying(size -> assertThat(size.widthMm()).isCloseTo(72.48, within(0.25)));
+        assertThat(TextMetrics.measure("bungee", false, false, TEN_MM_PT, 1.2, 0, "KHUYẾN MÃI"))
+                .hasValueSatisfying(size -> assertThat(size.widthMm()).isCloseTo(67.72, within(0.25)));
+        assertThat(TextMetrics.measure("great-vibes", false, false, TEN_MM_PT, 1.2, 0, "Cảm ơn bạn"))
+                .hasValueSatisfying(size -> assertThat(size.widthMm()).isCloseTo(36.22, within(0.25)));
+    }
+
+    /** A font offered without its widths would leave the preflight guessing where its texts end. */
+    @ParameterizedTest
+    @EnumSource(PrintFont.class)
+    void everyFontOfferedIsMeasured(PrintFont font) throws IOException {
+        assertThat(TextMetrics.measure(font.code(), false, false, TEN_MM_PT, 1.2, 0, "Ế Ợ ₫ 50% – “Đ”")).isPresent();
+        assertThat(TextMetrics.measure(font.code(), true, false, TEN_MM_PT, 1.2, 0, "Ế")).isPresent();
+        // Read from the table: an italic it lacks is measured as the upright one, and Mali's are as wide.
+        try (var in = new GZIPInputStream(getClass().getResourceAsStream("/design/font-metrics.json.gz"))) {
+            assertThat(new String(in.readAllBytes(), StandardCharsets.UTF_8).contains(
+                    "\"" + font.code() + "|italic|700\"")).isEqualTo(font.hasItalic());
+        }
     }
 }
