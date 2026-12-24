@@ -1011,7 +1011,7 @@ class DesignProjectIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT review_flags::text FROM design.design_draft WHERE id = ?::uuid",
                 String.class, flagged)).contains("\"rule\": \"SPECIAL_INK\"");
         assertThat(jdbc.queryForObject("SELECT counted_colours FROM design.design_draft WHERE id = ?::uuid",
-                Integer.class, flagged)).isEqualTo(1);
+                Integer.class, flagged)).as("the gold listed and the logo's black, read by the server").isEqualTo(2);
         assertThat(jdbc.queryForObject("SELECT review_flags::text FROM design.design_draft WHERE id = ?::uuid",
                 String.class, outside)).isEqualTo("[]");
     }
