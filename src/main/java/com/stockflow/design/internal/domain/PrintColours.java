@@ -10,8 +10,8 @@ import java.util.Map;
 
 /**
  * The colours a design counts under its print method, and the inks the method refuses (design-3d-print plan §4.2,
- * §4.3; §10.1 V5, V12, V19). The count is the entries of the layout's ink list - never a number the browser states -
- * read by the method's rules:
+ * §4.3; §10.1 V5, V12, V19). The count is the entries of the layout's ink list, corrected by what the server
+ * read in the images ({@link LayoutInks}) - never a number the browser states - read by the method's rules:
  *
  * <ul>
  *   <li>white on a white material (white paper, white kraft) is the material left bare, not an ink: neither counted
@@ -56,7 +56,7 @@ final class PrintColours {
     /**
      * Counts {@code block}'s inks under {@code rule} on {@code model}, adding to {@code issues} what the method refuses.
      *
-     * @param continuousImage whether a visible image is declared continuous
+     * @param continuousImage whether a visible image is a photo or a gradient
      */
     static Count count(DesignDocumentRules.PrintBlock block, PrintOption rule, PrintMaterialFacts material,
                        boolean continuousImage, List<Issue> issues) {

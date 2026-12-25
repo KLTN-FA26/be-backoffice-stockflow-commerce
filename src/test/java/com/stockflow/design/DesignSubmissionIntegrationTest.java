@@ -152,9 +152,23 @@ class DesignSubmissionIntegrationTest {
         return json.readTree(result.andReturn().getResponse().getContentAsString()).get("data");
     }
 
+    /** The black every image of these tests is painted in, unless it says otherwise: the server reads it as an ink. */
+    private static final int BLACK = 0x1A1A1A;
+
     private static byte[] png(int width, int height) throws Exception {
+        return bars(width, height, BLACK);
+    }
+
+    /** An image of equal upright bars, one for each of {@code colours}. */
+    private static byte[] bars(int width, int height, int... colours) throws Exception {
+        var image = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+        for (int x = 0; x < width; x++) {
+            for (int y = 0; y < height; y++) {
+                image.setRGB(x, y, colours[x * colours.length / width]);
+            }
+        }
         var out = new ByteArrayOutputStream();
-        ImageIO.write(new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB), "png", out);
+        ImageIO.write(image, "png", out);
         return out.toByteArray();
     }
 
@@ -163,8 +177,12 @@ class DesignSubmissionIntegrationTest {
     }
 
     private String uploadLogo(int px) throws Exception {
+        return uploadLogo(png(px, px));
+    }
+
+    private String uploadLogo(byte[] image) throws Exception {
         return data(mvc.perform(multipart("/api/v1/designs/" + design + "/assets")
-                .file(new MockMultipartFile("file", "logo.png", "image/png", png(px, px))))
+                .file(new MockMultipartFile("file", "logo.png", "image/png", image)))
                 .andExpect(status().isCreated())).get("assetId").asText();
     }
 
@@ -450,6 +468,26 @@ class DesignSubmissionIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT notes FROM design.design_decision WHERE draft_id = ?::uuid AND "
                 + "decision = 'PREFLIGHT_FAILED' ORDER BY created_at DESC, id DESC LIMIT 1", String.class, design))
                 .isEqualTo("COLOR_COUNT_EXCEEDED");
+    }
+
+    /** kltn-docs 12 BR-05, settled 2026-12-24: nobody declares an image's colours, so what the server reads counts. */
+    @Test
+    void theColoursReadInAnImageCountThoughTheLayoutListsNone() throws Exception {
+        uploadFiles(saveLogoLayout(uploadLogo(bars(1200, 1200, 0xD82C35, 0x1B2A6B, 0x1F8A4C, 0xF2B705))));
+
+        submit(version())
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.details.designs[0].issues[0].rule").value("COLOR_COUNT_EXCEEDED"))
+                .andExpect(jsonPath("$.details.designs[0].issues[0].level").value("BLOCK"))
+                .andExpect(jsonPath("$.details.designs[0].issues[0].values.counted").value(4))
+                .andExpect(jsonPath("$.details.designs[0].issues[0].values.limit").value(3));
+        assertThat(column("status")).contains("DRAFT");
+
+        // One colour fewer is what screen printing takes: the same design goes, counted.
+        uploadFiles(saveLogoLayout(uploadLogo(bars(1200, 1200, 0xD82C35, 0x1B2A6B, 0x1F8A4C))));
+        submit(version()).andExpect(status().isCreated());
+        assertThat(column("counted_colours::text")).contains("3");
+        assertThat(column("review_flags::text")).contains("[]");
     }
 
     @Test

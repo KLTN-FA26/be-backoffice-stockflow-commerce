@@ -546,65 +546,98 @@ class LayoutPreflightPrintRulesTest {
         return new ImageAnalysis(ImageAnalysis.Format.PNG, ImageAnalysis.Outcome.ANALYSED,
                 ImageAnalysis.UnsureReason.NONE, 1200, 1200, colours,
                 List.of("#1A1A1A", "#FF0000", "#00FF00", "#0000FF").subList(0, Math.min(colours, 4)), tone, false,
-                false);
-    }
-
-    private static LayoutPreflight.ImageReadings reading(String asset, InkCheck check, ImageAnalysis analysis) {
-        return new LayoutPreflight.ImageReadings(Map.of(asset, new LayoutPreflight.ImageReading(analysis, check)), 0);
-    }
-
-    @Test
-    void anImageThatMeasuresMoreInksThanDeclaredGoesToReviewWithTheMeasuredValues() {
-        ImageAnalysis four = measured(4, ImageTone.FLAT);
-        InkCheck check = InkCheck.judge(List.of("#1A1A1A"), ImageTone.FLAT, four);
-        Object document = cleanCup(print("ONE_SIDE", false, ink("#1A1A1A")));
-
-        LayoutPreflight.Result result = assess(document, cup(PET), new Rule().build(), reading(LOGO, check, four));
-
-        Issue uncertain = only(result, "COLOR_COUNT_UNCERTAIN");
-        assertThat(uncertain.level()).isEqualTo(Level.REVIEW);
-        assertThat(uncertain.elementId()).isEqualTo("logo");
-        assertThat(uncertain.values()).containsEntry("verdict", "SUSPECT").containsEntry("cause",
-                "FEWER_INKS_DECLARED").containsEntry("declaredInks", 1).containsEntry("measuredInks", 4)
-                .containsEntry("measuredTone", "FLAT").containsEntry("estimated", 4).containsEntry("limit", 3)
-                .containsKey("measuredColours");
-        assertThat(result.blocked()).isFalse();
-        // The count stays the ink list's: the browser and the server count the same entries.
-        assertThat(result.countedColours()).isEqualTo(1);
-    }
-
-    @Test
-    void anImageTheServerCannotTellIsANoteUnlessTheEstimateReachesTheLimit() {
-        ImageAnalysis unreadable = ImageAnalysis.unsure(ImageAnalysis.Format.OTHER,
-                ImageAnalysis.UnsureReason.UNSUPPORTED_FORMAT);
-        InkCheck check = InkCheck.judge(List.of("#1A1A1A"), ImageTone.FLAT, unreadable);
-
-        Issue note = only(assess(cleanCup(print("ONE_SIDE", false, ink("#1A1A1A"))), cup(PET), new Rule().build(),
-                reading(LOGO, check, unreadable)), "COLOR_COUNT_UNCERTAIN");
-        assertThat(note.level()).isEqualTo(Level.NOTE);
-        assertThat(note.values()).containsEntry("verdict", "UNSURE").containsEntry("reason", "UNSUPPORTED_FORMAT");
-
-        String atLimit = print("ONE_SIDE", false, ink("#1A1A1A"), ink("#FF0000"), ink("#00FF00"));
-        assertThat(only(assess(cleanCup(atLimit), cup(PET), new Rule().build(), reading(LOGO, check, unreadable)),
-                "COLOR_COUNT_UNCERTAIN").level()).isEqualTo(Level.REVIEW);
+                false, false);
     }
 
     @Test
     void theSameImagePlacedTwiceIsFlaggedOnceAndImagesNotReadAreFlagged() {
-        ImageAnalysis four = measured(4, ImageTone.FLAT);
-        InkCheck check = InkCheck.judge(List.of("#1A1A1A"), ImageTone.FLAT, four);
+        LayoutPreflight.ImageReadings estimate = new LayoutPreflight.ImageReadings(
+                Map.of(LOGO, measured(2, ImageTone.UNSURE)), 0);
         String second = image("again", LOGO, mid(PET) + 10, middleV(PET), 10, "flat", "\"#1A1A1A\"");
         Object twice = doc(print("ONE_SIDE", false, ink("#1A1A1A")), "BODY", NONE,
                 logo(mid(PET) - 10, middleV(PET), 10), second);
 
-        assertThat(rules(assess(twice, cup(PET), new Rule().build(), reading(LOGO, check, four))))
-                .containsExactly("COLOR_COUNT_UNCERTAIN");
+        LayoutPreflight.Result result = assess(twice, cup(PET), new Rule().build(), estimate);
+        assertThat(rules(result)).containsExactly("COLOR_COUNT_UNCERTAIN");
+        assertThat(only(result, "COLOR_COUNT_UNCERTAIN").elementId()).isEqualTo("logo");
 
         LayoutPreflight.ImageReadings skipped = new LayoutPreflight.ImageReadings(Map.of(), 3);
         Issue unread = only(assess(cleanCup(print("ONE_SIDE", false, ink("#1A1A1A"))), cup(PET), new Rule().build(),
                 skipped), "IMAGES_NOT_ANALYSED");
         assertThat(unread.level()).isEqualTo(Level.REVIEW);
         assertThat(unread.values()).containsEntry("analysed", 0).containsEntry("skipped", 3);
+    }
+
+    // ---- the white of an image where the method has none (settled 2026-12-25: the coordinator sees it too) ----
+
+    private static LayoutPreflight.ImageReadings white(ImageTone tone, String... colours) {
+        return new LayoutPreflight.ImageReadings(Map.of(LOGO, new ImageAnalysis(ImageAnalysis.Format.PNG,
+                ImageAnalysis.Outcome.ANALYSED, ImageAnalysis.UnsureReason.NONE, 1200, 1200, colours.length,
+                List.of(colours), tone, false, true, false)), 0);
+    }
+
+    private static final String BARE = "WHITE_AREAS_BARE";
+
+    @Test
+    void theWhiteAnImageLeavesBareIsFlaggedForTheCoordinator() {
+        Rule offset = new Rule();
+        offset.whiteInk = false;
+        Object layout = cleanCup(print("ONE_SIDE", false, ink("#1A1A1A")));
+
+        LayoutPreflight.Result some = assess(layout, cup(PET), offset.build(),
+                white(ImageTone.FLAT, "#1A1A1A", "#FFFFFF"));
+        assertThat(some.blocked()).isFalse();
+        assertThat(some.countedColours()).isEqualTo(1);
+        assertThat(some.reviewFlags()).singleElement().satisfies(flag -> {
+            assertThat(flag.rule()).isEqualTo(BARE);
+            assertThat(flag.elementId()).isEqualTo("logo");
+            assertThat(flag.surfaceCode()).isEqualTo("BODY");
+            assertThat(flag.values()).containsExactly(Map.entry("allWhite", false));
+        });
+
+        // An all-white logo prints nothing at all: the flag says so.
+        LayoutPreflight.Result all = assess(layout, cup(PET), offset.build(), white(ImageTone.FLAT, "#FFFFFF"));
+        assertThat(only(all, BARE).values()).containsExactly(Map.entry("allWhite", true));
+    }
+
+    @Test
+    void whiteThatPrintsOrIsThePaperIsNotFlagged() {
+        LayoutPreflight.ImageReadings logo = white(ImageTone.FLAT, "#1A1A1A", "#FFFFFF");
+        Object layout = cleanCup(print("ONE_SIDE", false, ink("#1A1A1A")));
+        Rule rule = new Rule();
+        assertThat(rules(assess(layout, cup(PET), rule.build(), logo))).doesNotContain(BARE);
+
+        rule.whiteInk = false;
+        PrintConfig paper = cup(PAPER).withMaterial(new PrintMaterialFacts("paper-white", "Giấy trắng", "WHITE", null));
+        assertThat(rules(assess(doc(print("ONE_SIDE", false, ink("#1A1A1A")), "BODY", NONE,
+                logo(mid(PAPER), middleV(PAPER), 30)), paper, rule.build(), logo))).doesNotContain(BARE);
+        // No white in it, or not read: nothing to say of its white.
+        assertThat(rules(assess(layout, cup(PET), rule.build(), new LayoutPreflight.ImageReadings(
+                Map.of(LOGO, measured(1, ImageTone.FLAT)), 0)))).doesNotContain(BARE);
+        assertThat(rules(assess(layout, cup(PET), rule.build()))).doesNotContain(BARE);
+    }
+
+    @Test
+    void theBareWhiteIsSaidOncePerImageBesideItsOtherFlagsAndNotOfAnImageRefusedAnyway() {
+        Rule rule = new Rule();
+        rule.whiteInk = false;
+        rule.maxColours = 1;
+        String second = image("again", LOGO, mid(PET) + 10, middleV(PET), 10, "flat", "\"#1A1A1A\"");
+        Object twice = doc(print("ONE_SIDE", false, ink("#1A1A1A")), "BODY", NONE,
+                logo(mid(PET) - 10, middleV(PET), 10), second);
+        LayoutPreflight.Result unsure = assess(twice, cup(PET), rule.build(),
+                white(ImageTone.UNSURE, "#1A1A1A", "#FFFFFF"));
+        assertThat(rules(unsure)).containsExactly("COLOR_COUNT_UNCERTAIN", BARE);
+        assertThat(only(unsure, BARE).elementId()).isEqualTo("logo");
+
+        // A photo under solid inks is refused: its white is not worth a word, unless the coordinator decides on it.
+        Object photo = cleanCup(print("ONE_SIDE", false));
+        LayoutPreflight.ImageReadings sky = white(ImageTone.CONTINUOUS, "#8090A0", "#FFFFFF");
+        assertThat(rules(assess(photo, cup(PET), rule.build(), sky))).contains("TONE_NOT_ALLOWED").doesNotContain(BARE);
+        rule.policy = "REVIEW";
+        LayoutPreflight.Result decided = assess(photo, cup(PET), rule.build(), sky);
+        assertThat(rules(decided)).contains("TONE_NOT_ALLOWED", BARE);
+        assertThat(only(decided, BARE).values()).containsExactly(Map.entry("allWhite", false));
     }
 
     @Test

@@ -45,14 +45,18 @@ import java.util.Set;
  *
  * <h2>The rules of the print method (a layout of schema version 2, against the effective {@link PrintOption})</h2>
  * <ul>
- *   <li>the colour count and the inks ({@link PrintColours}): {@code COLOR_COUNT_EXCEEDED}, {@code WHITE_NOT_AVAILABLE},
+ *   <li>the colour count and the inks ({@link PrintColours}), of the ink list and of what the server read in the images
+ *       ({@link LayoutInks}): {@code COLOR_COUNT_EXCEEDED}, {@code WHITE_NOT_AVAILABLE},
  *       {@code UNDERBASE_NOT_AVAILABLE}, {@code INK_NOT_ALLOWED}, {@code SPECIAL_INK};</li>
- *   <li>{@code TONE_NOT_ALLOWED} - an image declared continuous under a method of solid inks ({@code SOLID},
- *       {@code TINT}); {@code TRANSPARENCY_NOT_ALLOWED} - an element less than fully opaque under {@code SOLID} (V18):
+ *   <li>{@code TONE_NOT_ALLOWED} - an image the server reads as a photo or a gradient under a method of solid inks
+ *       ({@code SOLID}, {@code TINT}); {@code TRANSPARENCY_NOT_ALLOWED} - an element less than fully opaque under {@code SOLID} (V18):
  *       both BLOCK, or REVIEW under a method whose over-limit policy is {@code REVIEW};</li>
- *   <li>{@code COLOR_COUNT_UNCERTAIN} - an image whose server reading contradicts what the studio declared (SUSPECT:
- *       REVIEW), or cannot be told (UNSURE: REVIEW when the estimate reaches the limit, else a NOTE);
+ *   <li>{@code COLOR_COUNT_UNCERTAIN} - an image the server could not read (REVIEW), or whose count is an estimate
+ *       (REVIEW when the count is at the limit, else a NOTE);
  *       {@code IMAGES_NOT_ANALYSED} (REVIEW) - images past the number the server reads per submission;</li>
+ *   <li>{@code WHITE_AREAS_BARE} (REVIEW) - an image with white areas under a method without white ink, on a material
+ *       that is not white: the customer was told and may send it, the coordinator sees that those areas show the
+ *       material, or that an all-white image prints nothing;</li>
  *   <li>{@code SURFACE_NOT_IN_LAYOUT} - a bag face the layout does not print carries something;
  *       {@code BACKGROUND_IN_FRAMES} (BLOCK) - a background on a cup printed in frames (one or two sides): the print
  *       file is the whole band, so the background would run round the cup while the method prints only the frames
@@ -137,15 +141,11 @@ public final class LayoutPreflight {
         }
     }
 
-    /** The server's reading of one image of the design: its analysis, and how it compares with the declaration. */
-    public record ImageReading(ImageAnalysis analysis, InkCheck check) {
-    }
-
     /**
      * The images the server read for this preflight, by asset id, and how many it did not read because of the bound
      * on readings per submission.
      */
-    public record ImageReadings(Map<String, ImageReading> byAsset, int skipped) {
+    public record ImageReadings(Map<String, ImageAnalysis> byAsset, int skipped) {
         public static final ImageReadings NONE = new ImageReadings(Map.of(), 0);
 
         public ImageReadings {
@@ -195,18 +195,18 @@ public final class LayoutPreflight {
         DesignDocumentRules.PrintBlock block = rule == null ? null : DesignDocumentRules.printBlock(document);
         List<Issue> designIssues = new ArrayList<>();
         PrintColours.Count count = null;
-        List<PlacedImage> images = placedImages(document);
         if (block != null) {
-            boolean continuous = images.stream().anyMatch(image -> image.tone() == ImageTone.CONTINUOUS);
-            count = PrintColours.count(block, rule, template.material(), continuous, designIssues);
+            List<PlacedImage> images = placedImages(document);
+            LayoutInks inks = LayoutInks.of(document, block, images, readings.byAsset(), rule.whiteInk());
+            count = PrintColours.count(inks.block(), rule, template.material(), inks.continuous(), designIssues);
             if (readings.skipped() > 0) {
                 designIssues.add(new Issue("IMAGES_NOT_ANALYSED", Level.REVIEW, null, null, readings.skipped()
                         + " images were not read by the server: the coordinator checks their colours",
                         PrintColours.values("analysed", readings.byAsset().size(), "skipped", readings.skipped())));
             }
         }
-        Context context = new Context(template, assets, rule, block, count, readings,
-                count == null ? 0 : estimate(count.colours(), images, readings), new HashSet<>());
+        Context context = new Context(template, assets, rule, block, count, readings, new HashSet<>(),
+                new HashSet<>());
         List<Issue> issues = new ArrayList<>();
         boolean content = false;
         for (PrintArea area : template.printAreas()) {
@@ -274,7 +274,7 @@ public final class LayoutPreflight {
     /** What every element's rules read besides the element. */
     private record Context(PrintConfig template, Map<String, Asset> assets, PrintOption rule,
                            DesignDocumentRules.PrintBlock block, PrintColours.Count count, ImageReadings readings,
-                           int estimated, Set<String> readingsFlagged) {
+                           Set<String> readingsFlagged, Set<String> bareFlagged) {
 
         /** Whether the method's own findings apply: a method and a layout that lists its inks. */
         boolean printRules() {
@@ -288,8 +288,9 @@ public final class LayoutPreflight {
     }
 
     /**
-     * The visible image elements of {@code document}, in print-area and z order, each with the inks and tone it
-     * declares: what the server analyses at submission ({@code DesignSubmissionService}) and compares here.
+     * The visible image elements of {@code document}, in print-area and z order, each with the inks and tone
+     * the studio wrote for it: what the server reads itself at submission ({@code DesignSubmissionService}), and falls
+     * back on for an image it cannot read.
      */
     public static List<PlacedImage> placedImages(Object document) {
         if (!(document instanceof Map<?, ?> root) || !(root.get("surfaces") instanceof Map<?, ?> surfaces)) {
@@ -320,22 +321,6 @@ public final class LayoutPreflight {
             }
         }
         return images;
-    }
-
-    /**
-     * The colours the design may really have (plan §4.3 "tính theo ước lượng"): the count of its inks, plus, for each
-     * image the server could not confirm, the inks it measured beyond those declared. Each image counted once.
-     */
-    private static int estimate(int counted, List<PlacedImage> images, ImageReadings readings) {
-        int estimated = counted;
-        Set<String> seen = new HashSet<>();
-        for (PlacedImage image : images) {
-            ImageReading reading = readings.byAsset().get(image.assetId());
-            if (reading != null && reading.check().verdict() != InkVerdict.CONSISTENT && seen.add(image.assetId())) {
-                estimated += Math.max(0, reading.check().measuredInks() - reading.check().declaredInks());
-            }
-        }
-        return estimated;
     }
 
     private static List<Issue> elementIssues(String code, PrintSurface surface, PrintFrames frames,
@@ -371,8 +356,12 @@ public final class LayoutPreflight {
                     issues.addAll(areaIssues(code, id, surface, frames, placement, box, flip,
                             Boolean.TRUE.equals(element.get("wrap")), false));
                     if (context.printRules()) {
-                        toneIssue(code, id, element, context).ifPresent(issues::add);
+                        java.util.Optional<Issue> tone = toneIssue(code, id, element, context);
+                        tone.ifPresent(issues::add);
                         readingIssue(code, id, assetId, context).ifPresent(issues::add);
+                        if (tone.filter(Issue::blocks).isEmpty()) {
+                            bareWhiteIssue(code, id, assetId, context).ifPresent(issues::add);
+                        }
                     }
                 }
                 case "shape" -> {
@@ -429,9 +418,10 @@ public final class LayoutPreflight {
     /** A continuous image under a method of solid inks (plan §4.2 "Ảnh chụp, ảnh chuyển sắc"). */
     private static java.util.Optional<Issue> toneIssue(String code, String id, Map<?, ?> element, Context context) {
         String toneMode = context.rule().toneMode();
-        boolean continuous = ImageTone.fromDeclared(element.get("tone") instanceof String tone ? tone : null)
-                == ImageTone.CONTINUOUS;
-        if (!continuous || "PHOTO".equals(toneMode)) {
+        ImageAnalysis reading = element.get("assetId") instanceof String key ? context.readings().byAsset().get(key)
+                : null;
+        ImageTone declared = ImageTone.fromDeclared(element.get("tone") instanceof String tone ? tone : null);
+        if (LayoutInks.tone(declared, reading) != ImageTone.CONTINUOUS || "PHOTO".equals(toneMode)) {
             return java.util.Optional.empty();
         }
         return java.util.Optional.of(new Issue("TONE_NOT_ALLOWED", context.softened(), code, id,
@@ -440,35 +430,51 @@ public final class LayoutPreflight {
     }
 
     /**
-     * The server's reading of the image against the declaration (plan §4.3, §10.1 V5): a reading that contradicts it
-     * always sends the design to the coordinator; one that cannot tell does so only when the estimate reaches the limit,
-     * else it is a note. Read once per image: the same image placed twice is flagged at its first place.
+     * What the server's reading leaves open (kltn-docs 12 BR-05): an image it could not read always sends the design to
+     * the coordinator, who counts its colours by eye; one it read but cannot call flat or a photo does so only when the
+     * count is at the limit, where one colour more would be too many, else it is a note. Said once per image: the same
+     * image placed twice is flagged at its first place.
      */
     private static java.util.Optional<Issue> readingIssue(String code, String id, Object assetId, Context context) {
-        ImageReading reading = assetId instanceof String key ? context.readings().byAsset().get(key) : null;
-        if (reading == null || reading.check().verdict() == InkVerdict.CONSISTENT
+        ImageAnalysis reading = assetId instanceof String key ? context.readings().byAsset().get(key) : null;
+        if (reading == null || reading.analysed() && reading.tone() != ImageTone.UNSURE
                 || !context.readingsFlagged().add((String) assetId)) {
             return java.util.Optional.empty();
         }
-        InkCheck check = reading.check();
-        int limit = context.count().limit();
-        Level level = check.verdict() == InkVerdict.SUSPECT || context.estimated() >= limit ? Level.REVIEW
-                : Level.NOTE;
-        Map<String, Object> values = PrintColours.values("verdict", check.verdict().name(), "cause",
-                check.cause().name(), "declaredInks", check.declaredInks(), "measuredInks", check.measuredInks(),
-                "measuredTone", reading.analysis().tone().name(), "estimated", context.estimated(), "limit", limit);
-        if (!reading.analysis().analysed()) {
-            values.put("reason", reading.analysis().reason().name());
+        PrintColours.Count count = context.count();
+        Map<String, Object> values = PrintColours.values("cause",
+                reading.analysed() ? "MEASURED_TONE_UNSURE" : "NOT_MEASURABLE", "estimated", count.colours(), "limit",
+                count.limit());
+        if (reading.analysed()) {
+            values.put("measuredInks", reading.colourCount());
+            values.put("measuredTone", reading.tone().name());
+            values.put("measuredColours", reading.dominantColours());
+        } else {
+            values.put("reason", reading.reason().name());
         }
-        if (!reading.analysis().dominantColours().isEmpty()) {
-            values.put("measuredColours", reading.analysis().dominantColours());
+        return java.util.Optional.of(new Issue("COLOR_COUNT_UNCERTAIN",
+                !reading.analysed() || count.colours() >= count.limit() ? Level.REVIEW : Level.NOTE, code, id,
+                reading.analysed() ? "The image's " + reading.colourCount() + " colours are an estimate"
+                        : "The server cannot read this image's colours: the coordinator checks them", values));
+    }
+
+    /**
+     * The white areas of an image a method without white ink leaves bare on a material that is not white (kltn-docs 12
+     * BR-05): no ink and no refusal ({@link LayoutInks}), but the coordinator must see it before the plates are made -
+     * an image that is all white prints nothing. Said once per image, as {@link #readingIssue}.
+     */
+    private static java.util.Optional<Issue> bareWhiteIssue(String code, String id, Object assetId, Context context) {
+        ImageAnalysis reading = assetId instanceof String key ? context.readings().byAsset().get(key) : null;
+        if (reading == null || !reading.nearWhite() || context.rule().whiteInk()
+                || context.template().material().white() || !context.bareFlagged().add((String) assetId)) {
+            return java.util.Optional.empty();
         }
-        return java.util.Optional.of(new Issue("COLOR_COUNT_UNCERTAIN", level, code, id,
-                check.verdict() == InkVerdict.SUSPECT
-                        ? "The image measures " + check.measuredInks() + " inks (" + reading.analysis().tone()
-                        + "); " + check.declaredInks() + " were declared"
-                        : "The server cannot tell this image's colours for sure",
-                values));
+        boolean allWhite = reading.tone() == ImageTone.FLAT && reading.dominantColours().stream()
+                .allMatch(hex -> HexColour.parse(hex).map(HexColour::nearWhite).orElse(false));
+        return java.util.Optional.of(new Issue("WHITE_AREAS_BARE", Level.REVIEW, code, id, allWhite
+                ? "The image is all white and this method has no white ink: nothing of it prints"
+                : "This method has no white ink: the image's white areas show the material",
+                PrintColours.values("allWhite", allWhite)));
     }
 
     /** An element less than fully opaque under a method of solid inks only (plan §10.1 V18). */

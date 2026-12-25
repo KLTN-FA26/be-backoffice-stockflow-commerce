@@ -191,7 +191,7 @@ final class SvgColours {
                     : raster || unknownColour ? ImageTone.UNSURE : ImageTone.FLAT;
             List<String> listed = inks.stream().limit(ImageAnalysis.MAX_COLOURS_LISTED).map(HexColour::hex).toList();
             return new ImageAnalysis(Format.SVG, ImageAnalysis.Outcome.ANALYSED, UnsureReason.NONE, 0, 0,
-                    inks.size(), listed, tone, true, nearWhite);
+                    inks.size(), listed, tone, true, nearWhite, false);
         }
     }
 

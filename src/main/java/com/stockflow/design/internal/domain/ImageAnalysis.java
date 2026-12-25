@@ -23,16 +23,17 @@ import java.util.Objects;
  * @param tone             flat, continuous, or neither for sure
  * @param transparent      whether part of the image is transparent (always for an SVG: what it does not paint is)
  * @param nearWhite        whether it has near-white areas - which on a clear or brown material are a white ink
+ * @param whiteBackground  whether it lies on a white ground of its own - which such a material prints as a white box
  */
 public record ImageAnalysis(Format format, Outcome outcome, UnsureReason reason, int widthPx, int heightPx,
                             int colourCount, List<String> dominantColours, ImageTone tone, boolean transparent,
-                            boolean nearWhite) {
+                            boolean nearWhite, boolean whiteBackground) {
 
     /** The most colours listed: more than any spot method prints, few enough to show a reviewer. */
     public static final int MAX_COLOURS_LISTED = 16;
 
     /** What the bytes are. */
-    public enum Format { PNG, JPEG, SVG, OTHER }
+    public enum Format { PNG, JPEG, WEBP, SVG, OTHER }
 
     /** Whether the image was measured. */
     public enum Outcome { ANALYSED, UNSURE }
@@ -40,9 +41,9 @@ public record ImageAnalysis(Format format, Outcome outcome, UnsureReason reason,
     /** Why an image was not measured. */
     public enum UnsureReason {
         NONE,
-        /** Not a PNG, a JPEG or an SVG (a WebP, for one, which the JDK does not decode). */
+        /** Not a PNG, a JPEG, a WebP or an SVG. */
         UNSUPPORTED_FORMAT,
-        /** Damaged, truncated, or a variant the decoder refuses (a CMYK JPEG, an SVG that does not parse). */
+        /** Damaged, truncated, or a variant the decoder refuses (an SVG that does not parse). */
         UNREADABLE,
         /** More bytes than the analysis reads. */
         TOO_LARGE,
@@ -85,7 +86,7 @@ public record ImageAnalysis(Format format, Outcome outcome, UnsureReason reason,
             throw new IllegalArgumentException("An unsure analysis says why");
         }
         return new ImageAnalysis(format, Outcome.UNSURE, reason, widthPx, heightPx, 0, List.of(), ImageTone.UNSURE,
-                false, false);
+                false, false, false);
     }
 
     public boolean analysed() {

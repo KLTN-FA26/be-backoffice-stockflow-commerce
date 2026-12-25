@@ -2,7 +2,10 @@ package com.stockflow.design.internal.domain;
 
 import com.stockflow.design.internal.domain.ImageAnalysis.Format;
 import com.stockflow.design.internal.domain.ImageAnalysis.UnsureReason;
+import java.awt.Rectangle;
+import java.awt.color.ColorSpace;
 import java.awt.image.BufferedImage;
+import java.awt.image.Raster;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -17,13 +20,14 @@ import javax.imageio.stream.ImageInputStream;
 import javax.imageio.stream.MemoryCacheImageInputStream;
 
 /**
- * The coarse measurement of a PNG or JPEG: how many flat inks it has, and whether it is flat at all.
+ * The coarse measurement of a PNG, JPEG or WebP: how many flat inks it has, and whether it is flat at all.
  *
  * <h2>Bounded cost</h2>
  * <p>The header is read first: an image of more than {@value #MAX_SOURCE_PIXELS} pixels is not decoded, whatever its
  * file size (a few kilobytes of PNG can claim gigapixels). The rest is decoded subsampled - every n-th pixel of every
  * n-th row - straight to at most {@value #MAX_SIDE} pixels a side, so the decoded raster never exceeds
- * {@value #MAX_SIDE}² pixels. Subsampling rather than smoothing on purpose: it picks real pixels, so a flat ink stays
+ * {@value #MAX_SIDE}² pixels. A subject that fills little of the image is decoded once more the same way, that part only,
+ * so a small logo is read as well as a large one. Subsampling rather than smoothing on purpose: it picks real pixels, so a flat ink stays
  * exactly its colour instead of growing a fringe of blends. Everything after that is a few passes over that raster and
  * a fixed 32,768-bucket histogram; the colour clusters are capped at {@value #MAX_CLUSTERS}.</p>
  *
@@ -32,15 +36,19 @@ import javax.imageio.stream.MemoryCacheImageInputStream;
  *   <li>Pixels with alpha below half are transparent, not white and not an ink (§4.2).</li>
  *   <li>The rest go into a 5-bit-per-channel histogram; buckets are clustered greedily, most-used first, into the
  *       nearest cluster within {@value #TOLERANCE} (RGB distance), so JPEG noise and near shades merge.</li>
- *   <li>A cluster under {@value #MIN_SHARE_PERCENT}% of the painted pixels is no ink. A larger one is an ink when at
- *       least half its pixels are interior (all four neighbours in the same cluster): a flat area is. A thin one is an
- *       ink too - a stroke, a small type - unless its colour lies between two larger inks: that is an anti-aliased
- *       edge, a blend of the two.</li>
+ *   <li>The colour most of the border is, as far as it reaches inwards, is the ground (white paper, usually). It is
+ *       one of the inks, but shares are of the rest, the subject: on a large white sheet every colour of a small logo
+ *       would be a speck.</li>
+ *   <li>A cluster is an ink when at least half its pixels are interior (all four neighbours in the same cluster) - a
+ *       flat area - and it is no speck ({@value #MIN_SOLID_SHARE} of the subject). A thin one needs
+ *       {@value #MIN_SHARE_PERCENT}%: it is an ink too - a stroke, a small type - unless its colour lies between two
+ *       larger inks or next to one: that is an anti-aliased edge, or the halo JPEG leaves round a letter.</li>
  *   <li>Pixels that are no ink but lie within two pixels of an ink are edges and explain themselves; the rest are
  *       unexplained.</li>
  *   <li>Where two clusters meet, a flat image steps sharply (or through a thin edge); a gradient or a photo steps
  *       softly, the neighbouring pixels nearly the same colour. The share of soft steps among the steps between
- *       clusters, the unexplained share, the colour overflow and the number of clusters decide the tone.</li>
+ *       clusters, the shading inside them, the unexplained share, the colour overflow and the number of inks decide the
+ *       tone.</li>
  * </ol>
  * <p>Every threshold here is a judgement, tuned on generated logos, type, gradients and noise; they are named so the
  * tests pin them. Nothing in it is random: the same bytes give the same answer.</p>
@@ -57,11 +65,27 @@ final class RasterAnalysis {
     static final int TOLERANCE = 32;
     static final int MIN_SHARE_PERCENT = 1;
     static final double MIN_SHARE = MIN_SHARE_PERCENT / 100.0;
+    /** A flat area this small a share of the subject is still an ink: a dot in a logo is a plate like any other. */
+    static final double MIN_SOLID_SHARE = 0.002;
+    /** Fewer pixels than this are noise, whatever their share. */
+    static final int MIN_INK_PIXELS = 12;
+    /** A thin edge this close (RGB distance) to a larger ink is that ink blurred: JPEG's halo round a letter. */
+    static final int FRINGE_TOLERANCE = 48;
     static final int MAX_CLUSTERS = 64;
-    /** A painting with more inks than this is not a flat design: no spot method prints it. */
-    static final int MAX_FLAT_INKS = 24;
+    /** An image with more inks than this is not a flat design: no method prints it but as a picture. */
+    static final int MAX_FLAT_INKS = PrintColours.MOST_COLOURS;
+    /** A subject whose longer side is under this share of the image's is read again from close up. */
+    static final double CLOSE_UP_SHARE = 0.75;
     /** Neighbouring pixels of two clusters closer than this are a soft step: one tone running into the next. */
     static final int SOFT_STEP = 16;
+    /** From this share of soft steps on, an image is a gradient or a photo. */
+    static final double SOFT_SHARE = 0.5;
+    /** From this share it is one too when as many pixels inside its inks are off them: a gradient with sharp type. */
+    static final double HALF_SOFT_SHARE = 0.25;
+    /** A pixel this far (RGB distance) from the ink it is in is shading, not noise. */
+    static final int SHADED_STEP = 12;
+    /** Fewer steps than this say nothing about tone. */
+    static final int MIN_STEPS = 20;
     /** How far (in pixels) an edge may be from the ink it borders. */
     static final int EDGE_RADIUS = 2;
 
@@ -74,9 +98,6 @@ final class RasterAnalysis {
     }
 
     static ImageAnalysis analyse(byte[] content, Format format) {
-        BufferedImage image;
-        int width;
-        int height;
         try (ImageInputStream in = new MemoryCacheImageInputStream(new ByteArrayInputStream(content))) {
             Iterator<ImageReader> readers = ImageIO.getImageReaders(in);
             if (!readers.hasNext()) {
@@ -84,9 +105,9 @@ final class RasterAnalysis {
             }
             ImageReader reader = readers.next();
             try {
-                reader.setInput(in, true, true);
-                width = reader.getWidth(0);
-                height = reader.getHeight(0);
+                reader.setInput(in, false, true);
+                int width = reader.getWidth(0);
+                int height = reader.getHeight(0);
                 if (width <= 0 || height <= 0) {
                     return ImageAnalysis.unsure(format, UnsureReason.UNREADABLE);
                 }
@@ -97,10 +118,11 @@ final class RasterAnalysis {
                 if (pixels < MIN_SOURCE_PIXELS) {
                     return ImageAnalysis.unsure(format, UnsureReason.TOO_SMALL, width, height);
                 }
-                int step = (Math.max(width, height) + MAX_SIDE - 1) / MAX_SIDE;
-                ImageReadParam param = reader.getDefaultReadParam();
-                param.setSourceSubsampling(step, step, 0, 0);
-                image = reader.read(0, param);
+                Rectangle all = new Rectangle(width, height);
+                Measure whole = measure(reader, all);
+                Rectangle subject = whole.smallSubject(all, stepOf(all));
+                Measure close = subject == null ? whole : measure(reader, subject);
+                return close.result(format, whole, width, height);
             } finally {
                 reader.dispose();
             }
@@ -108,13 +130,48 @@ final class RasterAnalysis {
             // The uploader controls the bytes: a damaged or exotic file ends as "unsure", never as a 500.
             return ImageAnalysis.unsure(format, UnsureReason.UNREADABLE);
         }
-        if (image == null) {
-            return ImageAnalysis.unsure(format, UnsureReason.UNREADABLE);
-        }
+    }
+
+    private static int stepOf(Rectangle region) {
+        return (Math.max(region.width, region.height) + MAX_SIDE - 1) / MAX_SIDE;
+    }
+
+    /** Decodes {@code region} to at most {@value #MAX_SIDE} pixels a side and measures it. */
+    private static Measure measure(ImageReader reader, Rectangle region) throws IOException {
+        ImageReadParam param = reader.getDefaultReadParam();
+        param.setSourceRegion(region);
+        param.setSourceSubsampling(stepOf(region), stepOf(region), 0, 0);
+        BufferedImage image = reader.read(0, param);
+        return new Measure(argb(image), image.getWidth(), image.getHeight());
+    }
+
+    /**
+     * The image's pixels as a browser shows them. The JDK's own conversion reads grey as linear light and CMYK through
+     * a press profile, and both come out paler than what the customer sees; so those two are read by plain arithmetic.
+     */
+    private static int[] argb(BufferedImage image) {
         int w = image.getWidth();
         int h = image.getHeight();
         int[] argb = image.getRGB(0, 0, w, h, null, 0, w);
-        return new Measure(argb, w, h).result(format, width, height);
+        int space = image.getColorModel().getColorSpace().getType();
+        Raster raster = image.getRaster();
+        int bands = raster.getNumBands();
+        if (space == ColorSpace.TYPE_GRAY || space == ColorSpace.TYPE_CMYK && bands == 4) {
+            int[] samples = raster.getPixels(0, 0, w, h, (int[]) null);
+            int max = (1 << raster.getSampleModel().getSampleSize(0)) - 1;
+            for (int i = 0; i < argb.length; i++) {
+                int at = i * bands;
+                argb[i] = argb[i] & 0xFF000000 | (bands < 4 ? 0x010101 * (samples[at] * 255 / max)
+                        : light(samples[at], samples[at + 3]) << 16 | light(samples[at + 1], samples[at + 3]) << 8
+                                | light(samples[at + 2], samples[at + 3]));
+            }
+        }
+        return argb;
+    }
+
+    /** What is left of a channel's light under an ink and the black over it. */
+    private static int light(int ink, int black) {
+        return (255 - ink) * (255 - black) / 255;
     }
 
     /** The passes over one decoded raster. */
@@ -126,7 +183,6 @@ final class RasterAnalysis {
 
         private int painted;
         private int transparentPixels;
-        private int nearWhitePixels;
         private final long[] bucketCount = new long[BUCKETS];
         private final long[][] bucketSum = new long[3][BUCKETS];
         private final int[] bucketLabel = new int[BUCKETS];
@@ -134,42 +190,134 @@ final class RasterAnalysis {
         private final List<Cluster> clusters = new ArrayList<>();
         private long overflow;
 
+        /** Which pixels are the plain ground, what it is (null: none), and how many painted pixels are not. */
+        private final boolean[] ground;
+        private Cluster groundInk;
+        private int subject;
+
         Measure(int[] argb, int w, int h) {
             this.argb = argb;
             this.w = w;
             this.h = h;
             this.labels = new int[argb.length];
-        }
-
-        ImageAnalysis result(Format format, int sourceWidth, int sourceHeight) {
+            this.ground = new boolean[argb.length];
             histogram();
-            boolean transparent = transparentPixels > 0 && transparentPixels * 1000L >= argb.length;
-            if (painted < MIN_PAINTED_PIXELS) {
-                return ImageAnalysis.unsure(format, UnsureReason.NOTHING_PAINTED, sourceWidth, sourceHeight);
-            }
             cluster();
             label();
             interiors();
-            List<Cluster> inks = inks();
-            long unexplained = unexplained();
-            double softShare = softShare();
-            double overflowShare = (double) overflow / painted;
-            double unexplainedShare = (double) unexplained / painted;
-            long significant = clusters.stream().filter(c -> c.count >= MIN_SHARE * painted).count();
+            ground();
+        }
 
-            ImageTone tone;
-            if (overflowShare > 0.02 || significant > MAX_FLAT_INKS || softShare >= 0.5 || unexplainedShare >= 0.25) {
-                tone = ImageTone.CONTINUOUS;
-            } else if (softShare <= 0.2 && unexplainedShare <= 0.05 && overflowShare <= 0.005) {
-                tone = ImageTone.FLAT;
-            } else {
-                tone = ImageTone.UNSURE;
+        /**
+         * Where the subject is in the source, when it fills little enough of {@code all} for a closer look to show more
+         * than this one did; else null. {@code step} is the subsampling this raster was read with.
+         */
+        Rectangle smallSubject(Rectangle all, int step) {
+            if (step == 1) {
+                return null;
             }
-            List<String> colours = inks.stream().limit(ImageAnalysis.MAX_COLOURS_LISTED)
-                    .map(c -> c.mode.hex()).toList();
-            boolean nearWhite = nearWhitePixels >= MIN_SHARE * painted;
+            int left = w;
+            int top = h;
+            int right = -1;
+            int bottom = -1;
+            for (int i = 0; i < labels.length; i++) {
+                if (labels[i] != TRANSPARENT && !ground[i]) {
+                    left = Math.min(left, i % w);
+                    right = Math.max(right, i % w);
+                    top = Math.min(top, i / w);
+                    bottom = Math.max(bottom, i / w);
+                }
+            }
+            int side = Math.max(right - left, bottom - top) + 1;
+            if (right < 0 || side > CLOSE_UP_SHARE * Math.max(w, h)) {
+                return null;
+            }
+            int margin = Math.max(2, side / 20);
+            return new Rectangle((left - margin) * step, (top - margin) * step,
+                    (right - left + 1 + 2 * margin) * step, (bottom - top + 1 + 2 * margin) * step).intersection(all);
+        }
+
+        /** This raster's reading of the image; {@code whole} is the reading of all of it (this one, or a wider one). */
+        ImageAnalysis result(Format format, Measure whole, int sourceWidth, int sourceHeight) {
+            if (painted < MIN_PAINTED_PIXELS) {
+                return ImageAnalysis.unsure(format, UnsureReason.NOTHING_PAINTED, sourceWidth, sourceHeight);
+            }
+            List<Cluster> inks = inks();
+            ImageTone tone = tone(inks);
+            if (whole != this && whole.softShare() >= SOFT_SHARE) {
+                // Close up, a gradient's steps are finer and fall inside one cluster more often: either look will do.
+                tone = ImageTone.CONTINUOUS;
+            }
+            boolean transparent = whole.transparentPixels > 0
+                    && whole.transparentPixels * 1000L >= whole.argb.length;
+            // A photo has bright spots; only an area of white is one the press must print (or leave bare).
+            long leastWhite = Math.round((tone == ImageTone.CONTINUOUS ? MIN_SHARE : 0) * subject);
+            boolean nearWhite = inks.stream().anyMatch(c -> c.mode.nearWhite() && c.count >= leastWhite);
+            List<String> colours = inks.stream().limit(ImageAnalysis.MAX_COLOURS_LISTED).map(c -> c.mode.hex()).toList();
+            boolean whiteBackground = whole.groundInk != null && whole.groundInk.mode.nearWhite();
             return new ImageAnalysis(format, ImageAnalysis.Outcome.ANALYSED, UnsureReason.NONE, sourceWidth,
-                    sourceHeight, inks.size(), colours, tone, transparent, nearWhite);
+                    sourceHeight, inks.size(), colours, tone, transparent, nearWhite, whiteBackground);
+        }
+
+        private ImageTone tone(List<Cluster> inks) {
+            double softShare = softShare();
+            double overflowShare = (double) overflow / subject;
+            double unexplainedShare = (double) unexplained() / subject;
+            if (overflowShare > 0.02 || inks.size() > MAX_FLAT_INKS || softShare >= SOFT_SHARE
+                    || softShare >= HALF_SOFT_SHARE && shadedShare() >= HALF_SOFT_SHARE || unexplainedShare >= 0.25) {
+                return ImageTone.CONTINUOUS;
+            }
+            return softShare <= 0.2 && unexplainedShare <= 0.05 && overflowShare <= 0.005 ? ImageTone.FLAT
+                    : ImageTone.UNSURE;
+        }
+
+        /**
+         * The plain ground the subject lies on: the ink most of the image's border is, as far as it reaches from the
+         * border. It is still one of the image's inks (a white one on a clear cup is a plate), but shares are counted
+         * without it, or a small logo on a large white sheet would drown.
+         */
+        private void ground() {
+            int[] queue = new int[argb.length];
+            int tail = 0;
+            int[] onBorder = new int[MAX_CLUSTERS];
+            int border = 0;
+            int most = 0;
+            for (int i = 0; i < labels.length; i++) {
+                if (onBorder(i)) {
+                    border++;
+                    if (labels[i] >= 0 && labels[i] < MAX_CLUSTERS && ++onBorder[labels[i]] > onBorder[most]) {
+                        most = labels[i];
+                    }
+                }
+            }
+            subject = painted;
+            if (onBorder[most] * 2 < border) {
+                return;
+            }
+            for (int i = 0; i < labels.length; i++) {
+                if (onBorder(i) && labels[i] == most) {
+                    ground[i] = true;
+                    queue[tail++] = i;
+                }
+            }
+            for (int head = 0; head < tail; head++) {
+                int i = queue[head];
+                int x = i % w;
+                for (int next : new int[] {x > 0 ? i - 1 : i, x < w - 1 ? i + 1 : i, i - w, i + w}) {
+                    if (next >= 0 && next < labels.length && !ground[next] && labels[next] == most) {
+                        ground[next] = true;
+                        queue[tail++] = next;
+                    }
+                }
+            }
+            groundInk = clusters.get(most);
+            if (painted - tail >= MIN_PAINTED_PIXELS) {
+                subject = painted - tail;
+            }
+        }
+
+        private boolean onBorder(int i) {
+            return i < w || i >= labels.length - w || i % w == 0 || i % w == w - 1;
         }
 
         private void histogram() {
@@ -187,9 +335,6 @@ final class RasterAnalysis {
                 bucketSum[0][bucket] += r;
                 bucketSum[1][bucket] += g;
                 bucketSum[2][bucket] += b;
-                if (HexColour.nearWhite(r, g, b)) {
-                    nearWhitePixels++;
-                }
             }
         }
 
@@ -243,16 +388,18 @@ final class RasterAnalysis {
         private void interiors() {
             for (int y = 0; y < h; y++) {
                 for (int x = 0; x < w; x++) {
-                    int label = labels[y * w + x];
-                    if (label < 0 || label >= MAX_CLUSTERS) {
-                        continue;
-                    }
-                    if (same(x - 1, y, label) && same(x + 1, y, label) && same(x, y - 1, label)
-                            && same(x, y + 1, label)) {
-                        clusters.get(label).interior++;
+                    if (isInterior(x, y)) {
+                        clusters.get(labels[y * w + x]).interior++;
                     }
                 }
             }
+        }
+
+        /** Whether the pixel is in a cluster, and so are all four of its neighbours. */
+        private boolean isInterior(int x, int y) {
+            int label = labels[y * w + x];
+            return label >= 0 && label < MAX_CLUSTERS && same(x - 1, y, label) && same(x + 1, y, label)
+                    && same(x, y - 1, label) && same(x, y + 1, label);
         }
 
         /** Outside the raster counts as the same: an area running off the image's edge is still an area. */
@@ -266,15 +413,22 @@ final class RasterAnalysis {
             bySize.sort(Comparator.<Cluster>comparingLong(c -> -c.count).thenComparingInt(c -> c.index));
             List<Cluster> inks = new ArrayList<>();
             for (Cluster c : bySize) {
-                if (c.count < MIN_SHARE * painted) {
+                boolean solid = c.interior * 2 >= c.count;
+                if (c.count < MIN_INK_PIXELS || c.count < (solid ? MIN_SOLID_SHARE : MIN_SHARE) * subject) {
                     continue;
                 }
-                if (c.interior * 2 >= c.count || !blendOf(c, inks)) {
+                if (solid || !fringeOf(c, inks) && !blendOf(c, inks)) {
                     c.ink = true;
                     inks.add(c);
                 }
             }
             return inks;
+        }
+
+        /** Whether the colour is a larger ink's own, blurred by the compression. */
+        private static boolean fringeOf(Cluster c, List<Cluster> inks) {
+            return inks.stream().anyMatch(ink -> HexColour.distance(c.r(), c.g(), c.b(), ink.r(), ink.g(), ink.b())
+                    <= FRINGE_TOLERANCE);
         }
 
         /** Whether the colour lies between two inks already found: what anti-aliasing paints along their border. */
@@ -296,7 +450,7 @@ final class RasterAnalysis {
                     }
                     double d = HexColour.distance(c.r(), c.g(), c.b(),
                             a.r() + t * abR, a.g() + t * abG, a.b() + t * abB);
-                    if (d <= TOLERANCE) {
+                    if (d <= FRINGE_TOLERANCE) {
                         return true;
                     }
                 }
@@ -351,26 +505,42 @@ final class RasterAnalysis {
                     if (labels[i] == TRANSPARENT) {
                         continue;
                     }
-                    if (x + 1 < w && labels[i + 1] != TRANSPARENT && labels[i + 1] != labels[i]) {
-                        steps++;
-                        if (close(argb[i], argb[i + 1])) {
-                            soft++;
+                    for (int next : new int[] {x + 1 < w ? i + 1 : i, y + 1 < h ? i + w : i}) {
+                        if (labels[next] == TRANSPARENT || labels[next] == labels[i]) {
+                            continue;
                         }
-                    }
-                    if (y + 1 < h && labels[i + w] != TRANSPARENT && labels[i + w] != labels[i]) {
-                        steps++;
-                        if (close(argb[i], argb[i + w])) {
+                        if (close(argb[i], argb[next], SOFT_STEP)) {
+                            steps++;
                             soft++;
+                        } else if (!ground[i] && !ground[next]) {
+                            // Every outline steps sharply off the ground, a gradient's too: that tells nothing.
+                            steps++;
                         }
                     }
                 }
             }
-            return steps == 0 ? 0 : (double) soft / steps;
+            return steps < MIN_STEPS ? 0 : (double) soft / steps;
         }
 
-        private static boolean close(int p, int q) {
+        /** The share of the subject's flat-looking pixels that are visibly off their ink: a gradient inside one ink. */
+        private double shadedShare() {
+            long inside = 0;
+            long shaded = 0;
+            for (int i = 0; i < labels.length; i++) {
+                if (!ground[i] && isInterior(i % w, i / w)) {
+                    inside++;
+                    HexColour ink = clusters.get(labels[i]).mode;
+                    if (!close(argb[i], 0xFF000000 | ink.r() << 16 | ink.g() << 8 | ink.b(), SHADED_STEP)) {
+                        shaded++;
+                    }
+                }
+            }
+            return inside == 0 ? 0 : (double) shaded / inside;
+        }
+
+        private static boolean close(int p, int q, int step) {
             return HexColour.distance((p >> 16) & 0xFF, (p >> 8) & 0xFF, p & 0xFF,
-                    (q >> 16) & 0xFF, (q >> 8) & 0xFF, q & 0xFF) <= SOFT_STEP;
+                    (q >> 16) & 0xFF, (q >> 8) & 0xFF, q & 0xFF) <= step;
         }
 
         private static int bucketOf(int p) {

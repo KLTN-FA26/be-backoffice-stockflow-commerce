@@ -13,7 +13,6 @@ import com.stockflow.design.internal.domain.CustomerDesignRules;
 import com.stockflow.design.internal.domain.DesignDecisionType;
 import com.stockflow.design.internal.domain.DesignWorkflow;
 import com.stockflow.design.internal.domain.ImageAnalysis;
-import com.stockflow.design.internal.domain.InkCheck;
 import com.stockflow.design.internal.domain.LayoutPreflight;
 import com.stockflow.design.internal.entity.DesignArtifactJpaEntity;
 import com.stockflow.design.internal.entity.DesignDecisionJpaEntity;
@@ -243,9 +242,9 @@ public class DesignSubmissionService {
     /**
      * The second step's preflight, with no transaction held: the server reads each image of the layout - at most
      * {@value #MAX_IMAGES_READ}, each a decode of up to tens of megapixels; the rest go flagged
-     * ({@code IMAGES_NOT_ANALYSED}) - compares it with what the studio declared ({@link InkCheck}), and runs the layout
-     * preflight under the design's print rule ({@link LayoutPreflight#assess}). Images are read only under a print
-     * rule: without one the design is refused anyway.
+     * ({@code IMAGES_NOT_ANALYSED}) - counts the colours it found there itself, and runs the layout preflight
+     * under the design's print rule ({@link LayoutPreflight#assess}). Images are read only under a print rule: without
+     * one the design is refused anyway.
      */
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public Assessment assess(Plan plan) {
@@ -260,7 +259,7 @@ public class DesignSubmissionService {
     }
 
     private LayoutPreflight.ImageReadings readImages(Plan plan) {
-        Map<String, LayoutPreflight.ImageReading> read = new LinkedHashMap<>();
+        Map<String, ImageAnalysis> read = new LinkedHashMap<>();
         Set<String> skipped = new HashSet<>();
         for (LayoutPreflight.PlacedImage image : LayoutPreflight.placedImages(plan.document())) {
             String assetId = image.assetId();
@@ -271,15 +270,11 @@ public class DesignSubmissionService {
                 skipped.add(assetId);
                 continue;
             }
-            ImageAnalysis analysis;
             try {
-                analysis = imageAnalysis.analyse(plan.designId(), UUID.fromString(assetId));
+                read.put(assetId, imageAnalysis.analyse(plan.designId(), UUID.fromString(assetId)));
             } catch (BusinessException gone) {
                 // Removed since the first read: the preflight's ASSET_INVALID already speaks for it.
-                continue;
             }
-            read.put(assetId, new LayoutPreflight.ImageReading(analysis,
-                    InkCheck.judge(image.inks(), image.tone(), analysis)));
         }
         return new LayoutPreflight.ImageReadings(read, skipped.size());
     }

@@ -231,7 +231,7 @@ class DesignAssetServiceTest {
         UUID assetId = UUID.randomUUID();
         var reading = new ImageAnalysis(ImageAnalysis.Format.PNG, ImageAnalysis.Outcome.ANALYSED,
                 ImageAnalysis.UnsureReason.NONE, 1536, 1024, 2, List.of("#C2ABBD", "#6B4272"), ImageTone.FLAT,
-                true, false);
+                true, false, false);
         when(imageAnalysis.analyse(designId, assetId)).thenReturn(reading);
 
         assertThat(service.analysis(designId, assetId, owner, DesignReadRights.NONE)).isSameAs(reading);
