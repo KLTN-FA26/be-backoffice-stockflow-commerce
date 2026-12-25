@@ -156,13 +156,20 @@ public enum FileCategory {
      * 4.3): Illustrator, PDF, EPS, SVG or CorelDRAW, kept as uploaded, at a design image's size limit. Never parsed
      * beyond its signature, never rendered, never shown inline: it is only downloaded, as an attachment from the object
      * store's own host, by the staff and the printer who separate colours from it. That is why an SVG is allowed here
-     * and nowhere else - served as an attachment from another origin, its scripts never run in the application's page.
+     * (and in {@link #DESIGN_LIBRARY}, for the same reason) and nowhere else - served as an attachment from another origin, its scripts never run in the application's page.
      * The type is the one the design module assigns to the format it recognised, not the browser's guess, which for
      * these files is unreliable ({@code application/octet-stream} for a CorelDRAW file on most machines).
      */
     DESIGN_SOURCE("design-sources", 50 * 1024 * 1024,
             Set.of("application/illustrator", "application/pdf", "application/postscript", "image/svg+xml",
-                    "application/vnd.corel-draw"));
+                    "application/vnd.corel-draw")),
+
+    /**
+     * The SVG a background or an element of the studio's library was read from (kltn-docs 12 §4.13), uploaded by the
+     * Sales Manager. The server reads its outlines into the database and the studio paints those; the file itself is
+     * never rendered or shown, only downloaded again as an attachment, as a {@link #DESIGN_SOURCE} is.
+     */
+    DESIGN_LIBRARY("design-library", 1024 * 1024, Set.of("image/svg+xml"));
 
     private final String prefix;
     private final long maxBytes;

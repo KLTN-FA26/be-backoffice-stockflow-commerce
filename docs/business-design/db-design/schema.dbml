@@ -1112,6 +1112,21 @@ Enum design.design_draft_status {
   ARCHIVED
 }
 
+Enum design.design_library_group_kind {
+  BACKGROUND
+  ELEMENT
+}
+
+Enum design.design_library_item_kind {
+  BACKGROUND
+  ELEMENT
+}
+
+Enum design.design_library_item_status {
+  ACTIVE
+  INACTIVE
+}
+
 Enum design.design_project_status {
   ACTIVE
   ARCHIVED
@@ -5590,6 +5605,45 @@ Table design.design_draft [headercolor: #AA4A9E] {
   review_flags        jsonb
 }
 
+Table design.design_library_group [headercolor: #AA4A9E] {
+  id               uuid [pk]
+  kind             design.design_library_group_kind [not null]
+  name             varchar(60) [not null]
+  sort_order       int [not null]
+  version          bigint [not null]
+  created_at       timestamptz [not null]
+  created_by       varchar(100)
+  last_modified_at timestamptz
+  last_modified_by varchar(100)
+  indexes {
+    (id, kind) [unique]
+  }
+}
+
+Table design.design_library_item [headercolor: #AA4A9E] {
+  id               uuid [pk]
+  kind             design.design_library_item_kind [not null]
+  group_id         uuid [not null]
+  name             varchar(100) [not null]
+  drawing_key      varchar(64) [not null]
+  width            double precision [not null]
+  height           double precision [not null]
+  shapes           jsonb [not null]
+  colours          jsonb [not null]
+  colour_count     int [not null]
+  source_key       varchar(500) [not null, unique]
+  source_name      varchar(255) [not null]
+  source_size      bigint [not null]
+  source_sha256    varchar(64) [not null]
+  status           design.design_library_item_status [not null]
+  sort_order       int [not null]
+  version          bigint [not null]
+  created_at       timestamptz [not null]
+  created_by       varchar(100)
+  last_modified_at timestamptz
+  last_modified_by varchar(100)
+}
+
 Table design.design_project [headercolor: #AA4A9E] {
   id               uuid [pk]
   customer_id      uuid [not null]
@@ -5958,8 +6012,8 @@ Table fulfillment.dispatch_load_document_print_item [headercolor: #2C7873] {
   last_modified_at timestamptz
   last_modified_by varchar(100)
   indexes {
-    (print_id, doc_key) [unique]
     (print_id, seq) [unique]
+    (print_id, doc_key) [unique]
   }
 }
 
@@ -6927,9 +6981,9 @@ Table chat.message [headercolor: #4C93A8] {
   deal_order_id     uuid
   design_topic      boolean [not null, default: false]
   indexes {
-    (id, conversation_id) [unique]
-    (id, kind) [unique]
     (conversation_id, seq) [unique]
+    (id, kind) [unique]
+    (id, conversation_id) [unique]
   }
 }
 
@@ -7972,6 +8026,7 @@ Ref: design.design_draft.(project_id, customer_id) > design.design_project.(id, 
 Ref: design.design_draft.reviewed_by > identity.app_user.id
 Ref: design.design_draft.template_id > product.customization_templates.id
 Ref: design.design_draft.variant_id > product.variants.id
+Ref: design.design_library_item.(group_id, kind) > design.design_library_group.(id, kind)
 Ref: design.design_project.customer_id > customer.customer.id
 Ref: design.design_project.owner_user_id > identity.app_user.id
 Ref: design.design_project_asset.project_id > design.design_project.id
@@ -8485,6 +8540,8 @@ TableGroup design_group [color: #AA4A9E] {
   design.design_decision_issue
   design.design_document
   design.design_draft
+  design.design_library_group
+  design.design_library_item
   design.design_project
   design.design_project_asset
   design.design_project_event

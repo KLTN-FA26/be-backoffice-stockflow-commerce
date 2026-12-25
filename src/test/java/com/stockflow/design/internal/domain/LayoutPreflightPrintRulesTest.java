@@ -364,6 +364,11 @@ class LayoutPreflightPrintRulesTest {
         Issue issue = only(assess(document, cup(PET), rule.build()), "TRANSPARENCY_NOT_ALLOWED");
         assertThat(issue.level()).isEqualTo(Level.BLOCK);
         assertThat(issue.values()).containsEntry("opacity", 0.5);
+        // The studio library's elements too (kltn-docs 12 §4.13).
+        Object shape = doc(print("ONE_SIDE", false, ink("#1A1A1A")), "BODY", NONE, "{\"id\":\"leaf\",\"type\":\"shape\","
+                + "\"opacity\":0.5,\"widthMm\":20,\"heightMm\":20,\"placement\":{\"u\":" + mid(PET) + ",\"v\":"
+                + middleV(PET) + ",\"rotationDeg\":0,\"scale\":1}}");
+        assertThat(rules(assess(shape, cup(PET), rule.build()))).containsExactly("TRANSPARENCY_NOT_ALLOWED");
 
         rule.toneMode = "TINT";
         assertThat(rules(assess(document, cup(PET), rule.build()))).doesNotContain("TRANSPARENCY_NOT_ALLOWED");

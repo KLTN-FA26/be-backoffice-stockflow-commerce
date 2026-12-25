@@ -12,5 +12,7 @@ public final class DesignResources {
     public static final String QUOTE_REQUESTS = "design-quote-requests";
     /** Sales' pre-review of customers' designs before the coordinator (design-3d-print plan §11; V20270411000400). */
     public static final String SALES_REVIEWS = "design-sales-reviews";
+    /** The studio's backgrounds and elements, kept in the back office (kltn-docs 12 §4.13; V20270422000610). */
+    public static final String LIBRARY = "design-library";
     private DesignResources() { }
 }

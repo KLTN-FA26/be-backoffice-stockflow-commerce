@@ -12,8 +12,9 @@ import java.util.Set;
 
 /**
  * The design files a draft revision or a confirmed snapshot names, the images and source files a customer uploaded into
- * a design, and the files in a design project's library, for the orphaned-file sweep. Every revision and every image row is kept, so only a file whose attaching transaction
- * never committed is an orphan.
+ * a design, the files in a design project's library and those of the studio's library, for the orphaned-file sweep. Every
+ * revision and every image row is kept, so only a file whose attaching transaction never committed is an orphan - or, in
+ * the studio's library, one its item was given another file for.
  */
 @Component
 class DesignFileReferences implements StoredFileReferences {
@@ -27,7 +28,7 @@ class DesignFileReferences implements StoredFileReferences {
     @Override
     public Set<FileCategory> categories() {
         return Set.of(FileCategory.DESIGN_RENDER, FileCategory.DESIGN_ASSET, FileCategory.PRINT_MODEL,
-                FileCategory.DESIGN_SOURCE);
+                FileCategory.DESIGN_SOURCE, FileCategory.DESIGN_LIBRARY);
     }
 
     @Override
@@ -48,6 +49,12 @@ class DesignFileReferences implements StoredFileReferences {
             // A source file row is never removed, and a snapshot freezes only keys such rows name (task 4.3).
             return new HashSet<>(jdbc.queryForList(
                     "SELECT storage_key FROM design.design_source_file WHERE storage_key IN (:keys)",
+                    Map.of("keys", keys), String.class));
+        }
+        if (category == FileCategory.DESIGN_LIBRARY) {
+            // The file a library item was last read from; one it no longer names is nobody's (kltn-docs 12 BR-27).
+            return new HashSet<>(jdbc.queryForList(
+                    "SELECT source_key FROM design.design_library_item WHERE source_key IN (:keys)",
                     Map.of("keys", keys), String.class));
         }
         if (category == FileCategory.PRINT_MODEL) {

@@ -81,14 +81,15 @@ class StoragePolicyTest {
     }
 
     /**
-     * SVG served inline from the application's origin is stored cross-site scripting. The one exception is a design's
+     * SVG served inline from the application's origin is stored cross-site scripting. The two exceptions are the studio
+     * library's files, downloaded as attachments the same way ({@code DesignLibraryItemService.source}), and a design's
      * source file (task 4.3): an SVG original the customer attaches, only ever downloaded as an attachment from the
      * object store's own host ({@code DesignSourceFileService.download}, {@link FileTransfers#downloadLink(String,
      * String)}), never shown in a page - so its scripts never run where the application's session lives.
      */
     @ParameterizedTest
-    @EnumSource(value = FileCategory.class, names = "DESIGN_SOURCE", mode = EnumSource.Mode.EXCLUDE)
-    @DisplayName("no category but a design's source files accepts SVG, which would be stored cross-site scripting")
+    @EnumSource(value = FileCategory.class, names = {"DESIGN_SOURCE", "DESIGN_LIBRARY"}, mode = EnumSource.Mode.EXCLUDE)
+    @DisplayName("no category but a design's source files and the studio's library accepts SVG, which would be stored cross-site scripting")
     void noCategoryAcceptsSvg(FileCategory category) {
         assertThat(category.allowedContentTypes()).doesNotContain("image/svg+xml");
         assertThat(category.allowedContentTypes()).isNotEmpty();

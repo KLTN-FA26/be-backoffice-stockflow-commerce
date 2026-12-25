@@ -116,6 +116,8 @@ class PermissionMatrixTest {
                     + "the token; no customer id is taken from the request)"),
             Map.entry("GET /api/v1/design-fonts", "the fonts the design studio offers (BE-18): a fixed system list, no "
                     + "customer's data at all"),
+            Map.entry("GET /api/v1/design-library-items/studio", "the backgrounds and elements the design studio offers "
+                    + "(kltn-docs 12 §4.13): the same for everybody, no customer's data at all"),
             Map.entry("GET /api/v1/orders/me", "the caller's own orders, selected by the customer profile of the token"),
             Map.entry("GET /api/v1/orders/me/contracts", "visible contracts of the customer profile resolved from the token"),
             Map.entry("GET /api/v1/returns/me", "the caller's own returns, selected by the customer profile of the token"),
@@ -479,6 +481,12 @@ class PermissionMatrixTest {
                     Role.SYSTEM_ADMIN)),
             Map.entry("product-print-methods:UPDATE", Set.of(Role.SALES_MANAGER, Role.PRODUCTION_COORDINATOR,
                     Role.SYSTEM_ADMIN)),
+            // V20270422000610 (kltn-docs 12 §4.13): the studio's library; customers read it under design-designs:READ.
+            Map.entry("design-library:VIEW_PAGE", Set.of(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            Map.entry("design-library:READ", Set.of(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            Map.entry("design-library:CREATE", Set.of(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            Map.entry("design-library:UPDATE", Set.of(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            Map.entry("design-library:DELETE", Set.of(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
             Map.entry("fulfillment-shipment-cancellations:UPDATE", Set.of(Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
             // 09B G13, kltn-docs 09 §2: Sales send the customer the POD / waybill file; never the customer (BR-05).
             Map.entry("fulfillment-delivery-documents:READ", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
