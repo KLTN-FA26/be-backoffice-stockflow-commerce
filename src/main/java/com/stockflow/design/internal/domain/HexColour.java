@@ -64,6 +64,16 @@ record HexColour(int r, int g, int b) {
         return min >= 235 && max - min <= 20;
     }
 
+    /**
+     * Dark and nearly grey: what the eye calls black. Design programs write the black ink many ways (#000000, #231F20,
+     * #1D1D1B), further apart than two shades of one ink are, and the press prints them all with its one black.
+     */
+    boolean nearBlack() {
+        int min = Math.min(r, Math.min(g, b));
+        int max = Math.max(r, Math.max(g, b));
+        return max <= 48 && max - min <= 16;
+    }
+
     String hex() {
         return String.format(Locale.ROOT, "#%02X%02X%02X", r, g, b);
     }

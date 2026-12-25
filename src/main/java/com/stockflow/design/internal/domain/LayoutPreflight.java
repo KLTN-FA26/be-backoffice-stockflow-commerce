@@ -54,6 +54,9 @@ import java.util.Set;
  *   <li>{@code COLOR_COUNT_UNCERTAIN} - an image the server could not read (REVIEW), or whose count is an estimate
  *       (REVIEW when the count is at the limit, else a NOTE);
  *       {@code IMAGES_NOT_ANALYSED} (REVIEW) - images past the number the server reads per submission;</li>
+ *   <li>{@code WHITE_AREAS_BARE} (REVIEW) - an image with white areas under a method without white ink, on a material
+ *       that is not white: the customer was told and may send it, the coordinator sees that those areas show the
+ *       material, or that an all-white image prints nothing;</li>
  *   <li>{@code SURFACE_NOT_IN_LAYOUT} - a bag face the layout does not print carries something;
  *       {@code BACKGROUND_IN_FRAMES} (BLOCK) - a background on a cup printed in frames (one or two sides): the print
  *       file is the whole band, so the background would run round the cup while the method prints only the frames
@@ -202,7 +205,8 @@ public final class LayoutPreflight {
                         PrintColours.values("analysed", readings.byAsset().size(), "skipped", readings.skipped())));
             }
         }
-        Context context = new Context(template, assets, rule, block, count, readings, new HashSet<>());
+        Context context = new Context(template, assets, rule, block, count, readings, new HashSet<>(),
+                new HashSet<>());
         List<Issue> issues = new ArrayList<>();
         boolean content = false;
         for (PrintArea area : template.printAreas()) {
@@ -270,7 +274,7 @@ public final class LayoutPreflight {
     /** What every element's rules read besides the element. */
     private record Context(PrintConfig template, Map<String, Asset> assets, PrintOption rule,
                            DesignDocumentRules.PrintBlock block, PrintColours.Count count, ImageReadings readings,
-                           Set<String> readingsFlagged) {
+                           Set<String> readingsFlagged, Set<String> bareFlagged) {
 
         /** Whether the method's own findings apply: a method and a layout that lists its inks. */
         boolean printRules() {
@@ -352,8 +356,12 @@ public final class LayoutPreflight {
                     issues.addAll(areaIssues(code, id, surface, frames, placement, box, flip,
                             Boolean.TRUE.equals(element.get("wrap")), false));
                     if (context.printRules()) {
-                        toneIssue(code, id, element, context).ifPresent(issues::add);
+                        java.util.Optional<Issue> tone = toneIssue(code, id, element, context);
+                        tone.ifPresent(issues::add);
                         readingIssue(code, id, assetId, context).ifPresent(issues::add);
+                        if (tone.filter(Issue::blocks).isEmpty()) {
+                            bareWhiteIssue(code, id, assetId, context).ifPresent(issues::add);
+                        }
                     }
                 }
                 case "shape" -> {
@@ -448,6 +456,25 @@ public final class LayoutPreflight {
                 !reading.analysed() || count.colours() >= count.limit() ? Level.REVIEW : Level.NOTE, code, id,
                 reading.analysed() ? "The image's " + reading.colourCount() + " colours are an estimate"
                         : "The server cannot read this image's colours: the coordinator checks them", values));
+    }
+
+    /**
+     * The white areas of an image a method without white ink leaves bare on a material that is not white (kltn-docs 12
+     * BR-05): no ink and no refusal ({@link LayoutInks}), but the coordinator must see it before the plates are made -
+     * an image that is all white prints nothing. Said once per image, as {@link #readingIssue}.
+     */
+    private static java.util.Optional<Issue> bareWhiteIssue(String code, String id, Object assetId, Context context) {
+        ImageAnalysis reading = assetId instanceof String key ? context.readings().byAsset().get(key) : null;
+        if (reading == null || !reading.nearWhite() || context.rule().whiteInk()
+                || context.template().material().white() || !context.bareFlagged().add((String) assetId)) {
+            return java.util.Optional.empty();
+        }
+        boolean allWhite = reading.tone() == ImageTone.FLAT && reading.dominantColours().stream()
+                .allMatch(hex -> HexColour.parse(hex).map(HexColour::nearWhite).orElse(false));
+        return java.util.Optional.of(new Issue("WHITE_AREAS_BARE", Level.REVIEW, code, id, allWhite
+                ? "The image is all white and this method has no white ink: nothing of it prints"
+                : "This method has no white ink: the image's white areas show the material",
+                PrintColours.values("allWhite", allWhite)));
     }
 
     /** An element less than fully opaque under a method of solid inks only (plan §10.1 V18). */

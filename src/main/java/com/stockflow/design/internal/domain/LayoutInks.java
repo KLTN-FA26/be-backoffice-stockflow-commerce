@@ -10,6 +10,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Stream;
 
 /**
  * The inks a layout really needs (kltn-docs 12 BR-05, settled 2026-12-24): the ink list the studio saved, corrected by
@@ -18,7 +19,8 @@ import java.util.Set;
  *
  * <ul>
  *   <li>every colour measured in a flat (or not quite flat) image is an ink; one within {@link RasterAnalysis#TOLERANCE}
- *       of an ink already listed is that ink, unless one of the two is white and the other is not;</li>
+ *       of an ink already listed is that ink, unless one of the two is white and the other is not; so is one that is
+ *       black where that ink is black, however far apart ({@link HexColour#nearBlack}, settled 2026-12-25);</li>
  *   <li>a photo or a gradient brings no ink of its own, only the process colours ({@link PrintColours}) - and a white
  *       one when it has white areas;</li>
  *   <li>under a method without white ink the white of an image is no ink: it is left bare, the stock showing through,
@@ -71,8 +73,9 @@ record LayoutInks(PrintBlock block, boolean continuous) {
             }
             Ink unmarked = new Ink(ink.hex(), ink.name(), ink.ref(), false, ink.spot(), ink.special());
             boolean named = ink.name() != null || ink.ref() != null;
+            // Not one an ink kept above already prints: a logo's two blacks, listed apart before.
             if (measured.stream().anyMatch(hex -> isSame(unmarked, hex)
-                    && (named || paints.stream().noneMatch(paint -> isSame(paint, hex))))) {
+                    && (named || Stream.concat(paints.stream(), inks.stream()).noneMatch(kept -> isSame(kept, hex))))) {
                 inks.add(unmarked);
             }
         }
@@ -89,14 +92,15 @@ record LayoutInks(PrintBlock block, boolean continuous) {
         return reading != null && reading.analysed() ? reading.tone() : declared;
     }
 
-    /** Whether a measured colour is printed with {@code ink}: both white, or neither and close enough to be one. */
+    /** Whether a measured colour is printed with {@code ink}: both white, or neither and both black or close enough. */
     private static boolean isSame(Ink ink, String measured) {
         Optional<HexColour> a = HexColour.parse(ink.hex());
         Optional<HexColour> b = HexColour.parse(measured);
         if (a.isEmpty() || b.isEmpty() || PrintColours.isWhite(ink) != b.get().nearWhite()) {
             return false;
         }
-        return b.get().nearWhite() || a.get().distance(b.get()) <= RasterAnalysis.TOLERANCE;
+        return b.get().nearWhite() || a.get().nearBlack() && b.get().nearBlack()
+                || a.get().distance(b.get()) <= RasterAnalysis.TOLERANCE;
     }
 
     /** The colours visible texts, strokes, library drawings and the backgrounds set, upper-case. */
