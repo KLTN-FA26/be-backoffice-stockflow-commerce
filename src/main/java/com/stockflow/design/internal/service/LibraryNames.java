@@ -3,12 +3,18 @@ package com.stockflow.design.internal.service;
 import com.stockflow.common.api.FieldError;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
+import com.stockflow.design.internal.domain.LibraryKind;
+import com.stockflow.design.internal.entity.DesignLibraryGroupJpaEntity;
+import com.stockflow.design.internal.repository.DesignLibraryGroupJpaRepository;
+import java.text.Normalizer;
 import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Supplier;
 import org.springframework.dao.DataIntegrityViolationException;
 
-/** What a library item's name and a group's share: trimmed, bounded, and once per kind whatever its case. */
+/** What library items, text templates and groups share: a name's rules, the search by it, the group one is under. */
 final class LibraryNames {
 
     /** Stands for "no row to leave out" in a name check. */
@@ -52,5 +58,24 @@ final class LibraryNames {
             throw new BusinessException(ErrorCode.OPTIMISTIC_LOCK,
                     "Changed meanwhile (version %d, action based on %d)".formatted(stored, read));
         }
+    }
+
+    /** @throws BusinessException {@code DESIGN_LIBRARY_GROUP_NOT_FOUND} on no group, or one of another kind */
+    static DesignLibraryGroupJpaEntity group(DesignLibraryGroupJpaRepository groups, UUID id, LibraryKind kind) {
+        return (id == null ? Optional.<DesignLibraryGroupJpaEntity>empty() : groups.findById(id))
+                .filter(group -> group.getKind() == kind)
+                .orElseThrow(() -> new BusinessException(ErrorCode.DESIGN_LIBRARY_GROUP_NOT_FOUND,
+                        "No group " + id + " for " + kind, List.of(FieldError.localized("groupId", "No such group",
+                                "NotFound", "refusal.designLibrary.group"))).localized("refusal.designLibrary.group"));
+    }
+
+    /** "Cà phê" → {@code %ca phe%}, folded as {@code public.unaccent} folds the stored name. */
+    static String pattern(String q) {
+        if (q == null || q.isBlank()) {
+            return null;
+        }
+        String folded = Normalizer.normalize(q.strip().toLowerCase(Locale.ROOT), Normalizer.Form.NFD)
+                .replaceAll("\\p{M}+", "").replace('đ', 'd');
+        return "%" + folded.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
     }
 }

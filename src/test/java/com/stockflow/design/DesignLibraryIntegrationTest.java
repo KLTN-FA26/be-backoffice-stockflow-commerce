@@ -27,15 +27,14 @@ import com.stockflow.design.internal.domain.LibraryKind;
 import com.stockflow.design.internal.service.DesignLibraryItemService;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.SecuredIntegrationTest;
+import com.stockflow.support.ThreadStatements;
 import jakarta.persistence.EntityManager;
-import jakarta.persistence.EntityManagerFactory;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import org.hibernate.SessionFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -45,6 +44,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
@@ -58,6 +58,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * is shown.
  */
 @SecuredIntegrationTest
+@TestPropertySource(properties = ThreadStatements.PROPERTY)
 class DesignLibraryIntegrationTest {
 
     private static final String ITEMS = "/api/v1/design-library-items";
@@ -68,7 +69,6 @@ class DesignLibraryIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired TransactionTemplate tx;
     @Autowired EntityManager entityManager;
-    @Autowired EntityManagerFactory entityManagerFactory;
     @Autowired DesignLibraryItemService service;
     @Autowired FileStorage storage;
     @MockitoBean JwtDecoder decoder;
@@ -211,6 +211,19 @@ class DesignLibraryIntegrationTest {
         call("SYSTEM_ADMIN", get(ITEMS).param("kind", "ELEMENT"), 200);
         call("CUSTOMER", get(ITEMS + "/studio").param("kind", "ELEMENT"), 200);
         call("WAREHOUSE_STAFF", get(ITEMS + "/studio").param("kind", "ELEMENT"), 403);
+    }
+
+    @Test
+    @DisplayName("A text template is no item: every item route refuses the kind")
+    void refusesTextTemplates() throws Exception {
+        for (var request : List.of(get(ITEMS).param("kind", "TEXT"),
+                multipart(ITEMS + "/readings").file(file(svg("#000000"))).param("kind", "TEXT"),
+                creation("TEXT", group("TEXT", "Khuyến mãi"), "Chữ", svg("#000000")))) {
+            JsonNode refused = call("SALES_MANAGER", request, 400);
+            assertThat(refused.path("errorCode").asText()).isEqualTo("VALIDATION_FAILED");
+            assertThat(refused.path("fieldErrors").get(0).path("field").asText()).isEqualTo("kind");
+        }
+        call("CUSTOMER", get(ITEMS + "/studio").param("kind", "TEXT"), 400);
     }
 
     @Test
@@ -419,17 +432,10 @@ class DesignLibraryIntegrationTest {
         for (int i = 0; i < 4; i++) {
             show(create("ELEMENT", i % 2 == 0 ? "Mũi tên" : "Lá và hoa", "Hình " + i, svg("#00000" + i)));
         }
-        var statistics = entityManagerFactory.unwrap(SessionFactory.class).getStatistics();
-        boolean enabled = statistics.isStatisticsEnabled();
-        statistics.setStatisticsEnabled(true);
-        try {
-            statistics.clear();
-            assertThat(service.shown(LibraryKind.ELEMENT)).hasSize(4)
-                    .allSatisfy(item -> assertThat(item.groupName()).isNotBlank());
-            assertThat(statistics.getPrepareStatementCount()).isEqualTo(1);
-        } finally {
-            statistics.setStatisticsEnabled(enabled);
-        }
+        ThreadStatements.reset();
+        assertThat(service.shown(LibraryKind.ELEMENT)).hasSize(4)
+                .allSatisfy(item -> assertThat(item.groupName()).isNotBlank());
+        assertThat(ThreadStatements.count()).isEqualTo(1);
     }
 
     @Test

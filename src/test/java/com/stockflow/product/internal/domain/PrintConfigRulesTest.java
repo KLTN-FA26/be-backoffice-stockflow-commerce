@@ -204,7 +204,8 @@ class PrintConfigRulesTest {
                 });
         assertThat(com.stockflow.product.api.PrintFont.values()).extracting(
                 com.stockflow.product.api.PrintFont::code).containsExactly("be-vietnam-pro", "montserrat",
-                "roboto-slab", "playfair-display", "oswald", "dancing-script", "lobster", "pacifico");
+                "roboto-slab", "playfair-display", "oswald", "dancing-script", "lobster", "pacifico", "amatic-sc",
+                "yeseva-one", "mali", "great-vibes", "alfa-slab-one", "bungee");
     }
 
     private static void refusedAt(org.assertj.core.api.ThrowableAssert.ThrowingCallable call, String... fields) {

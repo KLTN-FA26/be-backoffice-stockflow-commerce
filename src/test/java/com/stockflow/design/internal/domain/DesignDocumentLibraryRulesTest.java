@@ -179,4 +179,20 @@ class DesignDocumentLibraryRulesTest {
             assertThat(problem()).contains("15 to 120 mm");
         }
     }
+
+    @Test
+    @DisplayName("texts of one group name it, with an id a studio could have made")
+    void acceptsATextGroup() {
+        Map<String, Object> text = new HashMap<>(Map.of("id", "t1", "type", "text", "color", "#111111"));
+        elements.add(text);
+        assertThat(problem()).isNull();
+        for (Object id : new Object[] {"g", "g".repeat(64)}) {
+            text.put("groupId", id);
+            assertThat(problem()).isNull();
+        }
+        for (Object id : new Object[] {"", "g".repeat(65), 7}) {
+            text.put("groupId", id);
+            assertThat(problem()).contains("groupId");
+        }
+    }
 }

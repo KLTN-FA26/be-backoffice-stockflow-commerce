@@ -32,6 +32,9 @@ import java.util.Set;
  * there and take as many colours as are given. A pattern of the studio before the library names a {@code patternId}
  * instead and is still accepted; that studio may be open while the server is newer.</p>
  *
+ * <p>Texts a template placed together name the same {@code groupId} (kltn-docs 12 BR-28). It only says what the studio
+ * moves together: each text is checked and printed on its own.</p>
+ *
  * <p>Shallow otherwise, on purpose. The studio validates the full shape as it edits; what the server must know here is
  * that the layout belongs to this design, names nothing it does not own, and states its colours in one list. Whether
  * the layout can be printed - resolution, frames, the colour limit, fonts - is preflight's question, asked when the
@@ -59,6 +62,9 @@ public final class DesignDocumentRules {
 
     /** The longest reference of an ink (a Pantone code, say). */
     public static final int MAX_INK_REF = 50;
+
+    /** The longest id of a text group. */
+    static final int MAX_GROUP_ID = 64;
 
     private static final Set<String> ELEMENT_TYPES = Set.of("image", "text", "drawing", "shape");
 
@@ -338,6 +344,9 @@ public final class DesignDocumentRules {
             }
             if (!(element.get("type") instanceof String type) || !ELEMENT_TYPES.contains(type)) {
                 return "Element " + shown(id) + " has no known type";
+            }
+            if (!optionalText(element.get("groupId"), MAX_GROUP_ID) || "".equals(element.get("groupId"))) {
+                return "Element " + shown(id) + ": groupId is 1 to " + MAX_GROUP_ID + " characters";
             }
             if (type.equals("image") && !(element.get("assetId") instanceof String asset
                     && frame.assetIds().contains(asset))) {
