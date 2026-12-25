@@ -12,14 +12,13 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stockflow.design.internal.service.DesignLibraryTextService;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.SecuredIntegrationTest;
+import com.stockflow.support.ThreadStatements;
 import jakarta.persistence.EntityManager;
-import jakarta.persistence.EntityManagerFactory;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import org.hibernate.SessionFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -27,6 +26,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
@@ -37,6 +37,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * deletes them, every wrong part is answered on its field, and the studio reads only what is shown.
  */
 @SecuredIntegrationTest
+@TestPropertySource(properties = ThreadStatements.PROPERTY)
 class DesignLibraryTextIntegrationTest {
 
     private static final String TEXTS = "/api/v1/design-library-texts";
@@ -47,7 +48,6 @@ class DesignLibraryTextIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired TransactionTemplate tx;
     @Autowired EntityManager entityManager;
-    @Autowired EntityManagerFactory entityManagerFactory;
     @Autowired DesignLibraryTextService service;
     @MockitoBean JwtDecoder decoder;
 
@@ -266,15 +266,8 @@ class DesignLibraryTextIntegrationTest {
         for (String name : List.of("Một", "Hai", "Ba")) {
             show(thanks(name));
         }
-        var statistics = entityManagerFactory.unwrap(SessionFactory.class).getStatistics();
-        boolean enabled = statistics.isStatisticsEnabled();
-        statistics.setStatisticsEnabled(true);
-        try {
-            statistics.clear();
-            assertThat(service.shown()).hasSize(3).allSatisfy(t -> assertThat(t.groupName()).isNotBlank());
-            assertThat(statistics.getPrepareStatementCount()).isEqualTo(1);
-        } finally {
-            statistics.setStatisticsEnabled(enabled);
-        }
+        ThreadStatements.reset();
+        assertThat(service.shown()).hasSize(3).allSatisfy(t -> assertThat(t.groupName()).isNotBlank());
+        assertThat(ThreadStatements.count()).isEqualTo(1);
     }
 }
