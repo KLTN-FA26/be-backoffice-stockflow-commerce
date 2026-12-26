@@ -28,6 +28,8 @@ public record ProjectPrintSummaryResponse(UUID projectId, String projectName, UU
             @Schema(description = "Null while the design chose no print method") String methodCode,
             String methodName,
             @Schema(allowableValues = {"ONE_SIDE", "TWO_SIDES", "FULL_WRAP"}) String layout,
+            @Schema(description = "The kind of product the design is on, which decides the faces a layout prints; null "
+                    + "for a design without a template", example = "parametric-box") String modelKind,
             @Schema(description = "Colours the submission counted over the whole design; null until counted")
             Integer machineColourCount,
             @Schema(description = "Colours the coordinator confirmed at approval; null unless APPROVED")

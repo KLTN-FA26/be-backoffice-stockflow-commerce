@@ -58,7 +58,8 @@ class PrintProductTypeTest {
     void theShapeOfAModelKindIsTheOneTheDatabaseFunctionGives() {
         assertThat(PrintShape.ofKind("parametric-cup")).contains(PrintShape.CUP);
         assertThat(PrintShape.ofKind("parametric-bag")).contains(PrintShape.BAG);
-        assertThat(PrintShape.ofKind("parametric-box")).isEmpty();
+        assertThat(PrintShape.ofKind("parametric-box")).contains(PrintShape.BOX);
+        assertThat(PrintShape.ofKind("gltf")).isEmpty();
         assertThat(PrintShape.ofKind(null)).isEmpty();
     }
 }

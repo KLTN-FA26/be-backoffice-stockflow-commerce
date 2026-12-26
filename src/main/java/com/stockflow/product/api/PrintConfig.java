@@ -46,11 +46,8 @@ public record PrintConfig(UUID templateId, UUID productId, UUID variantId, Strin
         allowedFontCodes = allowedFontCodes == null ? null : List.copyOf(allowedFontCodes);
         printAreas = List.copyOf(printAreas);
         model3d = model3d == null ? TemplateModel3d.NONE : model3d;
-        material = material != null ? material : PrintMaterialFacts.unknown(switch (model) {
-            case CupModel cup -> cup.material();
-            case BagModel bag -> bag.material();
-            case null -> null;
-        });
+        material = material != null ? material
+                : PrintMaterialFacts.unknown(model == null ? null : model.material());
     }
 
     /** A template whose material is read later (the persistence mapper's callers fill it in). */

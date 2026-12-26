@@ -3,6 +3,7 @@ package com.stockflow.product.internal.domain;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.product.api.BagModel;
+import com.stockflow.product.api.BoxModel;
 import com.stockflow.product.api.CupModel;
 import com.stockflow.product.api.PrintArea;
 import com.stockflow.product.api.PrintAreaShape;
@@ -35,6 +36,14 @@ class PrintConfigRulesTest {
             new PrintConfigRules.AreaSpec("BACK", "Mặt sau"),
             new PrintConfigRules.AreaSpec("LEFT", "Hông trái"),
             new PrintConfigRules.AreaSpec("RIGHT", "Hông phải"));
+    private static final BoxModel BOX_M = new BoxModel(200, 150, 80, "kraft-white");
+    private static final List<PrintConfigRules.AreaSpec> FACES = List.of(
+            new PrintConfigRules.AreaSpec("TOP", "Mặt nắp"),
+            new PrintConfigRules.AreaSpec("FRONT", "Mặt trước"),
+            new PrintConfigRules.AreaSpec("BACK", "Mặt sau"),
+            new PrintConfigRules.AreaSpec("LEFT", "Mặt trái"),
+            new PrintConfigRules.AreaSpec("RIGHT", "Mặt phải"),
+            new PrintConfigRules.AreaSpec("BOTTOM", "Mặt đáy"));
 
     @Test
     void aConicalCupUnrollsToTheSectorTheStorefrontComputes() {
@@ -85,8 +94,29 @@ class PrintConfigRulesTest {
         assertThat(sides).extracting(PrintArea::heightMm).containsOnly(265d);
     }
 
+    /** Owner decision 2026-12-26: the lid first, the base last, every face whole, whatever order they are sent in. */
+    @Test
+    void aBoxHasSixFacesPrintedToTheirEdges() {
+        List<PrintArea> faces = PrintConfigRules.areas(BOX_M, FACES);
+
+        assertThat(faces).extracting(PrintArea::code)
+                .containsExactly("TOP", "FRONT", "BACK", "LEFT", "RIGHT", "BOTTOM");
+        assertThat(faces).extracting(PrintArea::name)
+                .containsExactly("Mặt nắp", "Mặt trước", "Mặt sau", "Mặt trái", "Mặt phải", "Mặt đáy");
+        assertThat(faces).extracting(PrintArea::widthMm).containsExactly(200d, 200d, 200d, 150d, 150d, 200d);
+        assertThat(faces).extracting(PrintArea::heightMm).containsExactly(150d, 80d, 80d, 80d, 80d, 150d);
+        assertThat(faces).extracting(PrintArea::meshPart)
+                .containsExactly("top", "front", "back", "left", "right", "bottom");
+        assertThat(faces).allSatisfy(face -> assertThat(face.shape()).isInstanceOf(PrintAreaShape.Rect.class));
+
+        assertThat(PrintConfigRules.areas(BOX_M, FACES.reversed())).isEqualTo(faces);
+    }
+
     @Test
     void anAreaTheModelDoesNotHaveOrAMissingOneIsRefused() {
+        refused(() -> PrintConfigRules.areas(BOX_M, SIDES), "six print areas");
+        refused(() -> PrintConfigRules.areas(BOX_M, FACES.subList(0, 5)), "six print areas");
+        refused(() -> PrintConfigRules.areas(BAG_M, FACES), "four print areas");
         refused(() -> PrintConfigRules.areas(CUP_12OZ, SIDES), "one print area, BODY");
         refused(() -> PrintConfigRules.areas(BAG_M, SIDES.subList(0, 3)), "four print areas");
         refused(() -> PrintConfigRules.areas(BAG_M, List.of(SIDES.get(0), SIDES.get(0), SIDES.get(1), SIDES.get(2))),
@@ -109,6 +139,10 @@ class PrintConfigRulesTest {
                 "bottom margin");
         refused(() -> PrintConfigRules.areas(new BagModel(260, 120, 100, 40, 60, "kraft-brown"), SIDES),
                 "no height to print");
+        refused(() -> PrintConfigRules.areas(new BoxModel(0, 150, 80, "kraft-white"), FACES), "width");
+        refused(() -> PrintConfigRules.areas(new BoxModel(200, Double.NaN, 80, "kraft-white"), FACES), "depth");
+        refused(() -> PrintConfigRules.areas(new BoxModel(200, 150, 2000.01, "kraft-white"), FACES), "height");
+        assertThat(PrintConfigRules.areas(new BoxModel(2000, 2000, 2000, "kraft-white"), FACES)).hasSize(6);
     }
 
     @Test
@@ -158,6 +192,11 @@ class PrintConfigRulesTest {
                 "model.topFoldMm", "model.bottomMarginMm");
         refusedAt(() -> PrintConfigRules.areas(new BagModel(260, 120, 320, 40, -1, "kraft-brown"), SIDES),
                 "model.bottomMarginMm");
+        refusedAt(() -> PrintConfigRules.areas(new BoxModel(-1, 150, 80, "kraft-white"), FACES), "model.widthMm");
+        refusedAt(() -> PrintConfigRules.areas(new BoxModel(200, 0, 80, "kraft-white"), FACES), "model.depthMm");
+        refusedAt(() -> PrintConfigRules.areas(new BoxModel(200, 150, 0, "kraft-white"), FACES), "model.heightMm");
+        refusedAt(() -> PrintConfigRules.areas(new BoxModel(200, 150, 80, null), FACES), "model.material");
+        refusedAt(() -> PrintConfigRules.areas(BOX_M, FACES.subList(0, 5)), "printAreas");
         refusedAt(() -> PrintConfigRules.areas(BAG_M, SIDES.subList(0, 3)), "printAreas");
         // RIGHT is the fourth entry of the request: its index, not the model's order, names it.
         refusedAt(() -> PrintConfigRules.areas(BAG_M, List.of(SIDES.get(0), SIDES.get(1), SIDES.get(2),
@@ -174,6 +213,8 @@ class PrintConfigRulesTest {
                     assertThat(error.code()).isEqualTo("PrintAreaSet");
                     assertThat(error.message()).isEqualTo("A bag has four print areas: FRONT, BACK, LEFT and RIGHT");
                 });
+        assertThatThrownBy(() -> PrintConfigRules.areas(BOX_M, SIDES))
+                .extracting(ex -> ((BusinessException) ex).fieldErrors().get(0).code()).isEqualTo("PrintAreaSet");
     }
 
     /** kltn-docs 01 §4.10: a cup may be PP. */

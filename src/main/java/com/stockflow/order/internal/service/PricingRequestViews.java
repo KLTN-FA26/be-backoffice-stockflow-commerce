@@ -122,8 +122,9 @@ public final class PricingRequestViews {
 
     public record FactLine(UUID lineId, int lineNo, String sku, String productName, String variantName,
                            String material, String printMethodCode, String printMethodName, String layout,
-                           Integer colourCount, List<Ink> inks, Integer plateCount, FactPlateSet plateSet,
-                           List<WarehouseRef> warehouses, int unitsPerCarton, int cartons, long totalUnits, Carton carton,
+                           String modelKind, Integer colourCount, List<Ink> inks, Integer plateCount,
+                           FactPlateSet plateSet, List<WarehouseRef> warehouses, int unitsPerCarton, int cartons,
+                           long totalUnits, Carton carton,
                            BigDecimal totalVolumeM3, BigDecimal totalWeightKg, List<Integer> batchCartons,
                            Files files) {
     }

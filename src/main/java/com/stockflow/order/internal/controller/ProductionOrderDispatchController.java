@@ -45,7 +45,10 @@ class ProductionOrderDispatchController {
                                 @Schema(description = "Why it was approved over the method's colour limit; null within "
                                         + "it") String overLimitReason,
                                 @Schema(description = "The inks of the approved layout; empty for a layout that "
-                                        + "declares none") List<InkResponse> inks) {
+                                        + "declares none") List<InkResponse> inks,
+                                @Schema(description = "The kind of product the design is on, which decides the faces "
+                                        + "a layout prints; null when the design's snapshot has no template",
+                                        example = "parametric-box") String modelKind) {
     }
 
     /** One ink of the approved layout. */
@@ -127,7 +130,7 @@ class ProductionOrderDispatchController {
                 print == null ? null : new DossierPrintResponse(print.methodCode(), print.methodName(), print.layout(),
                         print.colourCount(), print.plateCount(), print.overLimitReason(), print.inks().stream()
                         .map(ink -> new InkResponse(ink.hex(), ink.name(), ink.ref(), ink.white(), ink.spot(),
-                                ink.special())).toList()),
+                                ink.special())).toList(), print.modelKind()),
                 dossier.files().stream().map(file -> new DossierFileResponse(file.kind().name(), file.name(),
                         file.contentType(), file.sizeBytes(), file.checksum(), file.url(), file.expiresAt())).toList(),
                 dossier.imageRights() == null ? null : new ImageRightsResponse(dossier.imageRights().terms(),

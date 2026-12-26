@@ -4,6 +4,7 @@ import com.stockflow.common.api.FieldError;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.product.api.BagModel;
+import com.stockflow.product.api.BoxModel;
 import com.stockflow.product.api.CupModel;
 import com.stockflow.product.api.TemplateModel3d;
 import org.junit.jupiter.api.Test;
@@ -22,6 +23,7 @@ class ModelFileRulesTest {
 
     private static final CupModel CUP = new CupModel(90, 60, 110, 3, 6, 8, "paper-white");
     private static final BagModel BAG = new BagModel(260, 120, 320, 40, 0, "kraft-brown");
+    private static final BoxModel BOX = new BoxModel(200, 150, 80, "kraft-white");
     private static final List<TemplateModel3d.Surface> BODY = List.of(surface("BODY", "print:BODY"));
 
     private static TemplateModel3d.Surface surface(String code, String mesh) {
@@ -59,8 +61,20 @@ class ModelFileRulesTest {
     }
 
     @Test
+    void everySizeOfABoxComesFromTheFileButTheMaterialIsFree() {
+        assertThat(ModelFileRules.changedMeasurements(BOX, new BoxModel(200.004, 150, 80, "kraft-brown"))).isEmpty();
+        assertThat(ModelFileRules.changedMeasurements(BOX, new BoxModel(240, 160, 75, "kraft-white")))
+                .containsExactly("model.widthMm", "model.depthMm", "model.heightMm");
+        assertThat(ModelFileRules.changedMeasurements(BOX, new BoxModel(200, 150.01, 80, "kraft-white")))
+                .containsExactly("model.depthMm");
+    }
+
+    @Test
     void anotherKindOrNoStoredModelIsAChange() {
         assertThat(ModelFileRules.changedMeasurements(CUP, BAG)).containsExactly("model.kind");
+        // A box entered as a bag with no fold, turned into a box: the sizes may be the same, the file is not.
+        assertThat(ModelFileRules.changedMeasurements(new BagModel(200, 150, 80, 0, 0, "kraft-white"), BOX))
+                .containsExactly("model.kind");
         assertThat(ModelFileRules.changedMeasurements(null, CUP)).containsExactly("model.kind");
     }
 

@@ -82,9 +82,9 @@ SELECT pg_temp.expect_ok('PM11 a method switched off and its name changed', $q$
     UPDATE product.print_methods SET status = 'INACTIVE', name = 'QA in UV (ngừng)' WHERE code = 'QA_UV' $q$);
 
 \echo '--- print_product_types'
-SELECT pg_temp.expect_fail('PT1 a box (ck_print_product_types_shape)', $q$
+SELECT pg_temp.expect_fail('PT1 a shape no model has (ck_print_product_types_shape)', $q$
     INSERT INTO product.print_product_types (id, code, name, shape)
-    VALUES (gen_random_uuid(), 'QA_BOX', 'QA hộp', 'BOX') $q$);
+    VALUES (gen_random_uuid(), 'QA_BOWL', 'QA tô', 'BOWL') $q$);
 SELECT pg_temp.expect_fail('PT2a a shape changed (tg_print_product_types_frozen)', $q$
     UPDATE product.print_product_types SET shape = 'BAG' WHERE code = 'CUP_PET' $q$);
 SELECT pg_temp.expect_fail('PT2b a code changed (tg_print_product_types_frozen)', $q$
@@ -260,9 +260,10 @@ SELECT pg_temp.expect_fail('VT3c that template''s model turned into a cup (tg_cu
        AND code = 'QA' $q$);
 SELECT pg_temp.expect_fail('VT4 a type removed while a variant is put in it (fk_print_variant_types_type)', $q$
     DELETE FROM product.print_product_types WHERE code = 'BAG_KRAFT_WHITE' $q$);
-SELECT pg_temp.expect_true('VT5 print_shape_of maps both kinds and nothing else',
+SELECT pg_temp.expect_true('VT5 print_shape_of maps the three kinds and nothing else',
     product.print_shape_of('parametric-cup') = 'CUP' AND product.print_shape_of('parametric-bag') = 'BAG'
-    AND product.print_shape_of('parametric-box') IS NULL);
+    AND product.print_shape_of('parametric-box') = 'BOX' AND product.print_shape_of('gltf') IS NULL
+    AND product.print_shape_of(NULL) IS NULL);
 
 \echo '--- print_rule_changes'
 CREATE FUNCTION pg_temp.change_insert(tier TEXT, action TEXT, method_id UUID, type_id UUID, variant UUID, layout TEXT,
@@ -379,13 +380,13 @@ SELECT pg_temp.expect_true('PE3 every role granted one advanced its version with
                    AND (r.version < 1 OR r.last_modified_at IS NULL OR r.last_modified_at < rp.created_at)));
 
 \echo '--- starting rows'
-SELECT pg_temp.expect_true('SD0 4 methods, 6 types with one material each, 32 cells',
+SELECT pg_temp.expect_true('SD0 4 methods, 7 types with one material each, 37 cells (the box: V20270426000100)',
     (SELECT count(*) FROM product.print_methods WHERE created_by = 'flyway') = 4
-    AND (SELECT count(*) FROM product.print_product_types WHERE created_by = 'flyway') = 6
+    AND (SELECT count(*) FROM product.print_product_types WHERE created_by = 'flyway') = 7
     AND (SELECT count(*) FROM product.print_product_type_materials m
            JOIN product.print_product_types t ON t.id = m.print_product_type_id
-          WHERE t.created_by = 'flyway') = 6
-    AND (SELECT count(*) FROM product.print_method_rules WHERE created_by = 'flyway') = 32);
+          WHERE t.created_by = 'flyway') = 7
+    AND (SELECT count(*) FROM product.print_method_rules WHERE created_by = 'flyway') = 37);
 ROLLBACK;
 
 -- The seed checks run on the database as migrated, without the cases above.
@@ -419,8 +420,8 @@ SELECT pg_temp.expect_true('SD2 every cell has the geometry of its shape (0 INCO
     NOT EXISTS (SELECT 1 FROM product.print_method_rules r
                  WHERE (r.shape = 'CUP' AND r.print_layout IN ('ONE_SIDE', 'TWO_SIDES') AND r.frame_width_mm IS NULL)
                     OR (r.shape = 'CUP' AND r.print_layout = 'FULL_WRAP' AND r.seam_mode IS NULL)
-                    OR (r.shape = 'BAG' AND (r.frame_width_mm IS NOT NULL OR r.frame_height_mm IS NOT NULL
-                                             OR r.seam_mode IS NOT NULL))));
+                    OR (r.shape <> 'CUP' AND (r.frame_width_mm IS NOT NULL OR r.frame_height_mm IS NOT NULL
+                                              OR r.seam_mode IS NOT NULL))));
 SELECT pg_temp.expect_true('SD2b every switched-on exception, with its cell, has the geometry of its type''s shape',
     NOT EXISTS (
         SELECT 1 FROM product.print_variant_rules x
@@ -440,9 +441,9 @@ SELECT pg_temp.expect_true('SD2b every switched-on exception, with its cell, has
                  AND coalesce(x.frame_width_mm, r.frame_width_mm) IS NULL)
              OR (product.print_shape_of(ct.model_params_json ->> 'kind') = 'CUP' AND x.print_layout = 'FULL_WRAP'
                  AND coalesce(x.seam_mode, r.seam_mode) IS NULL)
-             OR (product.print_shape_of(ct.model_params_json ->> 'kind') = 'BAG'
+             OR (product.print_shape_of(ct.model_params_json ->> 'kind') <> 'CUP'
                  AND (x.frame_width_mm IS NOT NULL OR x.frame_height_mm IS NOT NULL OR x.seam_mode IS NOT NULL)))));
-SELECT pg_temp.expect_true('SD3 the bleed defaults: plastic cups 0, paper cups and bags 3 mm, screen 0 (V20270421000200)',
+SELECT pg_temp.expect_true('SD3 the bleed defaults: plastic cups 0, paper cups, bags, boxes 3 mm, screen 0 (V20270421000200)',
     NOT EXISTS (SELECT 1 FROM product.print_method_rules r
                   JOIN product.print_product_types t ON t.id = r.print_product_type_id
                   JOIN product.print_methods m ON m.id = r.print_method_id

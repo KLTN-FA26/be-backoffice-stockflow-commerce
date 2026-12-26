@@ -1,8 +1,8 @@
 package com.stockflow.product.api;
 
 /**
- * The outline of a print area when laid flat: a rectangle (bag sides, a straight-walled cup) or the annular sector a
- * conical cup wall unrolls to. Computed from the {@link ProductModel}; never accepted from a client.
+ * The outline of a print area when laid flat: a rectangle (bag sides, box faces, a straight-walled cup) or the
+ * annular sector a conical cup wall unrolls to. Computed from the {@link ProductModel}; never accepted from a client.
  */
 public sealed interface PrintAreaShape permits PrintAreaShape.Rect, PrintAreaShape.AnnularSector {
 

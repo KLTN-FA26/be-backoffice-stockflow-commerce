@@ -12,7 +12,7 @@ import java.util.UUID;
  *                  no print shape
  * @param material  the model's material code, or null
  * @param band      the printable band of a cup model, which the frames must fit ({@link PrintCellValues#bandProblem});
- *                  null for a bag, and for a model whose measures are not all there
+ *                  null for a bag or a box, and for a model whose measures are not all there
  */
 public record TemplatePrintFacts(UUID templateId, UUID variantId, PrintShape shape, String material, Band band) {
 

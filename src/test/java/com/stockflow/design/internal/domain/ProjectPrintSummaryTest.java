@@ -12,8 +12,8 @@ class ProjectPrintSummaryTest {
 
     private static ProjectPrintSummary.Design design(DesignStatus status, String method, int flags, int sources) {
         return new ProjectPrintSummary.Design(UUID.randomUUID(), "d", status, ProjectPrintSummary.stageOf(status),
-                method, method == null ? null : method + " name", "ONE_SIDE", 3, null, null, flags, List.of(),
-                sources);
+                method, method == null ? null : method + " name", "ONE_SIDE", "parametric-cup", 3, null, null, flags,
+                List.of(), sources);
     }
 
     @Test

@@ -57,7 +57,7 @@ import java.util.Set;
  *   <li>{@code WHITE_AREAS_BARE} (REVIEW) - an image with white areas under a method without white ink, on a material
  *       that is not white: the customer was told and may send it, the coordinator sees that those areas show the
  *       material, or that an all-white image prints nothing;</li>
- *   <li>{@code SURFACE_NOT_IN_LAYOUT} - a bag face the layout does not print carries something;
+ *   <li>{@code SURFACE_NOT_IN_LAYOUT} - a face of a bag or a box the layout does not print carries something;
  *       {@code BACKGROUND_IN_FRAMES} (BLOCK) - a background on a cup printed in frames (one or two sides): the print
  *       file is the whole band, so the background would run round the cup while the method prints only the frames
  *       (owner decision 2026-12-21: a framed layout takes no background);

@@ -4,6 +4,7 @@ import com.stockflow.common.json.CanonicalJson;
 import com.stockflow.design.internal.domain.LayoutPreflight.Issue;
 import com.stockflow.design.internal.domain.LayoutPreflight.Level;
 import com.stockflow.product.api.BagModel;
+import com.stockflow.product.api.BoxModel;
 import com.stockflow.product.api.CupModel;
 import com.stockflow.product.api.PrintArea;
 import com.stockflow.product.api.PrintAreaShape;
@@ -87,6 +88,18 @@ class LayoutPreflightPrintRulesTest {
         return template(model, List.of(
                 new PrintArea("FRONT", "Front", 0, 0, 200, 300, new PrintAreaShape.Rect(), "front"),
                 new PrintArea("BACK", "Back", 0, 0, 200, 300, new PrintAreaShape.Rect(), "back")));
+    }
+
+    /** A box 200 x 150 x 80 mm: its lid and base 200 x 150, its walls 80 mm tall. */
+    private static PrintConfig box() {
+        BoxModel model = new BoxModel(200, 150, 80, "kraft-white");
+        return template(model, List.of(face("TOP", 200, 150), face("FRONT", 200, 80), face("BACK", 200, 80),
+                face("LEFT", 150, 80), face("RIGHT", 150, 80), face("BOTTOM", 200, 150)));
+    }
+
+    private static PrintArea face(String code, double widthMm, double heightMm) {
+        return new PrintArea(code, code, 0, 0, widthMm, heightMm, new PrintAreaShape.Rect(),
+                code.toLowerCase(java.util.Locale.ROOT));
     }
 
     private static PrintSurface wall(CupModel model) {
@@ -495,6 +508,45 @@ class LayoutPreflightPrintRulesTest {
         rule.layout = "TWO_SIDES";
         assertThat(assess(doc(print("TWO_SIDES", false, ink("#1A1A1A")), "BACK", NONE, logo), bag(), rule.build())
                 .issues()).isEmpty();
+    }
+
+    /** Owner decision 2026-12-26: one side is the lid, two sides the lid and the front, all round the six faces. */
+    @Test
+    void aBoxPrintsItsLidItsLidAndFrontOrAllSixFaces() {
+        Map<String, List<String>> printed = Map.of("ONE_SIDE", List.of("TOP"), "TWO_SIDES", List.of("TOP", "FRONT"),
+                "FULL_WRAP", List.of("TOP", "FRONT", "BACK", "LEFT", "RIGHT", "BOTTOM"));
+        printed.forEach((layout, faces) -> {
+            Rule rule = new Rule();
+            rule.layout = layout;
+            rule.frameWidthMm = null;
+            for (PrintArea area : box().printAreas()) {
+                LayoutPreflight.Result result = assess(doc(print(layout, false, ink("#1A1A1A")), area.code(), NONE,
+                        logo(area.widthMm() / 2, area.heightMm() / 2, 40)), box(), rule.build());
+                if (faces.contains(area.code())) {
+                    assertThat(result.issues()).as(layout + " on " + area.code()).isEmpty();
+                } else {
+                    Issue refused = only(result, "SURFACE_NOT_IN_LAYOUT");
+                    assertThat(refused.level()).isEqualTo(Level.BLOCK);
+                    assertThat(refused.surfaceCode()).isEqualTo(area.code());
+                    assertThat(refused.values()).containsEntry("printLayout", layout);
+                }
+            }
+        });
+    }
+
+    @Test
+    void aBoxFaceIsPrintedToItsEdgesWithItsBleedAndTakesABackground() {
+        Rule rule = new Rule();
+        rule.frameWidthMm = null;
+        rule.safeMm = "0";
+        String inks = print("ONE_SIDE", false, ink("#1A1A1A"));
+
+        assertThat(assess(doc(inks, "TOP", "{\"kind\":\"color\",\"color\":\"#1A1A1A\"}"), box(), rule.build())
+                .issues()).isEmpty();
+        // 2 mm over the lid's right edge is in the 3 mm bleed; 5 mm is past it.
+        assertThat(assess(doc(inks, "TOP", NONE, logo(182, 75, 40)), box(), rule.build()).issues()).isEmpty();
+        assertThat(rules(assess(doc(inks, "TOP", NONE, logo(185, 75, 40)), box(), rule.build())))
+                .containsExactly("OUTSIDE_PRINT_AREA");
     }
 
     @Test

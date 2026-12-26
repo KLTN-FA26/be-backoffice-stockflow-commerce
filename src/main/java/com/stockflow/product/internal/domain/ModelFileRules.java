@@ -4,6 +4,7 @@ import com.stockflow.common.api.FieldError;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.product.api.BagModel;
+import com.stockflow.product.api.BoxModel;
 import com.stockflow.product.api.CupModel;
 import com.stockflow.product.api.ProductModel;
 import com.stockflow.product.api.TemplateModel3d;
@@ -23,10 +24,10 @@ import java.util.stream.Collectors;
  * template with a file maps every print area to exactly that mesh.
  *
  * <p>The values a file determines are the ones the 3D model shows: a cup's diameters, height and printed band; a bag's
- * width, gusset, height, top fold and bottom band (all measured on the file since kltn-docs 01 §4.10, 2026-12-03); the
- * kind of model; and the mesh map. Everything else - limits, names, a cup's rim, material - is the Sales Manager's and
- * changes freely. Numbers are compared as stored to 0.01 mm, so a client re-sending the values
- * it read is never refused.</p>
+ * width, gusset, height, top fold and bottom band (all measured on the file since kltn-docs 01 §4.10, 2026-12-03); a
+ * box's width, depth and height; the kind of model; and the mesh map. Everything else - limits, names, a cup's rim,
+ * material - is the Sales Manager's and changes freely. Numbers are compared as stored to 0.01 mm, so a client
+ * re-sending the values it read is never refused.</p>
  *
  * <p>Pure and stateless.</p>
  */
@@ -91,6 +92,12 @@ public final class ModelFileRules {
                 compare(changed, "model.heightMm", was.heightMm(), now.heightMm());
                 compare(changed, "model.topFoldMm", was.topFoldMm(), now.topFoldMm());
                 compare(changed, "model.bottomMarginMm", was.bottomMarginMm(), now.bottomMarginMm());
+            }
+            case BoxModel was -> {
+                BoxModel now = (BoxModel) requested;
+                compare(changed, "model.widthMm", was.widthMm(), now.widthMm());
+                compare(changed, "model.depthMm", was.depthMm(), now.depthMm());
+                compare(changed, "model.heightMm", was.heightMm(), now.heightMm());
             }
         }
         return List.copyOf(changed);

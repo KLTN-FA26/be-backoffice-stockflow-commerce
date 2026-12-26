@@ -10,9 +10,9 @@ import java.util.Optional;
  *
  * <p>The constructor states the ranges both tables check ({@code ck_print_method_rules_max_colours, _frame, _seam,
  * _safe} and {@code ck_print_variant_rules_values}). Whether the geometry is the one a shape and layout need - a frame
- * for a cup on one or two sides, a seam for a cup all round, neither for a bag - is {@link #geometryProblem}: a cell
- * must have it ({@link PrintMethodRule}), an exception cannot know (its variant's type may change), so the effective
- * rule asks it of the merged values and drops an incomplete cell as {@code INCOMPLETE}.</p>
+ * for a cup on one or two sides, a seam for a cup all round, neither for a bag or a box - is {@link #geometryProblem}:
+ * a cell must have it ({@link PrintMethodRule}), an exception cannot know (its variant's type may change), so the
+ * effective rule asks it of the merged values and drops an incomplete cell as {@code INCOMPLETE}.</p>
  */
 public record PrintCellValues(Integer maxColours, BigDecimal frameWidthMm, BigDecimal frameHeightMm,
                               SeamMode seamMode, BigDecimal seamGapMm, BigDecimal safeTopMm,
@@ -60,8 +60,8 @@ public record PrintCellValues(Integer maxColours, BigDecimal frameWidthMm, BigDe
 
     /**
      * Why these values cannot print {@code shape} in {@code layout}, or empty when they can: a cup on one or two sides
-     * prints in frames of a declared width, a cup all round meets itself at a declared seam, a bag has neither, and a
-     * frame height is a cup's only ({@code ck_print_method_rules_frame}, {@code _seam}).
+     * prints in frames of a declared width, a cup all round meets itself at a declared seam, a bag and a box have
+     * neither, and a frame height is a cup's only ({@code ck_print_method_rules_frame}, {@code _seam}).
      */
     public Optional<String> geometryProblem(PrintShape shape, PrintLayout layout) {
         return problem(shape, layout).map(GeometryProblem::reason);

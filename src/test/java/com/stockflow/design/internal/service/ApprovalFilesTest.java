@@ -331,6 +331,27 @@ class ApprovalFilesTest {
         }
     }
 
+    /** A box: every face by the name the template gives it, and the layout in a box's words, not a cup's. */
+    @Test
+    void theProductionInstructionOfABoxListsItsSixFacesAndSaysAllSixArePrinted() throws Exception {
+        PrintConfig box = PrintFileGeometryTest.box();
+        byte[] sheet = new ProductionInstructionSheet(new DocumentFonts(), DocumentSamples.seller(), INTERIM,
+                new ObjectMapper()).render(new ProductionInstructionSheet.Facts(
+                "BOX-0312345678-01", "Hộp bánh M", "BOX-M", box, null, "a".repeat(64), "b".repeat(64),
+                UUID.randomUUID(), "Trần Điều Phối", Instant.parse("2026-12-26T03:00:00Z"), 1,
+                new DesignSnapshotPrint("OFFSET", "FULL_WRAP", 4, 4, null, "{}"), "In offset",
+                "{\"schemaVersion\":1}", pages(box, PrintArtwork.FLAT_DEVELOPED, 3)));
+
+        try (PDDocument document = Loader.loadPDF(DocumentSamples.keep("production-instruction-box-sample", sheet))) {
+            String text = new PDFTextStripper().getText(document).replaceAll("\\s+", " ");
+            assertThat(text).containsSubsequence("TOP Mặt nắp 200,0 x 150,0", "FRONT Mặt trước 200,0 x 80,0",
+                    "BACK Mặt sau 200,0 x 80,0", "LEFT Mặt trái 150,0 x 80,0", "RIGHT Mặt phải 150,0 x 80,0",
+                    "BOTTOM Mặt đáy 200,0 x 150,0");
+            assertThat(text).contains("In offset - cả sáu mặt - 4 màu đã xác nhận, 4 bản/khung")
+                    .doesNotContain("quấn toàn thân", "Dạng file in");
+        }
+    }
+
     @Test
     void theSnapshotChecksumCoversTheLayoutAndImagesOnlyWhenThereIsALayout() {
         var manifest = List.of(new DesignSnapshotArtifact(UUID.randomUUID(), DesignArtifactRole.CUSTOMER_PREVIEW,

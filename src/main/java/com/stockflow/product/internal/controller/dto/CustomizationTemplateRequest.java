@@ -47,7 +47,8 @@ public record CustomizationTemplateRequest(
         @Valid
         ProductModelRequest model,
 
-        @Schema(description = "One entry per print area the model has: BODY for a cup; FRONT, BACK, LEFT, RIGHT for a bag")
+        @Schema(description = "One entry per print area the model has: BODY for a cup; FRONT, BACK, LEFT, RIGHT for a "
+                + "bag; TOP, FRONT, BACK, LEFT, RIGHT, BOTTOM for a box")
         @NotEmpty(message = "printAreas is required")
         @Valid
         List<PrintAreaRequest> printAreas,
@@ -72,8 +73,8 @@ public record CustomizationTemplateRequest(
 
     /** The mesh a print area is drawn on. */
     public record Surface(
-            @Schema(example = "BODY", description = "A print area of the template's model: BODY; or FRONT, BACK, "
-                    + "LEFT, RIGHT")
+            @Schema(example = "BODY", description = "A print area of the template's model: BODY; FRONT, BACK, LEFT, "
+                    + "RIGHT; or those four with TOP and BOTTOM")
             String printAreaCode,
             @Schema(example = "print:BODY", description = "The mesh's name in the .glb, 1-100 characters")
             String meshName) {

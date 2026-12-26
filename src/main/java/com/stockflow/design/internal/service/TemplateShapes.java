@@ -2,6 +2,7 @@ package com.stockflow.design.internal.service;
 
 import com.stockflow.common.json.CanonicalJson;
 import com.stockflow.product.api.BagModel;
+import com.stockflow.product.api.BoxModel;
 import com.stockflow.product.api.CupModel;
 import com.stockflow.product.api.PrintArea;
 import com.stockflow.product.api.PrintAreaShape;
@@ -137,6 +138,13 @@ final class TemplateShapes {
                 model.put("topFoldMm", bag.topFoldMm());
                 model.put("bottomMarginMm", bag.bottomMarginMm());
                 model.put("material", bag.material());
+            }
+            case BoxModel box -> {
+                model.put("kind", box.kind());
+                model.put("widthMm", box.widthMm());
+                model.put("depthMm", box.depthMm());
+                model.put("heightMm", box.heightMm());
+                model.put("material", box.material());
             }
         }
         return model;

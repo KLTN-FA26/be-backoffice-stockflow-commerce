@@ -33,13 +33,22 @@ class DesignReturnsTest {
         assertThat(kept.suggestedPrintMethodCode()).isEqualTo("DIGITAL");
     }
 
+    /** A box has a lid and a base a designer may have to fix (2026-12-26). */
+    @Test
+    void anIssueMayNameAnyFaceOfABox() {
+        for (String face : List.of("TOP", "FRONT", "BACK", "LEFT", "RIGHT", "BOTTOM")) {
+            assertThat(DesignReturns.checked(note("x", List.of(new DesignReturns.Issue("OTHER", face, null, null)),
+                    null, null)).issues()).extracting(DesignReturns.Issue::surfaceCode).containsExactly(face);
+        }
+    }
+
     @Test
     void whatTheChecksRefuseIsRefusedOnItsField() {
         assertThatThrownBy(() -> DesignReturns.checked(note(" ", List.of(), null, null)))
                 .satisfies(e -> assertThat(field(e)).isEqualTo("notes"));
         assertThatThrownBy(() -> DesignReturns.checked(note("x", List.of(new DesignReturns.Issue("on seam", null,
                 null, null)), null, null))).satisfies(e -> assertThat(field(e)).isEqualTo("issues[0].rule"));
-        assertThatThrownBy(() -> DesignReturns.checked(note("x", List.of(new DesignReturns.Issue("OTHER", "TOP",
+        assertThatThrownBy(() -> DesignReturns.checked(note("x", List.of(new DesignReturns.Issue("OTHER", "LID",
                 null, null)), null, null))).satisfies(e -> assertThat(field(e)).isEqualTo("issues[0].surfaceCode"));
         assertThatThrownBy(() -> DesignReturns.checked(note("x", List.of(new DesignReturns.Issue("OTHER", null,
                 "logo", null)), null, null))).satisfies(e -> assertThat(field(e)).isEqualTo("issues[0].elementId"));

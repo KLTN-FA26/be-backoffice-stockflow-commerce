@@ -1,6 +1,8 @@
 package com.stockflow.design;
 
+import com.stockflow.product.api.PrintArea;
 import java.io.ByteArrayOutputStream;
+import java.util.List;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
@@ -25,16 +27,34 @@ public final class PrintReadyPdf {
     /** One page trimmed to {@code widthMm} x {@code heightMm}, bleeding {@code bleedMm} round it. */
     public static byte[] bled(double widthMm, double heightMm, double bleedMm) throws Exception {
         try (var document = new PDDocument()) {
-            var whole = new PDRectangle((float) -bleedMm * PT, (float) -bleedMm * PT,
-                    (float) (widthMm + 2 * bleedMm) * PT, (float) (heightMm + 2 * bleedMm) * PT);
-            var page = new PDPage(whole);
-            page.setBleedBox(whole);
-            page.setTrimBox(new PDRectangle(0, 0, (float) widthMm * PT, (float) heightMm * PT));
-            document.addPage(page);
-            var out = new ByteArrayOutputStream();
-            document.save(out);
-            return out.toByteArray();
+            document.addPage(page(widthMm, heightMm, bleedMm));
+            return bytes(document);
         }
+    }
+
+    /** One page for each of {@code areas}, in their order: a flat face's artwork is its own rectangle. */
+    public static byte[] faces(List<PrintArea> areas, double bleedMm) throws Exception {
+        try (var document = new PDDocument()) {
+            for (PrintArea area : areas) {
+                document.addPage(page(area.widthMm(), area.heightMm(), bleedMm));
+            }
+            return bytes(document);
+        }
+    }
+
+    private static PDPage page(double widthMm, double heightMm, double bleedMm) {
+        var whole = new PDRectangle((float) -bleedMm * PT, (float) -bleedMm * PT,
+                (float) (widthMm + 2 * bleedMm) * PT, (float) (heightMm + 2 * bleedMm) * PT);
+        var page = new PDPage(whole);
+        page.setBleedBox(whole);
+        page.setTrimBox(new PDRectangle(0, 0, (float) widthMm * PT, (float) heightMm * PT));
+        return page;
+    }
+
+    private static byte[] bytes(PDDocument document) throws Exception {
+        var out = new ByteArrayOutputStream();
+        document.save(out);
+        return out.toByteArray();
     }
 
     /** {@link #bled} with the paper cup's bleed. */

@@ -44,7 +44,7 @@ import java.util.stream.Collectors;
 /**
  * The production instruction issued with an approved design (kltn-docs 12 §4.5; plan D2): the paper the print shop
  * works from, generated from what the system knows - the customer's SKU, the variant and its carton spec, the
- * template's print areas and colour mode (and, for a bag, its flat sheet and folds), the layout's and the print file's
+ * template's print areas (a cup's one, a bag's four, a box's six) and colour mode, the layout's and the print file's
  * checksums and when it was approved - rather than drawn by the customer.
  *
  * <p>An internal paper for the shop floor ("hướng dẫn sản xuất", kltn-docs 12 §4.5; the production order is another
@@ -102,7 +102,8 @@ class ProductionInstructionSheet {
         // How it prints is the method's, as the snapshot froze it; the template no longer limits the ink's colour.
         if (facts.print() != null) {
             DesignSnapshotPrint print = facts.print();
-            String layoutKey = "print.layout." + print.layout();
+            String layoutKey = DesignPrint.layoutKey(template.model() == null ? null : template.model().kind(),
+                    print.layout());
             product.add(field(t, "design.instruction.printMethod", t.getString("design.instruction.printMethodValue")
                     .formatted(plain(facts.printMethodName()), t.containsKey(layoutKey) ? t.getString(layoutKey)
                             : print.layout(), print.colourCount(), print.plateCount())));
@@ -169,7 +170,7 @@ class ProductionInstructionSheet {
     /**
      * How a tapered cup's wall is laid out in the print file, for the shop to bend it right (owner decision N1): the
      * rectangle along the median circumference it bends to the cone in prepress, or the sector printed flat and formed.
-     * A straight cup or a bag has one form and says nothing.
+     * A straight cup, a bag or a box has one form and says nothing.
      */
     private static Optional<Field> artworkForm(ResourceBundle t, PrintConfig template,
                                                Map<String, PrintArtwork.Page> pages) {

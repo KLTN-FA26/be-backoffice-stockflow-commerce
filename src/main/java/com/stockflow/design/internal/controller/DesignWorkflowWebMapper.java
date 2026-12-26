@@ -45,7 +45,7 @@ class DesignWorkflowWebMapper {
     private static DesignDraftResponse.Print print(DesignWorkflowService.PrintView p) {
         return p == null ? null : new DesignDraftResponse.Print(p.methodCode(), p.methodName(), p.layout(),
                 p.countedColours(), p.reviewFlags(), p.maxColours(), p.overLimitPolicy(), confirmed(p.confirmed()),
-                p.artworkForm());
+                p.artworkForm(), p.modelKind());
     }
 
     private static DesignDraftResponse.ConfirmedPrint confirmed(DesignWorkflowService.ConfirmedPrintView c) {

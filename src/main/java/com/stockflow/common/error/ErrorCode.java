@@ -1673,7 +1673,10 @@ public enum ErrorCode {
      * unambiguous ({@code uk_print_product_type_materials_active}); the field errors name each material.
      */
     PRINT_PRODUCT_TYPE_MATERIAL_TAKEN("An active print product type already takes this material", 409),
-    /** A print material's code is unique and never changes: model files name it ({@code uk_print_materials_code}). */
+    /**
+     * A print material's code is unique among the materials of its shape and never changes: model files name it
+     * ({@code uk_print_materials_code_shape}).
+     */
     PRINT_MATERIAL_CODE_TAKEN("Another print material already has this code", 409),
     /** Two print materials never share a name, in any case ({@code uk_print_materials_name}). */
     PRINT_MATERIAL_NAME_TAKEN("Another print material already has this name", 409),
@@ -1684,8 +1687,8 @@ public enum ErrorCode {
     /**
      * A template's measurements are generated from its {@code .glb} by the back office, so they and the file change
      * together: creating or activating a template without a model file, or changing a value the file determines (a
-     * cup's or bag's sizes, the model kind, the mesh map) without sending a new file. One code with one status for
-     * every case, so a client handles "send the file" in one place.
+     * cup's, bag's or box's sizes, the model kind, the mesh map) without sending a new file. One code with one status
+     * for every case, so a client handles "send the file" in one place.
      */
     PRINT_CONFIG_MODEL_FILE_REQUIRED("Upload the template's 3D model file together with these measurements", 409),
     /**

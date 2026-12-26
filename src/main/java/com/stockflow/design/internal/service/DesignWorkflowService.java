@@ -87,11 +87,12 @@ public class DesignWorkflowService {
      * at submission - the colours and the "needs checking" flags, null before submission -; and the method's colour
      * limit and over-limit policy ({@code REVIEW}, {@code BLOCK}) as they are now, null when it is no longer offered on
      * the template; {@code artworkForm} of a tapered cup's wall under that method ({@code RECT_MEDIAN},
-     * {@code FLAT_DEVELOPED}), null for a bag, a straight cup or a method no longer offered.
+     * {@code FLAT_DEVELOPED}), null for a bag, a box, a straight cup or a method no longer offered; {@code modelKind}
+     * of the template ({@code parametric-box}): which faces a layout prints depends on it, null without a template.
      */
     public record PrintView(String methodCode, String methodName, String layout, Integer countedColours,
                             List<Map<String, Object>> reviewFlags, Integer maxColours, String overLimitPolicy,
-                            ConfirmedPrintView confirmed, String artworkForm) { }
+                            ConfirmedPrintView confirmed, String artworkForm, String modelKind) { }
 
     /**
      * What an approved design is printed with, as its snapshot froze it (owner item 8; {@link ConfirmedPrints}): the

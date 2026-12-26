@@ -35,7 +35,10 @@ public record LinePrintResponse(
         Integer leadTimeDays,
         @Schema(description = "Whether the line's pieces (cartons x pieces per carton) are fewer than "
                 + "minOrderQuantity; null when no minimum is declared. A warning, never a refusal")
-        Boolean belowMinimum) {
+        Boolean belowMinimum,
+        @Schema(description = "The kind of product the design is on, which decides the faces a layout prints; null "
+                + "when the design's snapshot has no template", example = "parametric-box")
+        String modelKind) {
 
     /**
      * The compact facts of {@code print} with the method's default minimum against {@code units}; null in, null out.
@@ -61,7 +64,8 @@ public record LinePrintResponse(
             return null;
         }
         return new LinePrintResponse(print.methodCode(), print.methodName(), print.layout(), print.colourCount(),
-                print.plateCount(), minOrderQuantity, leadTimeDays, belowMinimum(units, minOrderQuantity));
+                print.plateCount(), minOrderQuantity, leadTimeDays, belowMinimum(units, minOrderQuantity),
+                print.modelKind());
     }
 
     /** A line's pieces: its cartons times the pieces in one when both are known, else {@code units}. */

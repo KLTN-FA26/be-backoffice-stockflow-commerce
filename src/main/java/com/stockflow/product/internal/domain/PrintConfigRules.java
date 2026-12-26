@@ -4,6 +4,7 @@ import com.stockflow.common.api.FieldError;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.product.api.BagModel;
+import com.stockflow.product.api.BoxModel;
 import com.stockflow.product.api.CupModel;
 import com.stockflow.product.api.PrintArea;
 import com.stockflow.product.api.PrintAreaShape;
@@ -23,8 +24,9 @@ import java.util.Set;
  * <p>A Sales Manager supplies the product's sizes and, per area, only its name. Where each area
  * lies and what shape it has follow from the model: a cup has one wall, {@code BODY}, an annular sector (a rectangle if
  * the wall is straight); a bag has four sides, {@code FRONT} and {@code BACK} as wide as the bag, {@code LEFT} and
- * {@code RIGHT} as deep as its gusset, all as tall as the bag less its top fold. Accepting a shape from the client would
- * let the stored outline disagree with the geometry the browser and the preflight compute from the same model. An area
+ * {@code RIGHT} as deep as its gusset, all as tall as the bag less its top fold; a box has six faces, those four as
+ * tall as the box, the lid {@code TOP} and the base {@code BOTTOM}. Accepting a shape from the client would let the
+ * stored outline disagree with the geometry the browser and the preflight compute from the same model. An area
  * is where the customer's artwork may sit and nothing more: no bleed, no safe margin, no glue flap - the printer adds
  * what the press needs (kltn-docs 01 §4.10, owner decision 2026-12-01).</p>
  *
@@ -53,6 +55,8 @@ public final class PrintConfigRules {
     private static final String ONE_OF = "OneOf";
 
     private static final List<String> BAG_SIDES = List.of("FRONT", "BACK", "LEFT", "RIGHT");
+    /** The lid first: the face a box is known by, and the only one a one-sided print is on. */
+    private static final List<String> BOX_FACES = List.of("TOP", "FRONT", "BACK", "LEFT", "RIGHT", "BOTTOM");
     private static final String CUP_WALL = "BODY";
 
     private PrintConfigRules() {
@@ -141,6 +145,7 @@ public final class PrintConfigRules {
         return switch (model) {
             case CupModel cup -> cupAreas(cup, byCode);
             case BagModel bag -> bagAreas(bag, byCode);
+            case BoxModel box -> boxAreas(box, byCode);
         };
     }
 
@@ -171,6 +176,27 @@ public final class PrintConfigRules {
             double width = mm(code.equals("FRONT") || code.equals("BACK") ? bag.widthMm() : bag.gussetMm());
             areas.add(new PrintArea(code, side.name(), 0, 0, width, printable, new PrintAreaShape.Rect(),
                     code.toLowerCase(java.util.Locale.ROOT)));
+        }
+        return List.copyOf(areas);
+    }
+
+    /** Every face of the closed box whole, to its edges: a box has no fold and no margin to take off. */
+    private static List<PrintArea> boxAreas(BoxModel box, Map<String, AreaSpec> byCode) {
+        requireBox(box);
+        requireCodes(byCode, BOX_FACES,
+                "A box has six print areas: TOP, FRONT, BACK, LEFT, RIGHT and BOTTOM");
+        List<PrintArea> areas = new ArrayList<>(BOX_FACES.size());
+        for (String code : BOX_FACES) {
+            double width = switch (code) {
+                case "LEFT", "RIGHT" -> box.depthMm();
+                default -> box.widthMm();
+            };
+            double height = switch (code) {
+                case "TOP", "BOTTOM" -> box.depthMm();
+                default -> box.heightMm();
+            };
+            areas.add(new PrintArea(code, byCode.get(code).name(), 0, 0, mm(width), mm(height),
+                    new PrintAreaShape.Rect(), code.toLowerCase(java.util.Locale.ROOT)));
         }
         return List.copyOf(areas);
     }
@@ -214,6 +240,13 @@ public final class PrintConfigRules {
                     "model.topFoldMm", "model.bottomMarginMm");
         }
         requireMaterialCode(bag.material());
+    }
+
+    private static void requireBox(BoxModel box) {
+        requirePositive(box.widthMm(), "model.widthMm", "width");
+        requirePositive(box.depthMm(), "model.depthMm", "depth");
+        requirePositive(box.heightMm(), "model.heightMm", "height");
+        requireMaterialCode(box.material());
     }
 
     /**

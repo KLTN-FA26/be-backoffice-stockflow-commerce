@@ -13,7 +13,8 @@ import java.util.List;
 @Schema(name = "PublicPrintFacts")
 record PublicPrintFactsResponse(List<ProductType> productTypes, List<Method> methods) {
 
-    record Area(@Schema(description = "BODY (a cup's wall), FRONT, BACK, LEFT or RIGHT (a bag)") String code,
+    record Area(@Schema(description = "BODY (a cup's wall); FRONT, BACK, LEFT or RIGHT (a bag); those four, TOP and "
+                        + "BOTTOM (a box)") String code,
                 String name,
                 @Schema(description = "Width of the area's flat bounding box, mm") BigDecimal widthMm,
                 @Schema(description = "Height of the area's flat bounding box, mm") BigDecimal heightMm,
@@ -32,8 +33,8 @@ record PublicPrintFactsResponse(List<ProductType> productTypes, List<Method> met
     record Offer(@Schema(description = "A productTypes[].code") String productTypeCode,
                  @Schema(description = "ONE_SIDE, TWO_SIDES or FULL_WRAP") String layout,
                  @Schema(description = "Most colours on this type in this layout") int maxColours,
-                 @Schema(description = "Width of each frame, mm; null when the layout has no frame (all round, a bag)",
-                         nullable = true) BigDecimal frameWidthMm,
+                 @Schema(description = "Width of each frame, mm; null when the layout has no frame (all round, a bag, "
+                         + "a box)", nullable = true) BigDecimal frameWidthMm,
                  @Schema(description = "Height of the frame, mm; null when it is as tall as the template's printable "
                          + "band, or there is no frame", nullable = true) BigDecimal frameHeightMm) { }
 

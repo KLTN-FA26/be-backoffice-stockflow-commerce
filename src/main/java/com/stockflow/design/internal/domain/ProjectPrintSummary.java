@@ -56,6 +56,8 @@ public final class ProjectPrintSummary {
     /**
      * One design of the project.
      *
+     * @param modelKind        the kind of product it is on ({@code parametric-box}), which decides the faces its layout
+     *                         prints; null for a design without a template
      * @param machineColours   the colours the submission counted over the whole design; null until counted
      * @param confirmedColours the colours the coordinator confirmed at approval; null unless approved
      * @param confirmedPlates  the plates those colours take; null unless approved
@@ -64,8 +66,9 @@ public final class ProjectPrintSummary {
      * @param sourceFiles      how many source files (AI, PDF, CDR, ...) the customer attached
      */
     public record Design(UUID designId, String name, DesignStatus status, Stage stage, String methodCode,
-                         String methodName, String layout, Integer machineColours, Integer confirmedColours,
-                         Integer confirmedPlates, int reviewFlags, List<String> fileRoles, int sourceFiles) {
+                         String methodName, String layout, String modelKind, Integer machineColours,
+                         Integer confirmedColours, Integer confirmedPlates, int reviewFlags, List<String> fileRoles,
+                         int sourceFiles) {
 
         public Design {
             fileRoles = fileRoles == null ? List.of() : List.copyOf(fileRoles);

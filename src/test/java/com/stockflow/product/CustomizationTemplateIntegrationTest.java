@@ -9,6 +9,7 @@ import com.stockflow.common.security.DataScope;
 import com.stockflow.common.storage.UploadInspection;
 import com.stockflow.product.api.CreateProductCommand;
 import com.stockflow.product.api.PrintConfigs;
+import com.stockflow.product.api.PrintMethods;
 import com.stockflow.product.api.ProductKind;
 import com.stockflow.product.api.ProductService;
 import com.stockflow.product.api.ProductSummary;
@@ -46,6 +47,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -63,6 +65,7 @@ class CustomizationTemplateIntegrationTest {
     @Autowired ProductService products;
     @Autowired ProductVariantService variants;
     @Autowired PrintConfigs printConfigs;
+    @Autowired PrintMethods printMethods;
     @Autowired CatalogProjectionService projection;
     @Autowired EntityManager entityManager;
     @Autowired JdbcTemplate jdbc;
@@ -245,6 +248,144 @@ class CustomizationTemplateIntegrationTest {
         assertThat(created.get("printAreas").get(2).get("widthMm").asDouble()).isEqualTo(120);
         assertThat(created.get("printAreas").get(0).has("bleedMm")).isFalse();
         assertThat(created.get("printAreas").get(0).has("safeMarginMm")).isFalse();
+    }
+
+    /** A paper box as the back office sends it (owner decision 2026-12-26): its outer sizes, its six faces by name. */
+    private static String box(String code, Long version) {
+        return "{" + (code == null ? "" : "\"code\":\"" + code + "\",") + "\"name\":\"Hộp bánh M\","
+                + "\"allowedFileFormats\":[\"image/png\"],\"maxFileSizeMb\":20,\"model\":{\"kind\":\"parametric-box\","
+                + "\"widthMm\":200,\"depthMm\":150,\"heightMm\":80,\"material\":\"kraft-white\"},"
+                + "\"printAreas\":[{\"code\":\"TOP\",\"name\":\"Mặt nắp\"},{\"code\":\"FRONT\",\"name\":\"Mặt trước\"},"
+                + "{\"code\":\"BACK\",\"name\":\"Mặt sau\"},{\"code\":\"LEFT\",\"name\":\"Mặt trái\"},"
+                + "{\"code\":\"RIGHT\",\"name\":\"Mặt phải\"},{\"code\":\"BOTTOM\",\"name\":\"Mặt đáy\"}]"
+                + (version == null ? "" : ",\"version\":" + version) + "}";
+    }
+
+    /** The model and the six faces, as both the back office and the storefront read them. */
+    private static final String BOX_READ = """
+            "model": {"kind": "parametric-box", "widthMm": 200.0, "depthMm": 150.0, "heightMm": 80.0,
+                      "material": "kraft-white"},
+            "printAreas": [
+              {"code": "TOP", "name": "Mặt nắp", "xMm": 0.0, "yMm": 0.0, "widthMm": 200.0, "heightMm": 150.0,
+               "shape": {"type": "rect"}, "uvMapping": {"meshPart": "top"}},
+              {"code": "FRONT", "name": "Mặt trước", "widthMm": 200.0, "heightMm": 80.0,
+               "shape": {"type": "rect"}, "uvMapping": {"meshPart": "front"}},
+              {"code": "BACK", "name": "Mặt sau", "widthMm": 200.0, "heightMm": 80.0,
+               "shape": {"type": "rect"}, "uvMapping": {"meshPart": "back"}},
+              {"code": "LEFT", "name": "Mặt trái", "widthMm": 150.0, "heightMm": 80.0,
+               "shape": {"type": "rect"}, "uvMapping": {"meshPart": "left"}},
+              {"code": "RIGHT", "name": "Mặt phải", "widthMm": 150.0, "heightMm": 80.0,
+               "shape": {"type": "rect"}, "uvMapping": {"meshPart": "right"}},
+              {"code": "BOTTOM", "name": "Mặt đáy", "widthMm": 200.0, "heightMm": 150.0,
+               "shape": {"type": "rect"}, "uvMapping": {"meshPart": "bottom"}}]""";
+
+    private static List<String> codes(JsonNode areas) {
+        List<String> codes = new java.util.ArrayList<>();
+        areas.forEach(area -> codes.add(area.get("code").asText()));
+        return codes;
+    }
+
+    /** The options as {@code METHOD LAYOUT}, in their order. */
+    private static List<String> offered(JsonNode options) {
+        List<String> offered = new java.util.ArrayList<>();
+        options.forEach(o -> offered.add(o.get("methodCode").asText() + " " + o.get("printLayout").asText()));
+        return offered;
+    }
+
+    private static final List<String> BOX_OFFERS = List.of("SCREEN ONE_SIDE", "OFFSET ONE_SIDE", "OFFSET FULL_WRAP",
+            "FLEXO ONE_SIDE", "FLEXO FULL_WRAP");
+
+    @Test
+    void aBoxTemplateReachesTheStorefrontWithItsSixFacesAndItsPrintOptions() throws Exception {
+        long boxes = boardTemplates("BOX");
+        long bags = boardTemplates("BAG");
+        JsonNode created = data(createWithFile(box("HOP-M", null)).andExpect(status().isCreated())
+                .andExpect(content().json("{\"data\": {\"code\": \"HOP-M\", \"active\": false, " + BOX_READ + "}}")));
+        assertThat(codes(created.get("printAreas")))
+                .containsExactly("TOP", "FRONT", "BACK", "LEFT", "RIGHT", "BOTTOM");
+        assertThat(created.get("model").size()).as("nothing of a cup or a bag").isEqualTo(5);
+        assertThat(created.get("model3d").get("surfaces").findValuesAsText("meshName")).containsExactlyInAnyOrder(
+                "print:TOP", "print:FRONT", "print:BACK", "print:LEFT", "print:RIGHT", "print:BOTTOM");
+        // The board of a box and the paper of a bag have one code and are counted apart.
+        assertThat(boardTemplates("BOX")).isEqualTo(boxes + 1);
+        assertThat(boardTemplates("BAG")).isEqualTo(bags);
+
+        activate(created.get("templateId").asText(), created.get("version").asLong()).andExpect(status().isOk());
+        String slug = publish(productId, sku);
+        JsonNode template = data(mvc.perform(get("/api/v1/catalog/variants/" + slug + "/customization"))
+                .andExpect(status().isOk())
+                .andExpect(content().json("{\"data\": {\"templates\": [{\"code\": \"HOP-M\", "
+                        + "\"material\": {\"code\": \"kraft-white\", \"name\": \"Bìa kraft trắng\", "
+                        + "\"tone\": \"WHITE\"}, "
+                        + BOX_READ + "}]}}"))).get("templates").get(0);
+        assertThat(codes(template.get("printAreas")))
+                .containsExactly("TOP", "FRONT", "BACK", "LEFT", "RIGHT", "BOTTOM");
+        assertThat(template.get("model").size()).isEqualTo(5);
+        assertThat(offered(template.get("printOptions"))).containsExactlyInAnyOrderElementsOf(BOX_OFFERS);
+        assertThat(template.get("printOptions")).allSatisfy(option -> {
+            assertThat(option.get("productTypeCode").asText()).isEqualTo("BOX_KRAFT_WHITE");
+            assertThat(option.has("frameWidthMm")).isFalse();
+            assertThat(option.has("seamMode")).isFalse();
+        });
+    }
+
+    /** The print configurations counted on the board or paper {@code kraft-white} of {@code shape}. */
+    private long boardTemplates(String shape) throws Exception {
+        for (JsonNode material : data(mvc.perform(get("/api/v1/print-materials")).andExpect(status().isOk()))) {
+            if (material.get("code").asText().equals("kraft-white") && material.get("shape").asText().equals(shape)) {
+                return material.get("templateCount").asLong();
+            }
+        }
+        throw new AssertionError("no kraft-white of shape " + shape);
+    }
+
+    @Test
+    void aBoxWithoutAFaceASizeOrItsOwnBoardIsRefusedOnItsField() throws Exception {
+        createWithFile(box("HOP-5", null).replace(",{\"code\":\"BOTTOM\",\"name\":\"Mặt đáy\"}", ""))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("PRINT_CONFIG_INVALID"))
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("printAreas"))
+                .andExpect(jsonPath("$.fieldErrors[0].code").value("PrintAreaSet"));
+        createWithFile(box("HOP-D", null).replace("\"depthMm\":150,", ""))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("model.depthMm"));
+        createWithFile(box("HOP-D", null).replace("\"depthMm\":150", "\"depthMm\":2500"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("model.depthMm"));
+        // Brown kraft is a paper bags are made of; no box has it yet.
+        createWithFile(box("HOP-N", null).replace("kraft-white", "kraft-brown"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("PRINT_CONFIG_INVALID"))
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("model.material"))
+                .andExpect(jsonPath("$.fieldErrors[0].message").value(
+                        "Print material kraft-brown is for a BAG, not a BOX"));
+        assertThat(printConfigs.ofVariant(sku, "HOP-N")).isEmpty();
+    }
+
+    /**
+     * The boxes sold before 2026-12-26 were entered as bags with no fold, four sides of them printed. The same template
+     * becomes a box only with a new file; its four walls keep their codes and the lid and base are added.
+     */
+    @Test
+    void aFourSidedTemplateBecomesABoxOnlyWithItsNewFile() throws Exception {
+        String fourSided = bag("HOP-CU", "", null).replace("\"widthMm\":260,\"gussetMm\":120,\"heightMm\":320,"
+                + "\"topFoldMm\":40", "\"widthMm\":200,\"gussetMm\":150,\"heightMm\":80,\"topFoldMm\":0")
+                .replace("kraft-brown", "kraft-white");
+        JsonNode created = data(createWithFile(fourSided).andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.printAreas.length()").value(4)));
+        String id = created.get("templateId").asText();
+        long version = created.get("version").asLong();
+        assertThat(offered(json.valueToTree(printMethods.optionsOf(UUID.fromString(id)))))
+                .contains("OFFSET TWO_SIDES");
+
+        updateJson(id, box(null, version)).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("PRINT_CONFIG_MODEL_FILE_REQUIRED"));
+        JsonNode box = data(mvc.perform(TemplateModelFiles.updateWithFile(base + "/" + id, box(null, version)))
+                .andExpect(status().isOk())
+                .andExpect(content().json("{\"data\": {\"code\": \"HOP-CU\", " + BOX_READ + "}}")));
+        assertThat(codes(box.get("printAreas"))).containsExactly("TOP", "FRONT", "BACK", "LEFT", "RIGHT", "BOTTOM");
+        assertThat(offered(json.valueToTree(printMethods.optionsOf(UUID.fromString(id)))))
+                .containsExactlyInAnyOrderElementsOf(BOX_OFFERS);
     }
 
     /** FE request BE-18: a template narrows the studio's fonts only to fonts the studio offers. */

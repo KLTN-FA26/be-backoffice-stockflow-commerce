@@ -12,7 +12,7 @@ import java.util.List;
 public record PrintProductTypeRequest(
         @Schema(example = "CUP_PAPER_WHITE", description = "Create only")
         String code,
-        @Schema(example = "CUP", description = "Create only: CUP or BAG")
+        @Schema(example = "CUP", description = "Create only: CUP, BAG or BOX")
         String shape,
         @Schema(description = "Edit only: the version read")
         Long version,

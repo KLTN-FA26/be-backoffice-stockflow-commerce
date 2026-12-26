@@ -313,6 +313,9 @@ SELECT pg_temp.expect_ok('I0 an issue of a return, on an element',
     pg_temp.issue('returned', 0, 'RETURNED', 'COLOR_COUNT_EXCEEDED', 'BODY', 'logo-1'));
 SELECT pg_temp.expect_ok('I0b an issue of a Sales return, of the whole design',
     pg_temp.issue('sales-returned', 0, 'SALES_RETURNED', 'OTHER', NULL, NULL));
+SELECT pg_temp.expect_ok('I0c issues on the lid and the base of a box (V20270426000200)',
+    pg_temp.issue('returned', 8, 'RETURNED', 'TEXT_TOO_SMALL', 'TOP', 'text-1') || ';'
+    || pg_temp.issue('returned', 9, 'RETURNED', 'OTHER', 'BOTTOM', NULL));
 SELECT pg_temp.expect_fail('I1 an issue attached to an approval',
     pg_temp.issue('approved', 0, 'APPROVED', 'OTHER', NULL, NULL));
 SELECT pg_temp.expect_fail('I1b an issue claiming RETURNED on a Sales return',
@@ -322,7 +325,7 @@ SELECT pg_temp.expect_fail('I2 a rule in lower case',
 SELECT pg_temp.expect_fail('I3 an element without a surface',
     pg_temp.issue('returned', 2, 'RETURNED', 'ON_SEAM', NULL, 'logo-1'));
 SELECT pg_temp.expect_fail('I3b a surface that is not a print area code',
-    pg_temp.issue('returned', 3, 'RETURNED', 'ON_SEAM', 'TOP', NULL));
+    pg_temp.issue('returned', 3, 'RETURNED', 'ON_SEAM', 'WRAP', NULL));
 SELECT pg_temp.expect_fail('I3c the same position twice',
     pg_temp.issue('returned', 0, 'RETURNED', 'ON_SEAM', 'BODY', NULL));
 SELECT pg_temp.expect_fail('I4 an issue is never changed', $q$
