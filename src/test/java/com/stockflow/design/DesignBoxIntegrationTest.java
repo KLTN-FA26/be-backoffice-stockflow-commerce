@@ -142,7 +142,7 @@ class DesignBoxIntegrationTest {
 
     private static String areas(String... codesAndNames) {
         List<String> areas = new ArrayList<>();
-        for (int i = 0; i < codesAndNames.length; i += 2) {
+        for (int i = 0; i + 1 < codesAndNames.length; i += 2) {
             areas.add("{\"code\":\"" + codesAndNames[i] + "\",\"name\":\"" + codesAndNames[i + 1] + "\"}");
         }
         return String.join(",", areas);
