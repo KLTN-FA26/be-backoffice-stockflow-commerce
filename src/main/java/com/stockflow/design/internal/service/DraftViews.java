@@ -168,12 +168,13 @@ class DraftViews {
                         confirmed.getPrintLayout(), confirmed.getColourCount(), confirmed.getPlateCount(),
                         confirmed.getOverLimitReason(), confirmed.getPrintRule(), confirmed.getRuleFingerprint(),
                         json),
-                artworkForm(template, rule, confirmed));
+                artworkForm(template, rule, confirmed), template == null ? null : template.model().kind());
     }
 
     /**
      * The artwork form of a tapered cup's wall: an approved design's as its frozen rule had it - the print file and the
-     * instruction were made to it - else the method's as it is now; null for a bag, a straight cup, or no rule at all.
+     * instruction were made to it - else the method's as it is now; null for a bag, a box, a straight cup, or no rule
+     * at all.
      */
     private String artworkForm(com.stockflow.product.api.PrintConfig template, PrintRules.Rule rule,
                                DesignSnapshotJpaRepository.ConfirmedPrintOf confirmed) {

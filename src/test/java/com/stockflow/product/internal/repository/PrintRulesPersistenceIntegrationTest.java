@@ -77,20 +77,28 @@ class PrintRulesPersistenceIntegrationTest {
         assertThat(methods.findAll()).extracting(PrintMethod::code)
                 .containsExactly("SCREEN", "DRY_OFFSET", "OFFSET", "FLEXO");
         PrintMethod screen = methods.findByCode("SCREEN").orElseThrow();
-        assertThat(screen.cells()).hasSize(12);
+        assertThat(screen.cells()).hasSize(13);
         assertThat(screen.spec().maxColours()).isEqualTo(3);
         assertThat(screen.spec().minLineMm()).isEqualTo(mm("0.35"));
-        assertThat(methods.findByCode("OFFSET").orElseThrow().cells()).hasSize(8)
+        assertThat(methods.findByCode("OFFSET").orElseThrow().cells()).hasSize(10)
                 .filteredOn(cell -> cell.shape() == PrintShape.CUP)
                 .allSatisfy(cell -> {
                     assertThat(cell.values().seamMode()).isEqualTo(SeamMode.GLUE);
                     assertThat(cell.values().bleedMm()).isEqualTo(mm("3.00"));
                 });
+        // The white box (V20270426000100): the lid alone or all six faces, bled like the bag it was copied from.
+        assertThat(methods.findByCode("OFFSET").orElseThrow().cells())
+                .filteredOn(cell -> cell.shape() == PrintShape.BOX).hasSize(2)
+                .allSatisfy(cell -> assertThat(cell.values().bleedMm()).isEqualTo(mm("3.00")))
+                .extracting(cell -> cell.layout())
+                .containsExactlyInAnyOrder(PrintLayout.ONE_SIDE, PrintLayout.FULL_WRAP);
 
         assertThat(types.findAll()).extracting(PrintProductType::code).containsExactly("CUP_PAPER_WHITE",
-                "CUP_KRAFT", "CUP_PET", "CUP_PP", "BAG_KRAFT_BROWN", "BAG_KRAFT_WHITE");
+                "CUP_KRAFT", "CUP_PET", "CUP_PP", "BAG_KRAFT_BROWN", "BAG_KRAFT_WHITE", "BOX_KRAFT_WHITE");
         assertThat(type("CUP_PAPER_WHITE").materials()).containsExactly("paper-white");
         assertThat(types.activeTypeTaking(PrintShape.CUP, "pet-clear", null)).contains("CUP_PET");
+        assertThat(types.activeTypeTaking(PrintShape.BAG, "kraft-white", null)).contains("BAG_KRAFT_WHITE");
+        assertThat(types.activeTypeTaking(PrintShape.BOX, "kraft-white", null)).contains("BOX_KRAFT_WHITE");
         assertThat(methods.nameTaken("in lụa", null)).isTrue();
     }
 

@@ -72,8 +72,8 @@ class CustomizationTemplateController {
     /** What every save says about the model file; shared by the create and update descriptions. */
     private static final String MODEL_FILE_RULES = "The measurements are generated from the .glb, so they change "
             + "only with a new file: without one, changing a cup's diameters, height or band offsets, a bag's width, "
-            + "gusset or height less top fold, the model kind, or model3d.surfaces is 409 "
-            + "PRINT_CONFIG_MODEL_FILE_REQUIRED (also a create without a file). With a file, stored or sent, every "
+            + "gusset or height less top fold, a box's width, depth or height, the model kind, or model3d.surfaces is "
+            + "409 PRINT_CONFIG_MODEL_FILE_REQUIRED (also a create without a file). With a file, stored or sent, every "
             + "print area has exactly one surface, on the mesh print:<printAreaCode>, else 422 "
             + "PRINT_CONFIG_SURFACES_INVALID. "
             + "Not a glTF 2.0 binary is 415 UNSUPPORTED_MEDIA_TYPE, larger than 10 MB 413 PAYLOAD_TOO_LARGE, a file "
@@ -126,8 +126,9 @@ class CustomizationTemplateController {
             description = "multipart/form-data: part template is the JSON CustomizationTemplateRequest (sent with "
                     + "Content-Type application/json), part file the glTF 2.0 binary (.glb, at most 10 MB) the "
                     + "measurements were generated from. Only on a variant of a CUSTOMIZABLE product (else 409 "
-                    + "PRODUCT_NOT_CUSTOMIZABLE). A cup has one area, BODY; a bag four, FRONT, BACK, LEFT, RIGHT. A "
-                    + "model with impossible sizes, or a missing or extra area, is "
+                    + "PRODUCT_NOT_CUSTOMIZABLE). A cup has one area, BODY; a bag four, FRONT, BACK, LEFT, RIGHT; a "
+                    + "box six, TOP, FRONT, BACK, LEFT, RIGHT, BOTTOM. A model with impossible sizes, or a missing or "
+                    + "extra area, is "
                     + "400 PRINT_CONFIG_INVALID; a code the variant already has is 409 PRINT_CONFIG_CODE_TAKEN. "
                     + MODEL_FILE_RULES)
     @RequiresPermission(resource = ProductResources.CUSTOMIZATION_TEMPLATES, action = Action.CREATE)

@@ -23,7 +23,7 @@ public class ProjectPrintSummaryQuery {
      * as no flag rather than failing the read.
      */
     private static final String DESIGNS = """
-            SELECT d.id, d.name, d.status, d.print_method_code, d.print_layout, d.counted_colours,
+            SELECT d.id, d.name, d.status, d.template_id, d.print_method_code, d.print_layout, d.counted_colours,
                    CASE WHEN jsonb_typeof(d.review_flags) = 'array' THEN jsonb_array_length(d.review_flags) ELSE 0 END
                        AS flags,
                    ARRAY(SELECT jsonb_object_keys(d.current_artifacts) ORDER BY 1) AS roles
@@ -47,7 +47,7 @@ public class ProjectPrintSummaryQuery {
              GROUP BY f.draft_id""";
 
     /** A design as stored; {@code countedColours} null until a submission counted them. */
-    public record DesignRow(UUID id, String name, String status, String methodCode, String layout,
+    public record DesignRow(UUID id, String name, String status, UUID templateId, String methodCode, String layout,
                             Integer countedColours, int reviewFlags, List<String> fileRoles) {
     }
 
@@ -65,7 +65,8 @@ public class ProjectPrintSummaryQuery {
     public List<DesignRow> designs(UUID projectId) {
         return jdbc.query(DESIGNS, Map.of("project", projectId), (rs, n) -> new DesignRow(
                 rs.getObject("id", UUID.class), rs.getString("name"), rs.getString("status"),
-                rs.getString("print_method_code"), rs.getString("print_layout"),
+                rs.getObject("template_id", UUID.class), rs.getString("print_method_code"),
+                rs.getString("print_layout"),
                 rs.getObject("counted_colours", Integer.class), rs.getInt("flags"),
                 roles(rs.getArray("roles"))));
     }

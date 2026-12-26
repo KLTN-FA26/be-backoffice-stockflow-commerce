@@ -170,6 +170,23 @@ class ProductionOrderSlipDocumentTest {
     }
 
     @Test
+    @DisplayName("a box's layout is said in the faces it prints, never as wrapped round")
+    void theLayoutOfABox() throws Exception {
+        List<ProductionOrderSlipDocument.SlipLine> lines = new ArrayList<>();
+        for (String layout : List.of("ONE_SIDE", "TWO_SIDES", "FULL_WRAP")) {
+            lines.add(new ProductionOrderSlipDocument.SlipLine("BOX-" + layout, "Hộp bánh", 12, 50, 600, null, null,
+                    DESIGN, CHECKSUM, new com.stockflow.design.api.DesignPrint("OFFSET", "In offset", layout, 4, 4,
+                    null, List.of(), null, null, "parametric-box")));
+        }
+
+        String text = text(document.render(facts(lines))).replaceAll("\\s+", " ");
+
+        assertThat(text).containsSubsequence("In: In offset, mặt nắp, 4 màu (4 bản/khung)",
+                "In: In offset, mặt nắp và mặt trước, 4 màu", "In: In offset, cả sáu mặt, 4 màu")
+                .doesNotContain("quấn toàn thân", "một mặt", "hai mặt");
+    }
+
+    @Test
     @DisplayName("owner item 4: a line names who confirmed the image rights, when and under which terms; a design "
             + "approved before the commitment was recorded says so and names nobody")
     void theImageRightsOfEachLine() throws Exception {

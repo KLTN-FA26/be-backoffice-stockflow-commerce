@@ -44,9 +44,12 @@ public class SkuComparisonService {
     public record InkView(String hex, String name, String ref, boolean white, boolean spot, boolean special) {
     }
 
-    /** What a SKU is printed with, from its approved design; null fields when the design is not readable. */
+    /**
+     * What a SKU is printed with, from its approved design; null fields when the design is not readable.
+     * {@code modelKind} ({@code parametric-box}) decides the faces a layout prints.
+     */
     public record PrintView(String methodCode, String methodName, String layout, Integer colourCount,
-                            Integer plateCount, List<InkView> inks) {
+                            Integer plateCount, List<InkView> inks, String modelKind) {
     }
 
     public record SkuSide(UUID customerSkuId, String sku, String name, String status, PrintView print) {
@@ -208,10 +211,10 @@ public class SkuComparisonService {
     }
 
     private static SkuSide side(CustomerSku sku, DesignPrint print) {
-        PrintView view = print == null ? new PrintView(null, null, null, null, null, List.of())
+        PrintView view = print == null ? new PrintView(null, null, null, null, null, List.of(), null)
                 : new PrintView(print.methodCode(), print.methodName(), print.layout(), print.colourCount(),
                 print.plateCount(), print.inks().stream().map(i -> new InkView(i.hex(), i.name(), i.ref(),
-                i.white(), i.spot(), i.special())).toList());
+                i.white(), i.spot(), i.special())).toList(), print.modelKind());
         return new SkuSide(sku.id(), sku.sku(), sku.name(), sku.status(), view);
     }
 }

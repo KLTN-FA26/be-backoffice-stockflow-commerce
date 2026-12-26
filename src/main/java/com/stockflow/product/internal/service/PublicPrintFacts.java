@@ -82,8 +82,8 @@ public class PublicPrintFacts {
 
     /**
      * One layout a method prints on one type, with the colour limit there (the method's unless the cell narrows it)
-     * and the frame the cell declares: width null when the layout has no frame (all round, a bag), height null when
-     * the frame is as tall as the template's printable band.
+     * and the frame the cell declares: width null when the layout has no frame (all round, a bag, a box), height null
+     * when the frame is as tall as the template's printable band.
      */
     public record Offer(String productTypeCode, PrintLayout layout, int maxColours, BigDecimal frameWidthMm,
                         BigDecimal frameHeightMm) { }

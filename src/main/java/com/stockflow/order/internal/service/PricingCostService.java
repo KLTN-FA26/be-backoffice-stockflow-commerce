@@ -23,8 +23,6 @@ import com.stockflow.order.internal.repository.CostSheetPersistenceMapper;
 import com.stockflow.order.internal.repository.PricingRequestQueries;
 import com.stockflow.order.internal.repository.SkuCostSheetChangeJpaRepository;
 import com.stockflow.order.internal.repository.SkuCostSheetJpaRepository;
-import com.stockflow.product.api.BagModel;
-import com.stockflow.product.api.CupModel;
 import com.stockflow.product.api.CustomerSku;
 import com.stockflow.product.api.PrintConfig;
 import com.stockflow.product.api.PrintConfigs;
@@ -175,7 +173,8 @@ public class PricingCostService {
             lines.add(new PricingRequestViews.FactLine(line.id(), line.lineNo(), line.sku(),
                     sku == null ? null : sku.name(), sku == null ? null : sku.sourceSku(), materials.get(line.sku()),
                     print == null ? null : print.methodCode(), print == null ? null : print.methodName(),
-                    print == null ? null : print.layout(), print == null ? null : print.colourCount(),
+                    print == null ? null : print.layout(), print == null ? null : print.modelKind(),
+                    print == null ? null : print.colourCount(),
                     print == null ? List.of() : print.inks().stream().map(i -> new PricingRequestViews.Ink(i.hex(),
                             i.name(), i.ref(), i.white(), i.spot(), i.special())).toList(),
                     print == null ? null : print.plateCount(), plateSet(line.sku(), r.customerId()),
@@ -225,10 +224,7 @@ public class PricingCostService {
     }
 
     static String materialOf(ProductModel model) {
-        if (model instanceof BagModel bag) {
-            return bag.material();
-        }
-        return model instanceof CupModel cup ? cup.material() : null;
+        return model == null ? null : model.material();
     }
 
     private PricingRequestViews.FactPlateSet plateSet(String sku, UUID customerId) {

@@ -10,7 +10,8 @@ import java.util.regex.Pattern;
 /**
  * A material a 3D model's print meshes are made of ({@code product.print_materials}): the code the file names
  * ({@code stock:<code>}), what the admin and the customer read, the shape it is for and its {@link PrintMaterialTone}.
- * Data, not code (product owner, 2026-12-20): a new material is a new row.
+ * Data, not code (product owner, 2026-12-20): a new material is a new row. A code is one shape's: {@code kraft-white}
+ * is a bag's paper and, in a row of its own, a box's board ({@code uk_print_materials_code_shape}).
  *
  * <p>Stated here a second time (CLAUDE.md §7): code and shape never change ({@code tg_print_materials_frozen} - model
  * files and print product types name the code); never deleted, {@link #deactivate}: an INACTIVE material is refused
@@ -51,7 +52,7 @@ public final class PrintMaterial extends AggregateRoot {
     public static PrintMaterial create(UUID id, String code, PrintShape shape, String name, PrintMaterialTone tone,
                                        String customerNote, int sortOrder) {
         if (shape == null) {
-            throw PrintRules.invalid("shape", "NotNull", "Choose the shape: CUP or BAG");
+            throw PrintRules.invalid("shape", "NotNull", "Choose the shape: CUP, BAG or BOX");
         }
         if (tone == null) {
             throw PrintRules.invalid("tone", "NotNull", "Choose the base: WHITE, DARK or OTHER");

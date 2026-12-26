@@ -4,13 +4,16 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stockflow.product.api.PrintMethods;
 import com.stockflow.product.api.PrintOption;
 import com.stockflow.product.internal.domain.PrintRuleFingerprint;
+import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.SecuredIntegrationTest;
+import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.util.LinkedHashMap;
@@ -37,6 +40,8 @@ class PrintRuleSqlParityIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired PrintMethods printMethods;
     @Autowired ObjectMapper json;
+    @Autowired TransactionTemplate tx;
+    @Autowired EntityManager entityManager;
 
     private String sqlFingerprint(PrintOption option) throws Exception {
         return jdbc.queryForObject("SELECT product.print_rule_fingerprint(CAST(? AS jsonb))", String.class,
@@ -119,6 +124,35 @@ class PrintRuleSqlParityIntegrationTest {
     void theResolversAgree() throws Exception {
         List<UUID> templates = jdbc.queryForList("SELECT id FROM product.customization_templates", UUID.class);
         assertThat(templates).isNotEmpty();
+        assertThat(agreeOn(templates)).as("options compared").isPositive();
+    }
+
+    @Test
+    @DisplayName("A box and a bag of the same material code are of their own types in both, a box with five options")
+    void theResolversAgreeOnABoxAndABagOfOneMaterialCode() throws Exception {
+        UUID box = template("{\"kind\": \"parametric-box\", \"widthMm\": 200, \"depthMm\": 150, \"heightMm\": 80, "
+                + "\"material\": \"kraft-white\"}");
+        UUID bag = template("{\"kind\": \"parametric-bag\", \"widthMm\": 200, \"gussetMm\": 150, \"heightMm\": 80, "
+                + "\"topFoldMm\": 0, \"bottomMarginMm\": 0, \"material\": \"kraft-white\"}");
+        assertThat(printMethods.optionsOf(box)).hasSize(5)
+                .allSatisfy(option -> assertThat(option.productTypeCode()).isEqualTo("BOX_KRAFT_WHITE"));
+        assertThat(printMethods.optionsOf(bag)).isNotEmpty()
+                .allSatisfy(option -> assertThat(option.productTypeCode()).isEqualTo("BAG_KRAFT_WHITE"));
+        assertThat(agreeOn(List.of(box, bag))).isGreaterThan(5);
+    }
+
+    /** A template of {@code model} on a variant of its own, as an administrator's data would leave it. */
+    private UUID template(String model) {
+        UUID id = UUID.randomUUID();
+        tx.executeWithoutResult(s -> jdbc.update("INSERT INTO product.customization_templates (id, variant_id, code, "
+                        + "name, allowed_file_formats, max_file_size_mb, model_params_json) VALUES (?, ?, 'QA', 'QA', "
+                        + "ARRAY['image/png'], 10, ?::jsonb)", id, ReferenceRows.product(entityManager).variantId(),
+                model));
+        return id;
+    }
+
+    /** How many options of {@code templates} the two resolvers were found equal on. */
+    private int agreeOn(List<UUID> templates) throws Exception {
         int compared = 0;
         for (UUID template : templates) {
             for (PrintOption option : printMethods.optionsOf(template)) {
@@ -144,6 +178,6 @@ class PrintRuleSqlParityIntegrationTest {
                     printMethods.optionsOf(template).stream().map(o -> o.methodCode() + " " + o.printLayout())
                             .toList());
         }
-        assertThat(compared).as("options compared").isPositive();
+        return compared;
     }
 }

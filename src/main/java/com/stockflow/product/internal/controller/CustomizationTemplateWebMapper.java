@@ -1,6 +1,7 @@
 package com.stockflow.product.internal.controller;
 
 import com.stockflow.product.api.BagModel;
+import com.stockflow.product.api.BoxModel;
 import com.stockflow.product.api.CupModel;
 import com.stockflow.product.api.PrintArea;
 import com.stockflow.product.api.PrintAreaShape;
@@ -62,8 +63,10 @@ class CustomizationTemplateWebMapper {
             case BagModel.KIND -> new BagModel(required(m.widthMm(), "widthMm"), required(m.gussetMm(), "gussetMm"),
                     required(m.heightMm(), "heightMm"), orZero(m.topFoldMm()), orZero(m.bottomMarginMm()),
                     m.material());
+            case BoxModel.KIND -> new BoxModel(required(m.widthMm(), "widthMm"), required(m.depthMm(), "depthMm"),
+                    required(m.heightMm(), "heightMm"), m.material());
             default -> throw PrintConfigRules.invalid("model.kind", "OneOf",
-                    "The model kind is parametric-cup or parametric-bag");
+                    "The model kind is parametric-cup, parametric-bag or parametric-box");
         };
     }
 
@@ -71,9 +74,12 @@ class CustomizationTemplateWebMapper {
         return switch (model) {
             case CupModel cup -> new CustomizationTemplateResponse.Model(cup.kind(), cup.topDiameterMm(),
                     cup.bottomDiameterMm(), cup.heightMm(), cup.rimMm(), cup.bandTopOffsetMm(),
-                    cup.bandBottomOffsetMm(), null, null, null, null, cup.material());
+                    cup.bandBottomOffsetMm(), null, null, null, null, null, cup.material());
             case BagModel bag -> new CustomizationTemplateResponse.Model(bag.kind(), null, null, bag.heightMm(), null,
-                    null, null, bag.widthMm(), bag.gussetMm(), bag.topFoldMm(), bag.bottomMarginMm(), bag.material());
+                    null, null, bag.widthMm(), bag.gussetMm(), bag.topFoldMm(), bag.bottomMarginMm(), null,
+                    bag.material());
+            case BoxModel box -> new CustomizationTemplateResponse.Model(box.kind(), null, null, box.heightMm(), null,
+                    null, null, box.widthMm(), null, null, null, box.depthMm(), box.material());
         };
     }
 

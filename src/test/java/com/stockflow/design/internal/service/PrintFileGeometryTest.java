@@ -2,6 +2,7 @@ package com.stockflow.design.internal.service;
 
 import com.stockflow.design.internal.domain.PrintSurface;
 import com.stockflow.product.api.BagModel;
+import com.stockflow.product.api.BoxModel;
 import com.stockflow.product.api.CupModel;
 import com.stockflow.product.api.PrintArea;
 import com.stockflow.product.api.PrintAreaShape;
@@ -34,8 +35,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * The design file a design is submitted and approved with (plan D2; kltn-docs 12 §3, owner decision 2026-12-01): one page
- * per print area - a cup one, a bag four - each page trimmed to its area's flat size, measured by its TrimBox (its
- * MediaBox when it has none); no bleed, no flat sheet. A damaged file is a finding, never a server error, however PDFBox fails on it.
+ * per print area - a cup one, a bag four, a box six - each page trimmed to its area's flat size, measured by its
+ * TrimBox (its MediaBox when it has none); no bleed, no flat sheet. A damaged file is a finding, never a server error,
+ * however PDFBox fails on it.
  */
 class PrintFileGeometryTest {
 
@@ -61,7 +63,18 @@ class PrintFileGeometryTest {
                 new PrintArea("RIGHT", "Hông phải", 0, 0, 120, 280, new PrintAreaShape.Rect(), "right")));
     }
 
-    /** A box in millimetres: lower-left x and y, width, height. */
+    /** A box: W 200, D 150, H 80 - the lid and the base 200 x 150, the walls 80 mm tall. */
+    static PrintConfig box() {
+        return template(new BoxModel(200, 150, 80, "kraft-white"), List.of(
+                new PrintArea("TOP", "Mặt nắp", 0, 0, 200, 150, new PrintAreaShape.Rect(), "top"),
+                new PrintArea("FRONT", "Mặt trước", 0, 0, 200, 80, new PrintAreaShape.Rect(), "front"),
+                new PrintArea("BACK", "Mặt sau", 0, 0, 200, 80, new PrintAreaShape.Rect(), "back"),
+                new PrintArea("LEFT", "Mặt trái", 0, 0, 150, 80, new PrintAreaShape.Rect(), "left"),
+                new PrintArea("RIGHT", "Mặt phải", 0, 0, 150, 80, new PrintAreaShape.Rect(), "right"),
+                new PrintArea("BOTTOM", "Mặt đáy", 0, 0, 200, 150, new PrintAreaShape.Rect(), "bottom")));
+    }
+
+    /** A rectangle of a page in millimetres: lower-left x and y, width, height. */
     record Mm(double x, double y, double width, double height) {
         PDRectangle pt() {
             return new PDRectangle((float) x * PT, (float) y * PT, (float) width * PT, (float) height * PT);
@@ -176,6 +189,22 @@ class PrintFileGeometryTest {
         // The flat sheet the bag was printed on before 2026-12-01 is the printer's now.
         assertThat(problemOf(pdf(Page.plain(780, 392)), bag()))
                 .isEqualTo("The print file has 1 page(s); the template has 4 print area(s)");
+    }
+
+    @Test
+    void aBoxesFileIsOnePagePerFaceInTheTemplatesOrder() throws Exception {
+        Page lid = Page.plain(200, 150);
+        Page wide = Page.plain(200, 80);
+        Page narrow = Page.plain(150, 80);
+
+        assertThat(problemOf(pdf(lid, wide, wide, narrow, narrow, lid), box())).isNull();
+        // The four walls of the template a box had before: the lid and the base are missing.
+        assertThat(problemOf(pdf(wide, wide, narrow, narrow), box()))
+                .isEqualTo("The print file has 4 page(s); the template has 6 print area(s)");
+        assertThat(problemOf(pdf(wide, wide, narrow, narrow, lid, lid), box()))
+                .isEqualTo("Page 1 is not the size of print area TOP");
+        assertThat(findingsOf(pdf(lid, wide, wide, narrow, narrow, lid), box(),
+                rule("FULL_WRAP", "RECT_MEDIAN", "0"))).as("no cone to bend").isEmpty();
     }
 
     @Test
@@ -321,6 +350,26 @@ class PrintFileGeometryTest {
                 rule("ONE_SIDE", "FLAT_DEVELOPED", "3"));
         assertThat(rules(front)).containsExactly("PRINT_FILE_INVALID");
         assertThat(front.get(0).values()).containsEntry("expectedPages", 4).containsEntry("actualPages", 1);
+    }
+
+    @Test
+    void aBoxBleedsOnlyOnTheFacesItsLayoutPrints() throws Exception {
+        Page lid = bled(200, 150, 3);
+        Page front = bled(200, 80, 3);
+        Page wide = Page.plain(200, 80);
+        Page narrow = Page.plain(150, 80);
+        Page base = Page.plain(200, 150);
+
+        assertThat(findingsOf(pdf(lid, wide, wide, narrow, narrow, base), box(),
+                rule("ONE_SIDE", "FLAT_DEVELOPED", "3"))).isEmpty();
+        assertThat(findingsOf(pdf(lid, wide, wide, narrow, narrow, base), box(),
+                rule("TWO_SIDES", "FLAT_DEVELOPED", "3"))).extracting(f -> f.values().get("surfaceCode"))
+                .containsExactly("FRONT");
+        assertThat(findingsOf(pdf(lid, front, wide, narrow, narrow, base), box(),
+                rule("FULL_WRAP", "FLAT_DEVELOPED", "3"))).extracting(f -> f.values().get("surfaceCode"))
+                .containsExactly("BACK", "LEFT", "RIGHT", "BOTTOM");
+        assertThat(findingsOf(pdf(lid, front, front, bled(150, 80, 3), bled(150, 80, 3), lid), box(),
+                rule("FULL_WRAP", "FLAT_DEVELOPED", "3"))).isEmpty();
     }
 
     // ---- what a PDF says of itself (task 4.5) ----

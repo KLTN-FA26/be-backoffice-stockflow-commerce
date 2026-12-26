@@ -2,6 +2,7 @@ package com.stockflow.product.internal.repository;
 
 import com.stockflow.common.id.Identifiers;
 import com.stockflow.product.api.BagModel;
+import com.stockflow.product.api.BoxModel;
 import com.stockflow.product.api.CupModel;
 import com.stockflow.product.api.PrintArea;
 import com.stockflow.product.api.PrintAreaShape;
@@ -101,6 +102,12 @@ public final class PrintConfigPersistenceMapper {
                 json.put("bottomMarginMm", bag.bottomMarginMm());
                 json.put("material", bag.material());
             }
+            case BoxModel box -> {
+                json.put("widthMm", box.widthMm());
+                json.put("depthMm", box.depthMm());
+                json.put("heightMm", box.heightMm());
+                json.put("material", box.material());
+            }
         }
         return json;
     }
@@ -119,6 +126,8 @@ public final class PrintConfigPersistenceMapper {
             // snapshot frozen before then still reads.
             case BagModel.KIND -> new BagModel(num(json, "widthMm"), num(json, "gussetMm"), num(json, "heightMm"),
                     num(json, "topFoldMm"), numOrZero(json, "bottomMarginMm"), (String) json.get("material"));
+            case BoxModel.KIND -> new BoxModel(num(json, "widthMm"), num(json, "depthMm"), num(json, "heightMm"),
+                    (String) json.get("material"));
             default -> throw new IllegalStateException("Unknown model kind " + json.get("kind"));
         };
     }

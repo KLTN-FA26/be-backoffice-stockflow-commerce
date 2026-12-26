@@ -4,6 +4,7 @@ import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.product.internal.domain.PrintMaterial;
 import com.stockflow.product.internal.domain.PrintMaterialRepository;
+import com.stockflow.product.internal.domain.PrintShape;
 import com.stockflow.product.internal.entity.PrintMaterialJpaEntity;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Repository;
@@ -35,8 +36,16 @@ class PrintMaterialRepositoryAdapter implements PrintMaterialRepository {
     }
 
     @Override
-    public Optional<PrintMaterial> findByCode(String code) {
-        return code == null ? Optional.empty() : jpa.findByCode(code).map(PrintMaterialRepositoryAdapter::toDomain);
+    public Optional<PrintMaterial> findByShapeAndCode(PrintShape shape, String code) {
+        // A template written before templates had a model has neither.
+        return shape == null || code == null ? Optional.empty()
+                : jpa.findByShapeAndCode(shape, code).map(PrintMaterialRepositoryAdapter::toDomain);
+    }
+
+    @Override
+    public List<PrintMaterial> findByCode(String code) {
+        return code == null ? List.of()
+                : jpa.findByCodeInOrder(code).stream().map(PrintMaterialRepositoryAdapter::toDomain).toList();
     }
 
     @Override
@@ -50,8 +59,8 @@ class PrintMaterialRepositoryAdapter implements PrintMaterialRepository {
     }
 
     @Override
-    public boolean existsByCode(String code) {
-        return jpa.existsByCode(code);
+    public boolean existsByShapeAndCode(PrintShape shape, String code) {
+        return jpa.existsByShapeAndCode(shape, code);
     }
 
     @Override
@@ -73,9 +82,9 @@ class PrintMaterialRepositoryAdapter implements PrintMaterialRepository {
             jpa.flush();
         } catch (DataIntegrityViolationException ex) {
             // The service checked each of these; another request won the race to the key meanwhile.
-            if (ConstraintViolations.isViolationOf(ex, "uk_print_materials_code")) {
+            if (ConstraintViolations.isViolationOf(ex, "uk_print_materials_code_shape")) {
                 throw new BusinessException(ErrorCode.PRINT_MATERIAL_CODE_TAKEN,
-                        "Another print material has the code " + material.code());
+                        "Another %s print material has the code %s".formatted(material.shape(), material.code()));
             }
             if (ConstraintViolations.isViolationOf(ex, "uk_print_materials_name")) {
                 throw new BusinessException(ErrorCode.PRINT_MATERIAL_NAME_TAKEN,

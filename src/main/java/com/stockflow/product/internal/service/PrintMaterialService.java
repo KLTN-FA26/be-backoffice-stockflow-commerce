@@ -25,16 +25,18 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * Print materials as data (product owner, 2026-12-20): what a 3D model's print meshes are made of
  * ({@code stock:<code>}) and a print product type takes. The two rules that depend on a material read its base
  * ({@link PrintMaterialTone}), never its code, so a new material is a new row and no release.
  *
- * <p>Code and shape never change; a material is never deleted. INACTIVE: no new model may use it (a print
- * configuration saved with a model of it is refused, as a type taking it newly is), what already uses it keeps
- * working. A change of base changes how every design on the material is counted, so it needs a reason. Every write
- * appends its history row (tier {@code MATERIAL}).</p>
+ * <p>A code names one material of each shape: a bag's {@code kraft-white} paper and a box's {@code kraft-white} board
+ * are two rows, so a code alone finds nothing here. Code and shape never change; a material is never deleted. INACTIVE:
+ * no new model may use it (a print configuration saved with a model of it is refused, as a type taking it newly is),
+ * what already uses it keeps working. A change of base changes how every design on the material is counted, so it needs
+ * a reason. Every write appends its history row (tier {@code MATERIAL}).</p>
  */
 @Service
 public class PrintMaterialService {
@@ -63,7 +65,7 @@ public class PrintMaterialService {
 
     @Transactional(readOnly = true)
     public List<View> list(PrintConfigStatus status) {
-        Map<String, Long> templates = templateCounts();
+        Map<Key, Long> templates = templateCounts();
         List<PrintProductType> all = types.findAll();
         return materials.findAll().stream()
                 .filter(m -> status == null || m.status() == status)
@@ -90,11 +92,10 @@ public class PrintMaterialService {
         PrintRuleHistory.ChangeSet changes = history.open(actor, note);
         PrintMaterial material = PrintMaterial.create(Identifiers.newId(), code, shape, name, tone,
                 blankToNull(customerNote), Objects.requireNonNullElse(sortOrder, 0));
-        if (materials.existsByCode(material.code())) {
-            throw new BusinessException(ErrorCode.PRINT_MATERIAL_CODE_TAKEN,
-                    "Another print material has the code " + material.code(),
-                    List.of(new FieldError("code", "Another print material has the code " + material.code(),
-                            "Taken")));
+        if (materials.existsByShapeAndCode(material.shape(), material.code())) {
+            String reason = "Another %s print material has the code %s".formatted(material.shape(), material.code());
+            throw new BusinessException(ErrorCode.PRINT_MATERIAL_CODE_TAKEN, reason,
+                    List.of(new FieldError("code", reason, "Taken")));
         }
         requireNameFree(material.name(), null);
         PrintMaterial saved = materials.save(material);
@@ -160,12 +161,14 @@ public class PrintMaterialService {
     @Transactional(readOnly = true)
     public PrintMaterial requireUsable(PrintShape shape, String code, boolean alreadyUsed, String field,
                                        ErrorCode errorCode) {
-        PrintMaterial material = materials.findByCode(code).orElse(null);
+        PrintMaterial material = materials.findByShapeAndCode(shape, code).orElse(null);
         String reason = null;
         if (material == null) {
-            reason = "There is no print material " + code + "; the print materials list the codes a model may use";
-        } else if (material.shape() != shape) {
-            reason = "Print material %s is for a %s, not a %s".formatted(code, material.shape(), shape);
+            String others = materials.findByCode(code).stream().map(m -> m.shape().name())
+                    .collect(Collectors.joining(" or a "));
+            reason = others.isEmpty()
+                    ? "There is no print material " + code + "; the print materials list the codes a model may use"
+                    : "Print material %s is for a %s, not a %s".formatted(code, others, shape);
         } else if (!material.isActive() && !alreadyUsed) {
             reason = "Print material " + code + " is no longer used";
         }
@@ -175,11 +178,14 @@ public class PrintMaterialService {
         return material;
     }
 
-    /** What the rules read of a model's material; a code the catalogue does not know reads as neither base. */
+    /**
+     * What the rules read of the material a model names; a code the catalogue does not know for the model's shape
+     * reads as neither base.
+     */
     @Transactional(readOnly = true)
-    public PrintMaterialFacts facts(String code) {
-        return materials.findByCode(code).map(PrintMaterialService::facts)
-                .orElseGet(() -> PrintMaterialFacts.unknown(code));
+    public PrintMaterialFacts facts(Key material) {
+        return materials.findByShapeAndCode(material.shape(), material.code()).map(PrintMaterialService::facts)
+                .orElseGet(() -> PrintMaterialFacts.unknown(material.code()));
     }
 
     static PrintMaterialFacts facts(PrintMaterial material) {
@@ -205,19 +211,23 @@ public class PrintMaterialService {
         return view(material, templateCounts(), types.findAll());
     }
 
-    private static View view(PrintMaterial material, Map<String, Long> templates, List<PrintProductType> all) {
+    private static View view(PrintMaterial material, Map<Key, Long> templates, List<PrintProductType> all) {
         List<String> typeCodes = all.stream()
                 .filter(t -> t.shape() == material.shape() && t.materials().contains(material.code()))
                 .map(PrintProductType::code).sorted().toList();
-        return new View(material, templates.getOrDefault(material.code(), 0L), typeCodes);
+        return new View(material, templates.getOrDefault(new Key(material.shape(), material.code()), 0L), typeCodes);
     }
 
-    private Map<String, Long> templateCounts() {
-        Map<String, Long> byCode = new HashMap<>();
+    /** What names a material: a code alone may be a bag's and a box's. */
+    record Key(PrintShape shape, String code) {
+    }
+
+    private Map<Key, Long> templateCounts() {
+        Map<Key, Long> counted = new HashMap<>();
         for (Object[] row : counts.templateCounts()) {
-            byCode.put((String) row[0], ((Number) row[1]).longValue());
+            counted.put(new Key(PrintShape.valueOf((String) row[0]), (String) row[1]), ((Number) row[2]).longValue());
         }
-        return byCode;
+        return counted;
     }
 
     private void requireNameFree(String name, UUID excluding) {

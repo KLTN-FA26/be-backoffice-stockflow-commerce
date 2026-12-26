@@ -8,8 +8,9 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The inks a frozen layout declares (task 3.3), read tolerantly: a layout drawn before inks were declared, a snapshot
- * with no layout, or one that does not parse gives none rather than holding a slip or an e-mail back.
+ * The inks a frozen layout declares (task 3.3) and the kind of product its frozen template describes, read tolerantly:
+ * a layout drawn before inks were declared, a snapshot with no layout or template, or one that does not parse gives
+ * none rather than holding a slip or an e-mail back.
  */
 class SnapshotPrintsInksTest {
 
@@ -38,6 +39,25 @@ class SnapshotPrintsInksTest {
         assertThat(SnapshotPrintsService.inks(json, null)).isEmpty();
         assertThat(SnapshotPrintsService.inks(json, " ")).isEmpty();
         assertThat(SnapshotPrintsService.inks(json, "{not json")).isEmpty();
+    }
+
+    @Test
+    @DisplayName("the kind of product of the frozen template; none for a snapshot without one or one not readable")
+    void theKindOfTheFrozenTemplate() {
+        assertThat(SnapshotPrintsService.modelKind(json, "{\"model\":{\"kind\":\"parametric-box\"}}"))
+                .isEqualTo("parametric-box");
+        assertThat(SnapshotPrintsService.modelKind(json, "{\"code\":\"CUP12\"}")).isNull();
+        assertThat(SnapshotPrintsService.modelKind(json, null)).isNull();
+        assertThat(SnapshotPrintsService.modelKind(json, " ")).isNull();
+        assertThat(SnapshotPrintsService.modelKind(json, "{not json")).isNull();
+    }
+
+    @Test
+    @DisplayName("the words of a layout are the box's own on a box, the common ones on anything else")
+    void theWordsOfALayout() {
+        assertThat(DesignPrint.layoutKey("parametric-box", "FULL_WRAP")).isEqualTo("print.layout.box.FULL_WRAP");
+        assertThat(DesignPrint.layoutKey("parametric-bag", "FULL_WRAP")).isEqualTo("print.layout.FULL_WRAP");
+        assertThat(DesignPrint.layoutKey(null, "ONE_SIDE")).isEqualTo("print.layout.ONE_SIDE");
     }
 
     @Test

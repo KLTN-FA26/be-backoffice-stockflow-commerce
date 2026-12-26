@@ -1,5 +1,6 @@
 package com.stockflow.design.internal.domain;
 
+import com.stockflow.product.api.BoxModel;
 import com.stockflow.product.api.CupModel;
 import com.stockflow.product.api.PrintArea;
 import com.stockflow.product.api.PrintOption;
@@ -28,6 +29,8 @@ import java.util.Set;
  *       customer's fault.</li>
  *   <li>A bag: each face is its own frame; one side prints {@code FRONT}, two sides {@code FRONT} and {@code BACK},
  *       all round every face.</li>
+ *   <li>A box: as a bag, but it is the lid that is seen first: one side prints {@code TOP}, two sides {@code TOP} and
+ *       {@code FRONT}, all round the six faces (owner decision 2026-12-26).</li>
  * </ul>
  */
 final class PrintFrames {
@@ -36,6 +39,10 @@ final class PrintFrames {
     private static final Map<String, Set<String>> BAG_FACES = Map.of(
             "ONE_SIDE", Set.of("FRONT"),
             "TWO_SIDES", Set.of("FRONT", "BACK"));
+    /** The box faces each layout prints. */
+    private static final Map<String, Set<String>> BOX_FACES = Map.of(
+            "ONE_SIDE", Set.of("TOP"),
+            "TWO_SIDES", Set.of("TOP", "FRONT"));
 
     /** A rectangle of surface coordinates: {@code u} across, {@code v} down. */
     record Window(double u0, double u1, double v0, double v1) {
@@ -82,7 +89,7 @@ final class PrintFrames {
         double v1 = surface.vTo();
         Window whole = new Window(u0, u1, v0, v1);
         if (!(model instanceof CupModel)) {
-            Set<String> faces = BAG_FACES.get(rule.printLayout());
+            Set<String> faces = (model instanceof BoxModel ? BOX_FACES : BAG_FACES).get(rule.printLayout());
             boolean printed = faces == null || faces.contains(area.code());
             return new PrintFrames(printed, List.of(whole), false, false, u0, u1, null, 0, rule);
         }
@@ -114,7 +121,7 @@ final class PrintFrames {
         };
     }
 
-    /** Whether the layout prints on this area at all (a bag face it leaves out does not). */
+    /** Whether the layout prints on this area at all (a bag's or a box's face it leaves out does not). */
     boolean printed() {
         return printed;
     }

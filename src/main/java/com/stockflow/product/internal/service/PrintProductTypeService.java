@@ -131,7 +131,7 @@ public class PrintProductTypeService {
                        String note, UUID actor) {
         PrintRuleHistory.ChangeSet changes = history.open(actor, note);
         if (shape == null) {
-            throw PrintRules.invalid("shape", "NotNull", "Choose the shape: CUP or BAG");
+            throw PrintRules.invalid("shape", "NotNull", "Choose the shape: CUP, BAG or BOX");
         }
         PrintProductType type = PrintProductType.create(Identifiers.newId(), code, shape, name,
                 Objects.requireNonNullElse(sortOrder, 0), materials == null ? List.of() : materials);

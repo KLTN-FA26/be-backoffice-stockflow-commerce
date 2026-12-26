@@ -1,6 +1,7 @@
 package com.stockflow.design.internal.domain;
 
 import com.stockflow.product.api.BagModel;
+import com.stockflow.product.api.BoxModel;
 import com.stockflow.product.api.CupModel;
 import com.stockflow.product.api.PrintArea;
 import com.stockflow.product.api.PrintAreaShape;
@@ -43,13 +44,23 @@ class PrintSurfaceArtworkFormTest {
     }
 
     @Test
-    void straightCupAndBag_areTheSameWhateverTheForm() {
+    void straightCupBagAndBox_areTheSameWhateverTheForm() {
         PrintSurface straight = PrintSurface.of(STRAIGHT, BODY, PrintArtwork.RECT_MEDIAN);
         assertThat(straight).isEqualTo(PrintSurface.of(STRAIGHT, BODY));
 
         BagModel bag = new BagModel(260, 120, 320, 40, 20, "kraft-brown");
         PrintArea front = new PrintArea("FRONT", "Mặt trước", 0, 0, 260, 260, new PrintAreaShape.Rect(), "front");
         assertThat(PrintSurface.of(bag, front, PrintArtwork.RECT_MEDIAN)).isEqualTo(PrintSurface.of(bag, front));
+
+        BoxModel box = new BoxModel(200, 150, 80, "kraft-white");
+        PrintArea lid = new PrintArea("TOP", "Mặt nắp", 0, 0, 200, 150, new PrintAreaShape.Rect(), "top");
+        PrintSurface face = PrintSurface.of(box, lid);
+        assertThat(PrintSurface.of(box, lid, PrintArtwork.RECT_MEDIAN)).isEqualTo(face);
+        // The whole lid, from its hinge (v = 0) to its front edge: nothing is folded away from it.
+        assertThat(face.sector()).isFalse();
+        assertThat(face.uTo() - face.uFrom()).isCloseTo(200, within(1e-9));
+        assertThat(face.vFrom()).isCloseTo(0, within(1e-9));
+        assertThat(face.vTo()).isCloseTo(150, within(1e-9));
     }
 
     @Test

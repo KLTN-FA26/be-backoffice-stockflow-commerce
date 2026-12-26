@@ -41,8 +41,8 @@ class DesignProjectPrintSummaryController {
         return ApiResponse.ok(new ProjectPrintSummaryResponse(view.projectId(), view.projectName(), view.customerId(),
                 view.designs().stream().map(d -> new ProjectPrintSummaryResponse.Design(d.designId(), d.name(),
                         d.status().name(), d.stage().name(), d.methodCode(), d.methodName(), d.layout(),
-                        d.machineColours(), d.confirmedColours(), d.confirmedPlates(), d.reviewFlags(),
-                        d.fileRoles(), d.sourceFiles())).toList(),
+                        d.modelKind(), d.machineColours(), d.confirmedColours(), d.confirmedPlates(),
+                        d.reviewFlags(), d.fileRoles(), d.sourceFiles())).toList(),
                 view.byMethod().stream().map(t -> new ProjectPrintSummaryResponse.MethodTotal(t.methodCode(),
                         t.methodName(), t.designs(), byStage(t.byStage()), t.reviewFlags(), t.sourceFiles()))
                         .toList(), view.withCustomer(), view.waitingForSales()));

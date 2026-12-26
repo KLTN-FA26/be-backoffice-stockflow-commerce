@@ -31,10 +31,10 @@ import java.util.UUID;
  * The print facts of approved snapshots (task 3.1): the columns the approval froze, the method's name from the
  * catalogue, and the inks of the frozen layout.
  *
- * <p>The inks are read tolerantly: a layout drawn before inks were declared (schema v1), a snapshot of the staff
- * workflow with no layout at all, or a layout that does not parse gives none rather than refusing - the facts are
- * descriptive, and a slip or an e-mail must still go out for every snapshot the demo data or an older approval left.
- * The columns themselves are NOT NULL on every snapshot since V20270411000300.</p>
+ * <p>The inks and the kind of product are read tolerantly: a layout drawn before inks were declared (schema v1), a
+ * snapshot of the staff workflow with no layout or template at all, or one that does not parse gives none rather than
+ * refusing - the facts are descriptive, and a slip or an e-mail must still go out for every snapshot the demo data or
+ * an older approval left. The columns themselves are NOT NULL on every snapshot since V20270411000300.</p>
  */
 @Service
 @Transactional(readOnly = true)
@@ -123,9 +123,22 @@ class SnapshotPrintsService implements DesignPrints {
                     snapshot.getPrintLayout(), snapshot.getColourCount(), snapshot.getPlateCount(),
                     snapshot.getOverLimitReason(), inks(json, snapshot.getDocument()),
                     method.map(PrintMethodSummary::minOrderQuantity).orElse(null),
-                    method.map(PrintMethodSummary::leadTimeDays).orElse(null)));
+                    method.map(PrintMethodSummary::leadTimeDays).orElse(null),
+                    modelKind(json, snapshot.getTemplate())));
         }
         return prints;
+    }
+
+    /** The kind of product a frozen template describes ({@code model.kind}); null when it says none. */
+    static String modelKind(ObjectMapper json, String template) {
+        if (template == null || template.isBlank()) {
+            return null;
+        }
+        try {
+            return text(json.readTree(template).path("model"), "kind");
+        } catch (JsonProcessingException unreadable) {
+            return null;
+        }
     }
 
     /**

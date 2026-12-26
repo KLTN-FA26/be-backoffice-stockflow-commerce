@@ -26,13 +26,13 @@ import org.apache.pdfbox.pdmodel.graphics.form.PDFormXObject;
  * design-3d-print plan §10.0 N1, N2), checked when the design is submitted - so a file the printer could not read never
  * reaches the coordinator - and again when it is approved, before it is stamped ({@link PrintReadyStamp}).
  *
- * <p>The file describes the design: one page per print area, in the template's order - a bag's four sides each on its
- * own page - each page trimmed to the artwork the print method asks for ({@link PrintArtwork}: the developed wall's
- * bounding box, or a rectangle along its median circumference) with the artwork where the customer placed it. The page
- * is measured by its TrimBox: the studio's page (MediaBox) reaches round the product's outline with a white margin so
- * the guides show whole (2026-12-03); a file that declares no TrimBox is measured by its MediaBox, as before, so a file
- * written before then still reads ({@link #trimOf}). Where the method has a bleed (N2, owner decision 2026-12-14), the
- * page declares a BleedBox that reaches exactly that far past the trim on every side.</p>
+ * <p>The file describes the design: one page per print area, in the template's order - a bag's four sides and a box's
+ * six faces each on its own page - each page trimmed to the artwork the print method asks for ({@link PrintArtwork}:
+ * the developed wall's bounding box, or a rectangle along its median circumference) with the artwork where the customer
+ * placed it. The page is measured by its TrimBox: the studio's page (MediaBox) reaches round the product's outline with
+ * a white margin so the guides show whole (2026-12-03); a file that declares no TrimBox is measured by its MediaBox, as
+ * before, so a file written before then still reads ({@link #trimOf}). Where the method has a bleed (N2, owner decision
+ * 2026-12-14), the page declares a BleedBox that reaches exactly that far past the trim on every side.</p>
  *
  * <p>What a PDF says of itself and the press needs whatever the standard (Q14 is open): it is not encrypted, and every
  * font it uses is embedded - a font the printer's machine substitutes changes the artwork. Nothing here claims

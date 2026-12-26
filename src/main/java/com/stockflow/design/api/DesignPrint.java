@@ -1,5 +1,7 @@
 package com.stockflow.design.api;
 
+import com.stockflow.product.api.BoxModel;
+
 import java.util.List;
 
 /**
@@ -20,18 +22,35 @@ import java.util.List;
  *                         frozen: a term of the method, not of the design. Null when the method declares none or is
  *                         gone. Shown and flagged, never priced or enforced
  * @param leadTimeDays     the method's default lead time in working days now; null when not declared
+ * @param modelKind        the kind of product the design was approved on ({@code parametric-box}), from the template
+ *                         its snapshot froze: which faces a layout prints depends on it. Null for a snapshot with no
+ *                         template
  */
 public record DesignPrint(String methodCode, String methodName, String layout, int colourCount, int plateCount,
-                          String overLimitReason, List<Ink> inks, Integer minOrderQuantity, Integer leadTimeDays) {
+                          String overLimitReason, List<Ink> inks, Integer minOrderQuantity, Integer leadTimeDays,
+                          String modelKind) {
 
     public DesignPrint {
         inks = inks == null ? List.of() : List.copyOf(inks);
     }
 
-    /** The print of a design whose method declares neither figure. */
+    /** The print of a design whose method declares neither figure, on a product of a kind not said. */
     public DesignPrint(String methodCode, String methodName, String layout, int colourCount, int plateCount,
                        String overLimitReason, List<Ink> inks) {
-        this(methodCode, methodName, layout, colourCount, plateCount, overLimitReason, inks, null, null);
+        this(methodCode, methodName, layout, colourCount, plateCount, overLimitReason, inks, null, null, null);
+    }
+
+    /** The bundle key of the layout's words on a paper: {@link #layoutKey(String, String)} of this design. */
+    public String layoutKey() {
+        return layoutKey(modelKind, layout);
+    }
+
+    /**
+     * The bundle key of a layout's words on a paper. A box's layouts are named by the faces they print: "one side"
+     * would not tell the workshop that it is the lid, nor "full wrap" that the lid and the base are printed too.
+     */
+    public static String layoutKey(String modelKind, String layout) {
+        return "print.layout." + (BoxModel.KIND.equals(modelKind) ? "box." : "") + layout;
     }
 
     /**

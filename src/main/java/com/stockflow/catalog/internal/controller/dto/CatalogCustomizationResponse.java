@@ -54,7 +54,7 @@ public record CatalogCustomizationResponse(
     /** The parametric model; only the fields of its {@code kind} are present. */
     public record Model(String kind, Double topDiameterMm, Double bottomDiameterMm, Double heightMm, Double rimMm,
                         Double bandTopOffsetMm, Double bandBottomOffsetMm, Double widthMm, Double gussetMm,
-                        Double topFoldMm, Double bottomMarginMm, String material) {
+                        Double topFoldMm, Double bottomMarginMm, Double depthMm, String material) {
     }
 
     /** A print area; its size is the area's flat bounding box. */

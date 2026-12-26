@@ -1,6 +1,7 @@
 package com.stockflow.product.internal.repository;
 
 import com.stockflow.common.persistence.BaseJpaRepository;
+import com.stockflow.product.internal.domain.PrintShape;
 import com.stockflow.product.internal.entity.PrintMaterialJpaEntity;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.Lock;
@@ -17,13 +18,16 @@ public interface PrintMaterialJpaRepository extends BaseJpaRepository<PrintMater
     @Query("select m from PrintMaterialJpaEntity m order by m.sortOrder, m.code")
     List<PrintMaterialJpaEntity> findAllInOrder();
 
-    Optional<PrintMaterialJpaEntity> findByCode(String code);
+    Optional<PrintMaterialJpaEntity> findByShapeAndCode(PrintShape shape, String code);
+
+    @Query("select m from PrintMaterialJpaEntity m where m.code = :code order by m.sortOrder, m.shape")
+    List<PrintMaterialJpaEntity> findByCodeInOrder(@Param("code") String code);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select m from PrintMaterialJpaEntity m where m.id = :id")
     Optional<PrintMaterialJpaEntity> lockById(@Param("id") UUID id);
 
-    boolean existsByCode(String code);
+    boolean existsByShapeAndCode(PrintShape shape, String code);
 
     @Query("""
             select count(m) > 0 from PrintMaterialJpaEntity m
@@ -32,14 +36,16 @@ public interface PrintMaterialJpaRepository extends BaseJpaRepository<PrintMater
     boolean nameTaken(@Param("name") String name, @Param("excludingId") UUID excludingId);
 
     /**
-     * How many templates' models are made of each material ({@code model_params_json->>'material'}): what a change of
-     * base reaches.
+     * How many templates' models are made of each material: what a change of base reaches. A row is a shape, a code
+     * ({@code model_params_json->>'material'}) and the count.
      */
     @Query(value = """
-            select t.model_params_json ->> 'material' as material, count(*) as templates
+            select product.print_shape_of(t.model_params_json ->> 'kind') as shape,
+                   t.model_params_json ->> 'material' as material, count(*) as templates
               from product.customization_templates t
              where t.model_params_json ->> 'material' is not null
-             group by 1
+               and product.print_shape_of(t.model_params_json ->> 'kind') is not null
+             group by 1, 2
             """, nativeQuery = true)
     List<Object[]> templateCounts();
 }

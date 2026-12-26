@@ -183,7 +183,7 @@ class ProductionOrderSlipDocument {
         }
         List<String> details = new ArrayList<>();
         details.add(t.getString("production-order.pdf.print").formatted(print.methodName(),
-                layout(t, print.layout()), print.colourCount(), print.plateCount()));
+                layout(t, print), print.colourCount(), print.plateCount()));
         if (!print.inks().isEmpty()) {
             details.add(t.getString("production-order.pdf.inks").formatted(String.join("; ", print.inks().stream()
                     .map(DesignPrint.Ink::phrase).toList())));
@@ -208,9 +208,9 @@ class ProductionOrderSlipDocument {
     }
 
     /** A print layout in the bundle's words; its code when the bundle has none for it. */
-    static String layout(ResourceBundle t, String layout) {
-        String key = "print.layout." + layout;
-        return layout != null && t.containsKey(key) ? t.getString(key) : String.valueOf(layout);
+    private static String layout(ResourceBundle t, DesignPrint print) {
+        String key = print.layoutKey();
+        return t.containsKey(key) ? t.getString(key) : String.valueOf(print.layout());
     }
 
     private static List<String> requirements(ResourceBundle t, Facts f) {

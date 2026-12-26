@@ -65,12 +65,18 @@ allowedFontCodes?, model, printAreas, hasCartonSpec, model3d?, printOptions}`. F
 template no longer limits the ink's colour (`printColor` was removed on 2026-12-14): how many colours a design may use
 is its print option's `maxColours`, which a variant exception may set to 1 - one colour of any hue. A cup's `material`
 may also be `pp`.
-- `model` is the cup or bag geometry:
+- `model` is the cup, bag or box geometry:
   - `{kind: "parametric-cup", topDiameterMm, bottomDiameterMm, heightMm, rimMm, bandTopOffsetMm, bandBottomOffsetMm,
     material}`;
   - or `{kind: "parametric-bag", widthMm, gussetMm, heightMm, topFoldMm, bottomMarginMm, material}` - every figure
     measured on the `.glb`: the fold and the bottom margin are the body above and below the print meshes (kltn-docs 01
-    §4.10, 2026-12-03). No `handle`: a handle is only a shape in the file (sent anyway, ignored).
+    §4.10, 2026-12-03). No `handle`: a handle is only a shape in the file (sent anyway, ignored);
+  - or `{kind: "parametric-box", widthMm, depthMm, heightMm, material}` - the closed box's outer sizes (owner decision
+    2026-12-26). Its six print areas, in this order: `TOP` (the lid, `widthMm` x `depthMm`), `FRONT` and `BACK`
+    (`widthMm` x `heightMm`), `LEFT` and `RIGHT` (`depthMm` x `heightMm`), `BOTTOM` (the base, as the lid), each a
+    `rect` read from outside the box. `ONE_SIDE` prints the lid, `TWO_SIDES` the lid and the front, `FULL_WRAP` all six;
+    a box has no frame and no seam. A design's `print` and a quote, order or production line's `print` carry the
+    template's `kind` as `modelKind`, so that a layout can be named by the faces it prints.
   - No glue flap, no bottom fold, no bleed, no safe margin (owner decision 2026-12-01, kltn-docs 01 §4.10): the shop
     describes where the artwork sits, the producer builds the press's file. A print area is
     `{code, name, xMm, yMm, widthMm, heightMm, shape, uvMapping}`; a cup's `shape` is `rect` or
@@ -145,7 +151,8 @@ may also be `pp`.
   a bag's flat sheet, white underlay, colour separation). Vector where it can be, one optional content group (layer)
   per element.
   - **Pages.** One page per print area, in the template's order: a cup one page, a bag four (FRONT, BACK, LEFT, RIGHT,
-    in the order the template lists them). Any other page count is refused (`PRINT_FILE_INVALID`).
+    in the order the template lists them), a box six (TOP, FRONT, BACK, LEFT, RIGHT, BOTTOM). Any other page count is
+    refused (`PRINT_FILE_INVALID`).
   - **Page size.** The MediaBox is the print area's flat bounding box, ±0.5 mm (`widthMm × heightMm` of the area; for
     a cup the flattened sector's bounding box). No bleed and no blank margin around it. Example, a 12 oz cup
     (`CUP12-BODY`, the cup below): 269.39 × 117.43 mm.
@@ -289,6 +296,7 @@ would leave the measurements of the file before.
   rounding each to 0.01 mm, so re-sending what was read is never refused:
   - cup: `topDiameterMm`, `bottomDiameterMm`, `heightMm`, `bandTopOffsetMm`, `bandBottomOffsetMm`;
   - bag: `widthMm`, `gussetMm`, `heightMm`, `topFoldMm`, `bottomMarginMm` (all measured on the file since 2026-12-03);
+  - box: `widthMm`, `depthMm`, `heightMm`;
   - the model's `kind`, and the set of `model3d.surfaces`. A request with no `surfaces` keeps the stored rows whose
     print area the new model still has, and drops the others.
 
@@ -301,7 +309,8 @@ would leave the measurements of the file before.
 - **Activation** of a template without its file, or without a model at all, is 409
   `PRINT_CONFIG_MODEL_FILE_REQUIRED`: in both cases the fix is to upload the `.glb` with its measurements.
 - **Mesh map with a file** (stored, or sent with the request): every print area has exactly one entry, on the mesh
-  `print:<printAreaCode>` (`print:BODY`, `print:FRONT`, ...). Otherwise 422 `PRINT_CONFIG_SURFACES_INVALID` with
+  `print:<printAreaCode>` (`print:BODY`, `print:FRONT`, `print:TOP`, ...). Otherwise 422
+  `PRINT_CONFIG_SURFACES_INVALID` with
   `fieldErrors`: `model3d.surfaces` / `PrintAreaMissing`, `model3d.surfaces[i].meshName` / `MeshNameMismatch`, and the
   earlier `PrintAreaUnknown`, `PrintAreaDuplicate`, `Size`. Checked again on activation.
 - Stale `version`: 409 `OPTIMISTIC_LOCK`. Permission `product-customization-templates:{VIEW_PAGE, READ, CREATE,

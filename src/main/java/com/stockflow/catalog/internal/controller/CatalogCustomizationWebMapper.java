@@ -3,6 +3,7 @@ package com.stockflow.catalog.internal.controller;
 import com.stockflow.catalog.internal.controller.dto.CatalogCustomizationResponse;
 import com.stockflow.catalog.internal.service.CatalogCustomizationService;
 import com.stockflow.product.api.BagModel;
+import com.stockflow.product.api.BoxModel;
 import com.stockflow.product.api.CupModel;
 import com.stockflow.product.api.PrintArea;
 import com.stockflow.product.api.PrintAreaShape;
@@ -39,9 +40,12 @@ class CatalogCustomizationWebMapper {
         return switch (model) {
             case CupModel cup -> new CatalogCustomizationResponse.Model(cup.kind(), cup.topDiameterMm(),
                     cup.bottomDiameterMm(), cup.heightMm(), cup.rimMm(), cup.bandTopOffsetMm(),
-                    cup.bandBottomOffsetMm(), null, null, null, null, cup.material());
+                    cup.bandBottomOffsetMm(), null, null, null, null, null, cup.material());
             case BagModel bag -> new CatalogCustomizationResponse.Model(bag.kind(), null, null, bag.heightMm(), null,
-                    null, null, bag.widthMm(), bag.gussetMm(), bag.topFoldMm(), bag.bottomMarginMm(), bag.material());
+                    null, null, bag.widthMm(), bag.gussetMm(), bag.topFoldMm(), bag.bottomMarginMm(), null,
+                    bag.material());
+            case BoxModel box -> new CatalogCustomizationResponse.Model(box.kind(), null, null, box.heightMm(), null,
+                    null, null, box.widthMm(), null, null, null, box.depthMm(), box.material());
         };
     }
 

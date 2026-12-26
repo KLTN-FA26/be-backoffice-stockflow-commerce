@@ -1,6 +1,7 @@
 package com.stockflow.design.internal.domain;
 
 import com.stockflow.product.api.BagModel;
+import com.stockflow.product.api.BoxModel;
 import com.stockflow.product.api.CupModel;
 import com.stockflow.product.api.PrintArea;
 import com.stockflow.product.api.ProductModel;
@@ -86,7 +87,7 @@ public sealed interface PrintSurface permits PrintSurface.Rect, PrintSurface.Sec
 
     /**
      * The surface of {@code area} of a product of {@code model}: a cup's wall (a sector, or a rectangle when the wall is
-     * all but straight), or a bag's face.
+     * all but straight), or a face of a bag or a box.
      */
     static PrintSurface of(ProductModel model, PrintArea area) {
         return of(model, area, PrintArtwork.FLAT_DEVELOPED);
@@ -96,12 +97,14 @@ public sealed interface PrintSurface permits PrintSurface.Rect, PrintSurface.Sec
      * The surface of {@code area} laid out in a print method's artwork form ({@code taperedCupArtwork}, owner decision
      * N1): a tapered cup's wall is its sector, or under {@link PrintArtwork#RECT_MEDIAN} a rectangle over the very same
      * {@code u} and {@code v} - the wall's median circumference by the band - which the printer bends to the cone, as
-     * the studio draws it. A straight cup and a bag face are rectangles whatever the form; null is the developed form.
+     * the studio draws it. A straight cup, a bag face and a box face are rectangles whatever the form; null is the
+     * developed form.
      */
     static PrintSurface of(ProductModel model, PrintArea area, String taperedCupArtwork) {
         return switch (model) {
             case CupModel cup -> cup(cup, taperedCupArtwork);
             case BagModel bag -> new Rect(area.widthMm(), area.heightMm(), 0);
+            case BoxModel box -> new Rect(area.widthMm(), area.heightMm(), 0);
         };
     }
 
@@ -123,7 +126,7 @@ public sealed interface PrintSurface permits PrintSurface.Rect, PrintSurface.Sec
     }
 
     /**
-     * A rectangle: a bag's face, or a cylindrical cup's wall.
+     * A rectangle: a bag's or a box's face, or a cylindrical cup's wall.
      *
      * @param widthMm   area width
      * @param heightMm  area height

@@ -231,6 +231,8 @@ class DraftViewsTest {
 
         assertThat(shown).extracting(view -> view.print().artworkForm())
                 .containsExactly("RECT_MEDIAN", "FLAT_DEVELOPED");
+        assertThat(shown).extracting(view -> view.print().modelKind())
+                .containsExactly("parametric-cup", "parametric-cup");
         verify(printConfigs, times(1)).byId(TAPERED.templateId());
     }
 

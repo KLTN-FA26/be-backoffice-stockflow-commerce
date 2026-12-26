@@ -31,7 +31,7 @@ import java.util.stream.Collectors;
  *   <li>each value: the exception's, else the cell's, else the method's (the colour limit) or 0 (a margin);</li>
  *   <li>the exception decides whether the option is allowed; without one, the cell's existence does;</li>
  *   <li>the merged geometry must be the template's shape's - a frame for a cup on one or two sides, a seam for a cup all
- *       round, neither for a bag; else the option is dropped and reported {@link Incomplete};</li>
+ *       round, neither for a bag or a box; else the option is dropped and reported {@link Incomplete};</li>
  *   <li>the frames must fit the template's own band ({@link Problem#BAND}), which the database cannot check: it
  *       depends on each model's measures;</li>
  *   <li>the result is a {@link PrintOption} with its sources and {@link PrintRuleFingerprint fingerprint};</li>

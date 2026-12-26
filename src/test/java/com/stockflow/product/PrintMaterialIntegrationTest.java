@@ -28,7 +28,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 /**
  * Print materials as data (product owner, 2026-12-20): the six the code knew are seeded with their bases, a new one is
  * a row a print product type may take at once, a change of base needs a reason, an INACTIVE one is refused where it is
- * newly used, and every change is a history row of tier MATERIAL.
+ * newly used, and every change is a history row of tier MATERIAL. A code belongs to one shape: the same paper on a bag
+ * and on a box is two rows (2026-12-26).
  */
 @SecuredIntegrationTest
 class PrintMaterialIntegrationTest {
@@ -50,12 +51,16 @@ class PrintMaterialIntegrationTest {
     }
 
     private JsonNode createCupMaterial(String code, String tone, int status) throws Exception {
+        return createMaterial("CUP", code, "Chất liệu thử " + code, tone, status);
+    }
+
+    private JsonNode createMaterial(String shape, String code, String name, String tone, int status) throws Exception {
         return api.call("SALES_MANAGER", api.body(post("/api/v1/print-materials"), Map.of("code", code,
-                "shape", "CUP", "name", "Chất liệu thử " + code, "tone", tone, "sortOrder", 900)), status);
+                "shape", shape, "name", name, "tone", tone, "sortOrder", 900)), status);
     }
 
     @Test
-    @DisplayName("The six materials the code knew are seeded with the bases its rules gave them")
+    @DisplayName("The six materials the code knew are seeded with the bases its rules gave them, and the box's board")
     void seeded() throws Exception {
         JsonNode list = api.data("SALES_MANAGER", get("/api/v1/print-materials"), 200);
         Map<String, String> tones = new HashMap<>();
@@ -68,6 +73,43 @@ class PrintMaterialIntegrationTest {
                 .containsEntry("pet-clear", "OTHER").containsEntry("pp", "OTHER")
                 .containsEntry("kraft-brown", "DARK").containsEntry("kraft-white", "WHITE");
         assertThat(shapes).containsEntry("pp", "CUP").containsEntry("kraft-brown", "BAG");
+        // The one code two shapes have from the start: a bag's paper and a box's board.
+        Map<String, String> whiteKraft = new HashMap<>();
+        list.forEach(m -> {
+            if (m.path("code").asText().equals("kraft-white")) {
+                whiteKraft.put(m.path("shape").asText(), m.path("name").asText());
+            }
+        });
+        assertThat(whiteKraft).containsEntry("BAG", "Kraft trắng").containsEntry("BOX", "Bìa kraft trắng");
+    }
+
+    @Test
+    @DisplayName("A code is taken once per shape, and a type takes only the material of its own shape")
+    void aCodeBelongsToOneShape() throws Exception {
+        String code = "shared-" + suffix;
+        UUID paper = UUID.fromString(createMaterial("BAG", code, "Giấy thử " + suffix, "DARK", 201)
+                .path("data").path("id").asText());
+        JsonNode missing = api.call("SALES_MANAGER", api.body(post("/api/v1/print-product-types"), Map.of(
+                "code", "BOX_M" + suffix.toUpperCase(Locale.ROOT), "shape", "BOX", "name", "Hộp thử " + suffix,
+                "materials", List.of(code))), 400);
+        assertThat(missing.path("fieldErrors").get(0).path("message").asText())
+                .isEqualTo("Print material " + code + " is for a BAG, not a BOX");
+
+        UUID board = UUID.fromString(createMaterial("BOX", code, "Bìa thử " + suffix, "WHITE", 201)
+                .path("data").path("id").asText());
+        JsonNode taken = createMaterial("BOX", code, "Bìa thử khác " + suffix, "WHITE", 409);
+        assertThat(PrintRuleApi.code(taken)).isEqualTo("PRINT_MATERIAL_CODE_TAKEN");
+        assertThat(taken.path("fieldErrors").get(0).path("field").asText()).isEqualTo("code");
+
+        String typeCode = "BOX_M" + suffix.toUpperCase(Locale.ROOT);
+        JsonNode type = api.data("SALES_MANAGER", api.body(post("/api/v1/print-product-types"), Map.of(
+                "code", typeCode, "shape", "BOX", "name", "Hộp thử " + suffix, "materials", List.of(code))), 201);
+        assertThat(type.path("shape").asText()).isEqualTo("BOX");
+        // Only the board is the box type's: the bag's paper of the same code is still free.
+        assertThat(api.data("SALES_MANAGER", get("/api/v1/print-materials/" + board), 200).path("typeCodes"))
+                .singleElement().satisfies(taking -> assertThat(taking.asText()).isEqualTo(typeCode));
+        assertThat(api.data("SALES_MANAGER", get("/api/v1/print-materials/" + paper), 200).path("typeCodes"))
+                .isEmpty();
     }
 
     @Test

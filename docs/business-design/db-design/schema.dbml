@@ -25,11 +25,14 @@ Enum product.print_areas_code {
   BACK
   LEFT
   RIGHT
+  TOP
+  BOTTOM
 }
 
 Enum product.print_materials_shape {
   CUP
   BAG
+  BOX
 }
 
 Enum product.print_materials_status {
@@ -84,6 +87,7 @@ Enum product.print_methods_tone_mode {
 Enum product.print_product_types_shape {
   CUP
   BAG
+  BOX
 }
 
 Enum product.print_product_types_status {
@@ -1102,6 +1106,8 @@ Enum design.design_decision_issue_surface_code {
   BACK
   LEFT
   RIGHT
+  TOP
+  BOTTOM
 }
 
 Enum design.design_draft_status {
@@ -1829,7 +1835,7 @@ Table product.print_areas [headercolor: #2E86AB] {
 
 Table product.print_materials [headercolor: #2E86AB] {
   id               uuid [pk]
-  code             varchar(32) [not null, unique]
+  code             varchar(32) [not null]
   name             varchar(100) [not null]
   shape            product.print_materials_shape [not null]
   tone             product.print_materials_tone [not null]

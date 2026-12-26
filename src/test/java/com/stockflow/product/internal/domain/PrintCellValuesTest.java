@@ -34,6 +34,15 @@ class PrintCellValuesTest {
     }
 
     @Test
+    void aBoxHasNoFrameAndNoSeamInAnyLayout() {
+        for (PrintLayout layout : PrintLayout.values()) {
+            assertThat(cell(PrintShape.BOX, layout, flat()).values().isCompleteFor(PrintShape.BOX, layout)).isTrue();
+            refusedAt(() -> cell(PrintShape.BOX, layout, framed("60")), "frameWidthMm");
+            refusedAt(() -> cell(PrintShape.BOX, layout, seamed(SeamMode.GLUE, "13")), "seamMode");
+        }
+    }
+
+    @Test
     void aCupAllRoundNeedsASeamAndNothingElseHasOne() {
         refusedAt(() -> cell(PrintShape.CUP, PrintLayout.FULL_WRAP, seamed(null, null)), "seamMode");
         refusedAt(() -> cell(PrintShape.BAG, PrintLayout.FULL_WRAP, seamed(SeamMode.GAP, "5")), "seamMode");

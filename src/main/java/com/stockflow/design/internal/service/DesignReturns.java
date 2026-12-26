@@ -37,7 +37,7 @@ public class DesignReturns {
     static final int ELEMENT_MAX = 100;
     private static final Pattern RULE = Pattern.compile("[A-Z][A-Z0-9_]{1,39}");
     /** The print areas an issue may name ({@code ck_design_decision_issue_surface}). */
-    static final Set<String> SURFACES = Set.of("BODY", "FRONT", "BACK", "LEFT", "RIGHT");
+    static final Set<String> SURFACES = Set.of("BODY", "FRONT", "BACK", "LEFT", "RIGHT", "TOP", "BOTTOM");
 
     /**
      * One thing to fix: the rule broken ({@code COLOR_COUNT_EXCEEDED}, {@code ON_SEAM}, ..., {@code OTHER}), the print

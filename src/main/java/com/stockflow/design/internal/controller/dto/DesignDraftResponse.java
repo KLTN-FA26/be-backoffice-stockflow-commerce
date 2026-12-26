@@ -46,11 +46,12 @@ public record DesignDraftResponse(UUID id, UUID customerId, UUID productId, UUID
      * ({@code REVIEW}, {@code BLOCK}) of the method as it is now, absent when it is no longer offered.
      * {@code confirmed}: once APPROVED, what the snapshot froze (owner item 8); absent before. {@code artworkForm}: how a
      * tapered cup's wall is laid out in the print file under the method ({@code RECT_MEDIAN}, {@code FLAT_DEVELOPED},
-     * owner decision N1); absent for a bag, a straight cup or a method no longer offered.
+     * owner decision N1); absent for a bag, a box, a straight cup or a method no longer offered. {@code modelKind}: the
+     * kind of product the design is on ({@code parametric-box}), which decides the faces a layout prints.
      */
     public record Print(String methodCode, String methodName, String layout, Integer countedColours,
                         List<Map<String, Object>> reviewFlags, Integer maxColours, String overLimitPolicy,
-                        ConfirmedPrint confirmed, String artworkForm) {
+                        ConfirmedPrint confirmed, String artworkForm, String modelKind) {
     }
 
     /**

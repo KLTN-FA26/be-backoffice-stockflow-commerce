@@ -10,7 +10,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 public record PrintMaterialRequest(
         @Schema(example = "kraft-black", description = "Create only: the model names it stock:<code>")
         String code,
-        @Schema(example = "CUP", description = "Create only: CUP or BAG")
+        @Schema(example = "CUP", description = "Create only: CUP, BAG or BOX")
         String shape,
         @Schema(description = "Edit only: the version read")
         Long version,

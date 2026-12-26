@@ -18,13 +18,14 @@ import java.util.List;
  *       as the wall's median circumference and as tall as the band, which the printer bends to the cone himself. Both
  *       come from {@link PrintSurface} - the bounding box, and the band's surface extent the frames of
  *       {@code PrintFrames} are drawn on - so the file and the preflight measure one geometry.</li>
- *   <li>A bag's face and a straight cup's wall are rectangles: both forms are the same page.</li>
- *   <li>The bleed is the method's {@code bleedMm} past the trim on every side, only on a page the layout prints: a bag
- *       face that a one- or two-sided layout leaves blank has nothing to bleed ({@code PrintFrames#printed}).</li>
+ *   <li>A bag's or a box's face and a straight cup's wall are rectangles: both forms are the same page.</li>
+ *   <li>The bleed is the method's {@code bleedMm} past the trim on every side, only on a page the layout prints: a
+ *       face of a bag or a box that a one- or two-sided layout leaves blank has nothing to bleed
+ *       ({@code PrintFrames#printed}).</li>
  * </ul>
  *
- * <p>Pages stay one per print area for every bag layout: the four-face imposition sheet is the printer's until owner
- * question N4 is answered, so nothing here asks a file for one.</p>
+ * <p>Pages stay one per print area for every bag and box layout: the imposition sheet of a bag's four faces or a box's
+ * six is the printer's until owner question N4 is answered, so nothing here asks a file for one.</p>
  */
 public final class PrintArtwork {
 
@@ -71,7 +72,7 @@ public final class PrintArtwork {
 
     /**
      * The artwork form of {@code template}'s tapered cup wall under {@code rule} - {@link #RECT_MEDIAN} or
-     * {@link #FLAT_DEVELOPED} - or null when the form does not matter: a bag, a straight cup, no print choice.
+     * {@link #FLAT_DEVELOPED} - or null when the form does not matter: a bag, a box, a straight cup, no print choice.
      */
     public static String taperedForm(PrintConfig template, PrintOption rule) {
         return rule == null ? null : taperedFormOf(template, rule.taperedCupArtwork());

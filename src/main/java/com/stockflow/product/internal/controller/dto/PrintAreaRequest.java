@@ -10,7 +10,8 @@ import jakarta.validation.constraints.Size;
  */
 @Schema(description = "A print area's name; position and shape are computed from the model")
 public record PrintAreaRequest(
-        @Schema(example = "BODY", description = "BODY (cup) or FRONT, BACK, LEFT, RIGHT (bag)")
+        @Schema(example = "BODY", description = "BODY (cup); FRONT, BACK, LEFT, RIGHT (bag); TOP, FRONT, BACK, LEFT, "
+                + "RIGHT, BOTTOM (box)")
         @NotBlank(message = "printAreas[].code is required")
         String code,
 

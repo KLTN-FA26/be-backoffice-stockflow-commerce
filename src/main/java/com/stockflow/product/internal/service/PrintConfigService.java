@@ -7,8 +7,6 @@ import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.id.Identifiers;
 import com.stockflow.product.api.PrintArea;
-import com.stockflow.product.api.BagModel;
-import com.stockflow.product.api.CupModel;
 import com.stockflow.product.api.PrintConfig;
 import com.stockflow.product.api.PrintMaterialFacts;
 import com.stockflow.product.api.PrintConfigs;
@@ -443,19 +441,17 @@ public class PrintConfigService implements PrintConfigs {
      * template was already made of it. Its form was checked with the model ({@link PrintConfigRules#areas}).
      */
     private void requireMaterial(CustomizationTemplateJpaEntity template, ProductModel model) {
-        String material = materialOf(model);
-        PrintShape shape = model instanceof CupModel ? PrintShape.CUP : PrintShape.BAG;
+        String material = model.material();
+        PrintShape shape = shapeOf(model);
         Map<String, Object> stored = template.getModelParams();
         boolean had = stored != null && material.equals(stored.get("material"))
                 && PrintShape.ofKind(String.valueOf(stored.get("kind"))).orElse(null) == shape;
         printMaterials.requireUsable(shape, material, had, "model.material", ErrorCode.PRINT_CONFIG_INVALID);
     }
 
-    private static String materialOf(ProductModel model) {
-        return switch (model) {
-            case CupModel cup -> cup.material();
-            case BagModel bag -> bag.material();
-        };
+    private static PrintShape shapeOf(ProductModel model) {
+        return PrintShape.ofKind(model.kind()).orElseThrow(
+                () -> new IllegalStateException("No print shape for the model kind " + model.kind()));
     }
 
     /** The print areas of {@code draft}'s model, checked before anything is written. */
@@ -524,7 +520,8 @@ public class PrintConfigService implements PrintConfigs {
 
     /**
      * The surfaces kept by an update that sent none: those whose print area the new model still has. A model of
-     * another kind (a cup made a bag) has none of the old areas, and a mesh map naming them would mean nothing.
+     * another kind may have none of the old areas (a cup made a bag) or only some (a bag made a box), and a mesh map
+     * naming the others would mean nothing.
      */
     private static List<TemplateModel3d.Surface> keptSurfaces(List<TemplateModel3d.Surface> surfaces,
                                                               List<PrintArea> computed) {
@@ -546,14 +543,17 @@ public class PrintConfigService implements PrintConfigs {
                 .findByTemplateIdInOrderByTemplateIdAscSortOrderAsc(found.stream().map(t -> t.getId()).toList())
                 .stream()
                 .collect(Collectors.groupingBy(PrintAreaJpaEntity::getTemplateId));
-        Map<String, PrintMaterialFacts> materialFacts = new HashMap<>();
+        // The templates of a list mostly share a material: each is read once.
+        Map<PrintMaterialService.Key, PrintMaterialFacts> materialFacts = new HashMap<>();
         return found.stream()
                 .map(t -> {
                     VariantJpaEntity variant = variantsById.get(t.getVariantId());
                     PrintConfig config = PrintConfigPersistenceMapper.toConfig(t, variant.getProductId(),
                             variant.getSku(), areasByTemplate.getOrDefault(t.getId(), List.of()));
-                    return config.withMaterial(materialFacts.computeIfAbsent(materialOf(config.model()),
-                            printMaterials::facts));
+                    ProductModel model = config.model();
+                    // Written before templates had a model: nothing is made of a material yet.
+                    return model == null ? config : config.withMaterial(materialFacts.computeIfAbsent(
+                            new PrintMaterialService.Key(shapeOf(model), model.material()), printMaterials::facts));
                 })
                 .toList();
     }
