@@ -120,6 +120,10 @@ class PermissionMatrixTest {
                     + "(kltn-docs 12 §4.13): the same for everybody, no customer's data at all"),
             Map.entry("GET /api/v1/design-library-texts/studio", "the text templates the design studio offers "
                     + "(kltn-docs 12 §4.13): the same for everybody, no customer's data at all"),
+            Map.entry("GET /api/v1/design-library-samples/studio", "the finished samples the design studio offers "
+                    + "customers; the same guard as the designs they are laid on"),
+            Map.entry("GET /api/v1/design-library-samples/studio/drawings/{key}", "the outlines of one of their "
+                    + "drawings; no person and no file in it"),
             Map.entry("GET /api/v1/orders/me", "the caller's own orders, selected by the customer profile of the token"),
             Map.entry("GET /api/v1/orders/me/contracts", "visible contracts of the customer profile resolved from the token"),
             Map.entry("GET /api/v1/returns/me", "the caller's own returns, selected by the customer profile of the token"),
