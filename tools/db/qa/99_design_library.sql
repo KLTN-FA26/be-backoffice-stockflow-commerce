@@ -101,5 +101,43 @@ SELECT pg_temp.expect_fail('DL20 no part', pg_temp.words('QA rỗng', parts => '
 SELECT pg_temp.expect_fail('DL21 seven colours', pg_temp.words('QA bảy màu',
     colours => '["#1","#2","#3","#4","#5","#6","#7"]', colour_count => 7));
 SELECT pg_temp.expect_fail('DL22 no font', pg_temp.words('QA không phông', fonts => '{}'));
+
+-- Finished samples (V20270427000100, V20270427000110; BR-30).
+SELECT pg_temp.expect_true('DL23 thirty samples are shown, each drawing they name is kept', (
+    SELECT count(*) FILTER (WHERE status = 'ACTIVE') >= 30 FROM design.design_library_sample)
+    AND NOT EXISTS (SELECT 1 FROM design.design_library_sample s, jsonb_array_elements(s.pieces) p
+                     WHERE p ? 'drawingKey' AND NOT EXISTS (SELECT 1 FROM design.design_library_sample_drawing d
+                                                              WHERE d.drawing_key = p ->> 'drawingKey')));
+CREATE FUNCTION pg_temp.sample(sample_name TEXT, layout TEXT DEFAULT 'WORDS', cup TEXT DEFAULT '0',
+                               label TEXT DEFAULT 'NULL, NULL, NULL', face TEXT DEFAULT 'sans', ink TEXT DEFAULT 'B',
+                               colours TEXT DEFAULT '{"A":"#1","B":"#2","C":"#3","D":"#4"}',
+                               pieces TEXT DEFAULT '[]') RETURNS TEXT LANGUAGE sql AS $$
+    SELECT format($f$INSERT INTO design.design_library_sample (id, name, layout, cup_place, colours, face, name_ink,
+                         line_ink, label_style, label_fill, label_line, spaced, say_small, pieces, status, version,
+                         created_at)
+                  VALUES (gen_random_uuid(), %L, %L, %s, %L, %L, %L, 'B', %s, FALSE, FALSE, %L, 'ACTIVE', 0, NOW())$f$,
+                  sample_name, layout, cup, colours, face, ink, label, pieces)
+$$;
+SELECT pg_temp.expect_ok('DL24 a sample of words alone', pg_temp.sample('QA mau'));
+SELECT pg_temp.expect_fail('DL25 the same name in another case', pg_temp.sample('QA MAU'));
+SELECT pg_temp.expect_fail('DL26 offered for no product', pg_temp.sample('QA không loại', cup => 'NULL'));
+SELECT pg_temp.expect_fail('DL27 a place below nought', pg_temp.sample('QA âm', cup => '-1'));
+SELECT pg_temp.expect_fail('DL28 a label with no colour', pg_temp.sample('QA nhãn', 'LABEL',
+    label => $q$'ROUND', NULL, 'B'$q$));
+SELECT pg_temp.expect_fail('DL29 a label where there is none', pg_temp.sample('QA chữ',
+    label => $q$'ROUND', 'PAPER', 'B'$q$));
+SELECT pg_temp.expect_ok('DL30 a whole label', pg_temp.sample('QA nhan du', 'LABEL',
+    label => $q$'ROUND', 'PAPER', 'B'$q$));
+SELECT pg_temp.expect_fail('DL31 a layout that is none', pg_temp.sample('QA kiểu', 'SPIRAL'));
+SELECT pg_temp.expect_fail('DL32 a typeface that is none', pg_temp.sample('QA phông', face => 'comic'));
+SELECT pg_temp.expect_fail('DL33 an ink that is none', pg_temp.sample('QA mực', ink => 'E'));
+SELECT pg_temp.expect_fail('DL34 a colour missing', pg_temp.sample('QA màu', colours => '{"A":"#1","B":"#2"}'));
+SELECT pg_temp.expect_fail('DL35 pieces that are no list', pg_temp.sample('QA hình', pieces => '{}'));
+SELECT pg_temp.expect_fail('DL36 a drawing under no key', $q$
+    INSERT INTO design.design_library_sample_drawing (drawing_key, width, height, shapes, colour_count, created_at)
+    VALUES ('khoa', 1000, 500, '[{"slot":0}]', 1, NOW()) $q$);
+SELECT pg_temp.expect_fail('DL37 a drawing of nothing', $q$
+    INSERT INTO design.design_library_sample_drawing (drawing_key, width, height, shapes, colour_count, created_at)
+    VALUES (repeat('c', 64), 1000, 500, '[]', 1, NOW()) $q$);
 ROLLBACK;
 \echo 'PASS 99_design_library'
