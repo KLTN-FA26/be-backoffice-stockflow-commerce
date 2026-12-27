@@ -14,7 +14,7 @@ import java.util.Map;
  * @param nameInk    what the shop's name is printed in, {@code lineInk} the small line under it
  * @param labelFill  only for {@link Layout#LABEL}, as {@code labelStyle} and {@code labelLine}
  * @param spaced     only for {@link Layout#STAND}: the drawings stand apart, not edge to edge
- * @param saySmall   the {@link Role#SAY} drawing is a small picture, not a line of drawn words
+ * @param saySmall   the {@link PieceRole#SAY} drawing is a small picture, not a line of drawn words
  */
 public record LibrarySample(Layout layout, Map<Family, Integer> placements, Map<Ink, String> colours, Face face,
                             Ink nameInk, Ink lineInk, LabelStyle labelStyle, Ink labelFill, Ink labelLine,
@@ -51,7 +51,7 @@ public record LibrarySample(Layout layout, Map<Family, Integer> placements, Map<
         ROUND, PLAQUE
     }
 
-    public enum Role {
+    public enum PieceRole {
         GROUND, FRAME, RING, STAND, BAND, SAY
     }
 
@@ -65,10 +65,10 @@ public record LibrarySample(Layout layout, Map<Family, Integer> placements, Map<
      * @param inks       what each colour of the piece is printed in, one a slot
      * @param drawingKey {@link LibraryDrawing#key()}; null when the piece is {@code text}
      * @param width      of the drawing, with {@code height}; null when the piece is {@code text}
-     * @param room       only for {@link Role#FRAME} and {@link Role#RING}
-     * @param text       only for {@link Role#SAY}: a copy of a text template
+     * @param room       only for {@link PieceRole#FRAME} and {@link PieceRole#RING}
+     * @param text       only for {@link PieceRole#SAY}: a copy of a text template
      */
-    public record Piece(Role role, String name, List<Ink> inks, String drawingKey, Double width, Double height,
+    public record Piece(PieceRole role, String name, List<Ink> inks, String drawingKey, Double width, Double height,
                         Room room, TextTemplate text) {
     }
 }

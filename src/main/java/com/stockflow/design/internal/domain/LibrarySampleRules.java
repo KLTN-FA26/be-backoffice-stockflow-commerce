@@ -4,7 +4,7 @@ import com.stockflow.design.internal.domain.LibrarySample.Family;
 import com.stockflow.design.internal.domain.LibrarySample.Ink;
 import com.stockflow.design.internal.domain.LibrarySample.Layout;
 import com.stockflow.design.internal.domain.LibrarySample.Piece;
-import com.stockflow.design.internal.domain.LibrarySample.Role;
+import com.stockflow.design.internal.domain.LibrarySample.PieceRole;
 import com.stockflow.design.internal.domain.LibrarySample.Room;
 import java.util.ArrayList;
 import java.util.EnumMap;
@@ -27,18 +27,19 @@ public final class LibrarySampleRules {
     private static final String WHITE = "#FFFFFF";
     private static final String HEX = "#[0-9A-F]{6}";
     private static final List<Ink> ROLES = List.of(Ink.A, Ink.B, Ink.C, Ink.D);
-    private static final Set<Role> HOLDS_WORDS = Set.of(Role.FRAME, Role.RING);
+    private static final Set<PieceRole> HOLDS_WORDS = Set.of(PieceRole.FRAME, PieceRole.RING);
 
     /** How many pieces of a role a layout takes. */
     private record Count(int min, int max) {
     }
 
-    private static final Map<Layout, Map<Role, Count>> PIECES = Map.of(
-            Layout.LABEL, Map.of(Role.GROUND, new Count(1, 1), Role.FRAME, new Count(0, 4), Role.SAY, new Count(0, 1)),
-            Layout.RING, Map.of(Role.RING, new Count(1, 1)),
-            Layout.STAND, Map.of(Role.STAND, new Count(1, 3), Role.SAY, new Count(0, 1)),
-            Layout.BAND, Map.of(Role.BAND, new Count(1, 1), Role.GROUND, new Count(1, 1)),
-            Layout.WORDS, Map.of(Role.GROUND, new Count(0, 1), Role.SAY, new Count(0, 1)));
+    private static final Map<Layout, Map<PieceRole, Count>> PIECES = Map.of(
+            Layout.LABEL, Map.of(PieceRole.GROUND, new Count(1, 1), PieceRole.FRAME, new Count(0, 4),
+                    PieceRole.SAY, new Count(0, 1)),
+            Layout.RING, Map.of(PieceRole.RING, new Count(1, 1)),
+            Layout.STAND, Map.of(PieceRole.STAND, new Count(1, 3), PieceRole.SAY, new Count(0, 1)),
+            Layout.BAND, Map.of(PieceRole.BAND, new Count(1, 1), PieceRole.GROUND, new Count(1, 1)),
+            Layout.WORDS, Map.of(PieceRole.GROUND, new Count(0, 1), PieceRole.SAY, new Count(0, 1)));
 
     private LibrarySampleRules() {
     }
@@ -94,7 +95,8 @@ public final class LibrarySampleRules {
         return new LibrarySample(sent.layout(), placements, colours, sent.face(), sent.nameInk(), sent.lineInk(),
                 label ? sent.labelStyle() : null, label ? sent.labelFill() : null, label ? sent.labelLine() : null,
                 sent.spaced() && sent.layout() == Layout.STAND,
-                sent.saySmall() && pieces.stream().anyMatch(p -> p.role() == Role.SAY && p.text() == null), pieces);
+                sent.saySmall() && pieces.stream().anyMatch(p -> p.role() == PieceRole.SAY && p.text() == null),
+                pieces);
     }
 
     private static Piece tidied(Piece piece) {
@@ -137,7 +139,7 @@ public final class LibrarySampleRules {
         required(sample.labelLine(), "labelLine", "INK", problems);
         // In a frame the words lie on bare stock, so their colours would be chosen for a label that is not there.
         if (sample.labelFill() != null && sample.labelFill() != Ink.PAPER
-                && sample.pieces().stream().anyMatch(piece -> piece.role() == Role.FRAME)) {
+                && sample.pieces().stream().anyMatch(piece -> piece.role() == PieceRole.FRAME)) {
             problems.add(problem("labelFill", "FRAME_ON_PAPER"));
         }
     }
@@ -163,8 +165,8 @@ public final class LibrarySampleRules {
     }
 
     private static void pieces(LibrarySample sample, Map<String, Integer> colourCounts, List<Problem> problems) {
-        Map<Role, Count> takes = sample.layout() == null ? Map.of() : PIECES.get(sample.layout());
-        Map<Role, Integer> seen = new EnumMap<>(Role.class);
+        Map<PieceRole, Count> takes = sample.layout() == null ? Map.of() : PIECES.get(sample.layout());
+        Map<PieceRole, Integer> seen = new EnumMap<>(PieceRole.class);
         for (int i = 0; i < sample.pieces().size(); i++) {
             Piece piece = sample.pieces().get(i);
             String at = "pieces[" + i + "].";
@@ -180,7 +182,7 @@ public final class LibrarySampleRules {
             }
             piece(piece, at, colourCounts, problems);
         }
-        for (Role role : Role.values()) {
+        for (PieceRole role : PieceRole.values()) {
             Count count = takes.get(role);
             if (count != null && seen.getOrDefault(role, 0) < count.min()) {
                 problems.add(problem("pieces", "NEEDS_" + role));
@@ -193,7 +195,7 @@ public final class LibrarySampleRules {
             problems.add(problem(at + "name", "PIECE_NAME", MAX_PIECE_NAME));
         }
         Integer colours = null;
-        if (piece.text() != null && piece.drawingKey() == null && piece.role() == Role.SAY) {
+        if (piece.text() != null && piece.drawingKey() == null && piece.role() == PieceRole.SAY) {
             var checked = TextTemplateRules.check(piece.text());
             checked.problems().forEach(wrong -> problems.add(
                     new Problem(at + "text." + wrong.field(), "text." + wrong.code(), wrong.args())));
@@ -237,7 +239,7 @@ public final class LibrarySampleRules {
     }
 
     private static double channel(String hex, int at) {
-        double value = Integer.parseInt(hex.substring(at, at + 2), 16) / 255.0;
+        double value = (Character.digit(hex.charAt(at), 16) * 16 + Character.digit(hex.charAt(at + 1), 16)) / 255.0;
         return value <= 0.04045 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4);
     }
 }

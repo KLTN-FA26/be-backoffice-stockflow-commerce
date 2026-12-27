@@ -118,7 +118,7 @@ class DesignLibrarySampleIntegrationTest {
 
     private static Map<String, Object> piece(String role, Object... more) {
         Map<String, Object> piece = new HashMap<>(Map.of("role", role, "inks", List.of("A", "B")));
-        for (int i = 0; i < more.length; i += 2) {
+        for (int i = 0; i + 1 < more.length; i += 2) {
             piece.put((String) more[i], more[i + 1]);
         }
         return piece;

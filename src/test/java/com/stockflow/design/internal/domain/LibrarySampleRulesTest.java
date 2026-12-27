@@ -9,7 +9,7 @@ import com.stockflow.design.internal.domain.LibrarySample.Ink;
 import com.stockflow.design.internal.domain.LibrarySample.LabelStyle;
 import com.stockflow.design.internal.domain.LibrarySample.Layout;
 import com.stockflow.design.internal.domain.LibrarySample.Piece;
-import com.stockflow.design.internal.domain.LibrarySample.Role;
+import com.stockflow.design.internal.domain.LibrarySample.PieceRole;
 import com.stockflow.design.internal.domain.LibrarySample.Room;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -45,7 +46,7 @@ class LibrarySampleRulesTest {
         Ink labelLine = Ink.B;
         boolean spaced;
         boolean saySmall;
-        List<Piece> pieces = new ArrayList<>(List.of(drawn(Role.GROUND)));
+        List<Piece> pieces = new ArrayList<>(List.of(drawn(PieceRole.GROUND)));
 
         LibrarySample sample() {
             return new LibrarySample(layout, placements, colours, face, nameInk, lineInk, labelStyle, labelFill,
@@ -58,13 +59,13 @@ class LibrarySampleRulesTest {
         }
     }
 
-    private static Piece drawn(Role role) {
+    private static Piece drawn(PieceRole role) {
         return new Piece(role, "Hình", List.of(Ink.A, Ink.PAPER), "two", 1000.0, 500.0,
-                role == Role.FRAME || role == Role.RING ? ROOM : null, null);
+                role == PieceRole.FRAME || role == PieceRole.RING ? ROOM : null, null);
     }
 
     private static Piece said(TextTemplate text, Ink... inks) {
-        return new Piece(Role.SAY, "Câu", List.of(inks), null, null, null, null, text);
+        return new Piece(PieceRole.SAY, "Câu", List.of(inks), null, null, null, null, text);
     }
 
     private static TextTemplate words(String content) {
@@ -81,12 +82,13 @@ class LibrarySampleRulesTest {
     static Stream<Arguments> inOrder() {
         return Stream.of(
                 of("a label over a pattern", d -> { }),
-                of("four frames for four shapes of product", d -> d.lay(Layout.LABEL, drawn(Role.GROUND),
-                        drawn(Role.FRAME), drawn(Role.FRAME), drawn(Role.FRAME), drawn(Role.FRAME), drawn(Role.SAY))),
-                of("a wreath", d -> d.lay(Layout.RING, drawn(Role.RING))),
-                of("three drawings at the foot", d -> d.lay(Layout.STAND, drawn(Role.STAND), drawn(Role.STAND),
-                        drawn(Role.STAND), drawn(Role.SAY))),
-                of("two bands", d -> d.lay(Layout.BAND, drawn(Role.BAND), drawn(Role.GROUND))),
+                of("four frames for four shapes of product", d -> d.lay(Layout.LABEL, drawn(PieceRole.GROUND),
+                        drawn(PieceRole.FRAME), drawn(PieceRole.FRAME), drawn(PieceRole.FRAME), drawn(PieceRole.FRAME),
+                        drawn(PieceRole.SAY))),
+                of("a wreath", d -> d.lay(Layout.RING, drawn(PieceRole.RING))),
+                of("three drawings at the foot", d -> d.lay(Layout.STAND, drawn(PieceRole.STAND), drawn(PieceRole.STAND),
+                        drawn(PieceRole.STAND), drawn(PieceRole.SAY))),
+                of("two bands", d -> d.lay(Layout.BAND, drawn(PieceRole.BAND), drawn(PieceRole.GROUND))),
                 of("words alone", d -> d.lay(Layout.WORDS)),
                 of("words of the library", d -> d.lay(Layout.WORDS, said(words("Cảm ơn"), Ink.C))),
                 of("white words on a deep label", d -> {
@@ -97,12 +99,12 @@ class LibrarySampleRulesTest {
     }
 
     private static Arguments of(String label, Consumer<Draft> change) {
-        return Arguments.of(label, change);
+        return Arguments.of(Named.of(label, change));
     }
 
     @ParameterizedTest(name = "{0}")
     @MethodSource("inOrder")
-    void keeps(String label, Consumer<Draft> change) {
+    void keeps(Consumer<Draft> change) {
         var checked = check(change);
         assertThat(checked.problems()).isEmpty();
         assertThat(LibrarySampleRules.check(checked.sample(), COUNTS).sample())
@@ -113,7 +115,7 @@ class LibrarySampleRulesTest {
     @DisplayName("What a layout has no use for is dropped, colours are written one way")
     void tidies() {
         LibrarySample kept = check(d -> {
-            d.lay(Layout.WORDS, new Piece(Role.GROUND, " Nền ", List.of(Ink.A, Ink.B), "two", 1.0, 1.0, ROOM, null));
+            d.lay(Layout.WORDS, new Piece(PieceRole.GROUND, " Nền ", List.of(Ink.A, Ink.B), "two", 1.0, 1.0, ROOM, null));
             d.spaced = true;
             d.saySmall = true;
             d.placements.put(Family.BAG, null);
@@ -128,7 +130,7 @@ class LibrarySampleRulesTest {
         assertThat(kept.placements()).containsExactly(Map.entry(Family.CUP, 10));
         assertThat(kept.colours()).containsEntry(Ink.A, "#C8472F");
         assertThat(check(d -> {
-            d.lay(Layout.STAND, drawn(Role.STAND), drawn(Role.SAY));
+            d.lay(Layout.STAND, drawn(PieceRole.STAND), drawn(PieceRole.SAY));
             d.spaced = true;
             d.saySmall = true;
         }).sample()).matches(LibrarySample::spaced).matches(LibrarySample::saySmall);
@@ -163,7 +165,7 @@ class LibrarySampleRulesTest {
                     d.nameInk = Ink.A;
                 }),
                 wrong("labelFill FRAME_ON_PAPER", d -> {
-                    d.lay(Layout.LABEL, drawn(Role.GROUND), drawn(Role.FRAME));
+                    d.lay(Layout.LABEL, drawn(PieceRole.GROUND), drawn(PieceRole.FRAME));
                     d.labelFill = Ink.D;
                     d.nameInk = Ink.PAPER;
                     d.lineInk = Ink.PAPER;
@@ -171,23 +173,24 @@ class LibrarySampleRulesTest {
                 wrong("pieces NEEDS_GROUND", d -> d.pieces = null),
                 wrong("pieces NEEDS_RING", d -> d.lay(Layout.RING)),
                 wrong("pieces NEEDS_STAND", d -> d.lay(Layout.STAND)),
-                wrong("pieces NEEDS_BAND", d -> d.lay(Layout.BAND, drawn(Role.GROUND))),
-                wrong("pieces[1].role TOO_MANY", d -> d.lay(Layout.WORDS, drawn(Role.GROUND), drawn(Role.GROUND))),
-                wrong("pieces[0].role ROLE", d -> d.lay(Layout.WORDS, drawn(Role.RING))),
+                wrong("pieces NEEDS_BAND", d -> d.lay(Layout.BAND, drawn(PieceRole.GROUND))),
+                wrong("pieces[1].role TOO_MANY",
+                        d -> d.lay(Layout.WORDS, drawn(PieceRole.GROUND), drawn(PieceRole.GROUND))),
+                wrong("pieces[0].role ROLE", d -> d.lay(Layout.WORDS, drawn(PieceRole.RING))),
                 wrong("pieces[0].role ROLE", d -> d.lay(Layout.WORDS, drawn(null))),
-                wrong("pieces[0].name PIECE_NAME", d -> d.lay(Layout.WORDS, new Piece(Role.GROUND, " ",
+                wrong("pieces[0].name PIECE_NAME", d -> d.lay(Layout.WORDS, new Piece(PieceRole.GROUND, " ",
                         List.of(Ink.A), "one", 1.0, 1.0, null, null))),
-                wrong("pieces[0].drawingKey DRAWING", d -> d.lay(Layout.WORDS, new Piece(Role.GROUND, "Nền",
+                wrong("pieces[0].drawingKey DRAWING", d -> d.lay(Layout.WORDS, new Piece(PieceRole.GROUND, "Nền",
                         List.of(Ink.A), "gone", 1.0, 1.0, null, null))),
-                wrong("pieces[0].drawingKey DRAWING", d -> d.lay(Layout.WORDS, new Piece(Role.GROUND, "Nền",
+                wrong("pieces[0].drawingKey DRAWING", d -> d.lay(Layout.WORDS, new Piece(PieceRole.GROUND, "Nền",
                         List.of(Ink.A), null, null, null, null, null))),
-                wrong("pieces[0].drawingKey DRAWING", d -> d.lay(Layout.WORDS, new Piece(Role.SAY, "Cả hai",
+                wrong("pieces[0].drawingKey DRAWING", d -> d.lay(Layout.WORDS, new Piece(PieceRole.SAY, "Cả hai",
                         List.of(Ink.A), "one", 1.0, 1.0, null, words("A")))),
-                wrong("pieces[0].drawingKey DRAWING", d -> d.lay(Layout.WORDS, new Piece(Role.GROUND, "Chữ",
+                wrong("pieces[0].drawingKey DRAWING", d -> d.lay(Layout.WORDS, new Piece(PieceRole.GROUND, "Chữ",
                         List.of(Ink.A), null, null, null, null, words("A")))),
-                wrong("pieces[0].inks INKS", d -> d.lay(Layout.WORDS, new Piece(Role.GROUND, "Nền",
+                wrong("pieces[0].inks INKS", d -> d.lay(Layout.WORDS, new Piece(PieceRole.GROUND, "Nền",
                         List.of(Ink.A), "two", 1.0, 1.0, null, null))),
-                wrong("pieces[0].inks INKS", d -> d.lay(Layout.WORDS, new Piece(Role.GROUND, "Nền",
+                wrong("pieces[0].inks INKS", d -> d.lay(Layout.WORDS, new Piece(PieceRole.GROUND, "Nền",
                         Collections.singletonList(null), "one", 1.0, 1.0, null, null))),
                 wrong("pieces[0].inks INKS", d -> d.lay(Layout.WORDS, said(words("A"), Ink.A, Ink.B))),
                 wrong("pieces[0].text.parts[0].content CONTENT", d -> d.lay(Layout.WORDS, said(words(" "), Ink.A))),
@@ -198,7 +201,7 @@ class LibrarySampleRulesTest {
     }
 
     private static Piece room(Room room) {
-        return new Piece(Role.RING, "Vòng", List.of(Ink.A), "one", 1000.0, 1000.0, room, null);
+        return new Piece(PieceRole.RING, "Vòng", List.of(Ink.A), "one", 1000.0, 1000.0, room, null);
     }
 
     private static Arguments wrong(String expected, Consumer<Draft> change) {

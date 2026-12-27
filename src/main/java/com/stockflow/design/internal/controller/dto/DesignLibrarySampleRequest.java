@@ -6,7 +6,7 @@ import com.stockflow.design.internal.domain.LibrarySample.Family;
 import com.stockflow.design.internal.domain.LibrarySample.Ink;
 import com.stockflow.design.internal.domain.LibrarySample.LabelStyle;
 import com.stockflow.design.internal.domain.LibrarySample.Layout;
-import com.stockflow.design.internal.domain.LibrarySample.Role;
+import com.stockflow.design.internal.domain.LibrarySample.PieceRole;
 import com.stockflow.design.internal.domain.LibrarySample.Room;
 import com.stockflow.design.internal.domain.TextTemplate;
 import java.util.List;
@@ -27,7 +27,7 @@ public record DesignLibrarySampleRequest(String name, Layout layout, Map<Family,
      *
      * @param name left out, the item's own
      */
-    public record Piece(Role role, String name, List<Ink> inks, UUID itemId, String drawingKey, TextTemplate text,
+    public record Piece(PieceRole role, String name, List<Ink> inks, UUID itemId, String drawingKey, TextTemplate text,
                         Room room) {
     }
 
