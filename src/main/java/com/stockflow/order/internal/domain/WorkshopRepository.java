@@ -19,6 +19,18 @@ public interface WorkshopRepository {
     record Usage(long drafts, long printing, long plateSets) {
     }
 
+    /**
+     * The production orders sent to a workshop and not over, in cartons summed over their lines; each figure is what the
+     * line of a production order shows.
+     *
+     * @param awaitingReceipt handed over to the warehouse and not counted in yet
+     * @param remaining       still to be made
+     */
+    record Progress(long productionOrders, long cartons, long awaitingReceipt, long received, long remaining) {
+
+        public static final Progress NONE = new Progress(0, 0, 0, 0, 0);
+    }
+
     default Optional<Workshop> find(UUID id) {
         return Optional.ofNullable(findAll(List.of(id)).get(id));
     }
@@ -37,6 +49,9 @@ public interface WorkshopRepository {
     List<Workshop> search(UUID warehouseId, Workshop.Status status);
 
     Usage usageOf(UUID id);
+
+    /** By workshop id; one with no production order sent and not over is absent. */
+    Map<UUID, Progress> progress();
 
     /**
      * Writes a new workshop, or the changes of one read before: the version it was read at must still be the stored one.

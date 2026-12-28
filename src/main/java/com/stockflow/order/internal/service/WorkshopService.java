@@ -4,6 +4,7 @@ import com.stockflow.common.audit.AuditAction;
 import com.stockflow.common.audit.Auditable;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
+import com.stockflow.common.security.WarehouseScope;
 import com.stockflow.order.internal.domain.WarehouseDirectory;
 import com.stockflow.order.internal.domain.Workshop;
 import com.stockflow.order.internal.domain.WorkshopRepository;
@@ -35,6 +36,10 @@ public class WorkshopService {
     public record Shown(Workshop workshop, WarehouseDirectory.Warehouse warehouse) {
     }
 
+    /** A workshop and the production orders sent to it and not over. */
+    public record InProgress(Shown shown, WorkshopRepository.Progress progress) {
+    }
+
     private final WorkshopRepository workshops;
     private final WarehouseDirectory warehouses;
     private final PrintMethods printMethods;
@@ -54,6 +59,21 @@ public class WorkshopService {
         return found.stream().map(w -> new Shown(w, places.get(w.warehouseId())))
                 .sorted(Comparator.comparing((Shown s) -> s.warehouse().code())
                         .thenComparing(s -> s.workshop().code())).toList();
+    }
+
+    /**
+     * How far each workshop of {@code warehouseId} (null: any) is with what was sent to it, in the order of {@link #list}:
+     * every one in use, and one out of use while it still prints. A warehouse-bound caller sees those of their warehouses.
+     */
+    @Transactional(readOnly = true)
+    public List<InProgress> progress(UUID warehouseId) {
+        Map<UUID, WorkshopRepository.Progress> found = workshops.progress();
+        return list(warehouseId, null).stream()
+                .filter(s -> s.workshop().active() || found.containsKey(s.workshop().id()))
+                .filter(s -> WarehouseScope.restriction()
+                        .map(allowed -> allowed.ids().contains(s.workshop().warehouseId())).orElse(true))
+                .map(s -> new InProgress(s, found.getOrDefault(s.workshop().id(), WorkshopRepository.Progress.NONE)))
+                .toList();
     }
 
     /** @throws BusinessException {@code WORKSHOP_NOT_FOUND} */
