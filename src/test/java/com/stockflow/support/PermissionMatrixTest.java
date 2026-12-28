@@ -1591,6 +1591,21 @@ class PermissionMatrixTest {
     }
 
     /**
+     * The approved design on a customer SKU's page (kltn-docs 01 §4.8, V20270428000100): everybody who reads the SKUs
+     * sees it - the Sales Manager and the coordinator beside Sales - and only reads it.
+     */
+    @Test
+    void whoeverReadsCustomerSkusSeesTheirApprovedDesign() {
+        PermissionCode skus = PermissionCode.of("product-variants", com.stockflow.common.security.Action.READ);
+        PermissionCode designs = PermissionCode.of("design-snapshots", com.stockflow.common.security.Action.READ);
+        assertThat(Arrays.stream(Role.values())
+                .filter(role -> roles.resolve(List.of(role.authority())).permissions().contains(skus)).toList())
+                .isNotEmpty()
+                .allSatisfy(role -> assertThat(roles.resolve(List.of(role.authority())).permissions())
+                        .as(role.name()).contains(designs));
+    }
+
+    /**
      * The lead's rule (2026-10-22): access is a permission, never a role name. No handler carries a
      * {@code @PreAuthorize} (role lists lived there); every former role gate needs the permission listed in
      * {@link #FORMER_ROLE_GATES}; and that permission is seeded to exactly the roles the list let through. Granting it
