@@ -70,6 +70,15 @@ class WorkshopRepositoryAdapter implements WorkshopRepository {
     }
 
     @Override
+    public Map<UUID, Progress> progress() {
+        Map<UUID, Progress> found = new LinkedHashMap<>();
+        jpa.progress().forEach(row -> found.put((UUID) row[0], new Progress(((Number) row[1]).longValue(),
+                ((Number) row[2]).longValue(), ((Number) row[3]).longValue(), ((Number) row[4]).longValue(),
+                ((Number) row[5]).longValue())));
+        return found;
+    }
+
+    @Override
     public Workshop save(Workshop workshop) {
         WorkshopJpaEntity entity = jpa.findById(workshop.id()).orElse(null);
         if (!Objects.equals(entity == null ? null : entity.getVersion(), workshop.version())) {

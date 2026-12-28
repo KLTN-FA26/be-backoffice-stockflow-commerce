@@ -360,7 +360,8 @@ with no counted line, its cartons per line in `ordering.production_order_receipt
 counts that many at most (409 `RECEIPT_EXCEEDS_HANDOVER`; more cartons need another handover); what it counts short is
 to be made again, and the coordinator is told at the confirmation, or when the warehouse cancels the receipt (none
 counted), unless the production order is over by then. The four figures of a line are ordered, awaited (handed over on
-DRAFT receipts), received, and what remains (`ProductionOrderLabels`). A line's room is one rule,
+DRAFT receipts), received, and what remains (`ProductionOrderLabels`; summed per workshop, over what was sent and is not
+over, by `GET /workshops/progress`, whose SQL states the same definitions). A line's room is one rule,
 `ordering.production_line_committed_cartons`: a DRAFT handover counts for what was handed over, every other live receipt
 for what was counted; stated again in the service under the production order's lock. The coordinator takes a handover
 back only before a line is counted (`handover-withdrawal`, `HANDOVER_COUNTING_STARTED`); after that the warehouse

@@ -15,6 +15,7 @@ import com.stockflow.order.internal.domain.Workshop;
 import com.stockflow.order.internal.domain.WorkshopPrintTerms;
 import com.stockflow.order.internal.domain.WorkshopRepository;
 import com.stockflow.order.internal.service.WorkshopService;
+import com.stockflow.order.internal.service.WorkshopService.InProgress;
 import com.stockflow.order.internal.service.WorkshopService.Shown;
 import com.stockflow.product.api.PrintMethodSummary;
 import io.swagger.v3.oas.annotations.Operation;
@@ -183,6 +184,26 @@ class WorkshopController {
         }
     }
 
+    /** How far a workshop is with the production orders sent to it and not over; one received in full leaves the figures. */
+    @Schema(name = "WorkshopProgress")
+    record ProgressResponse(UUID workshopId, String workshopCode, String workshopName, UUID warehouseId,
+                            String warehouseCode, String warehouseName, Workshop.Status status,
+                            @Schema(description = "Production orders sent to it and not over") long openProductionOrders,
+                            @Schema(description = "Cartons those order") long cartons,
+                            @Schema(description = "Of them, handed over to the warehouse and not counted in yet")
+                            long awaitingReceiptCartons,
+                            @Schema(description = "Of them, counted in") long receivedCartons,
+                            @Schema(description = "Of them, still to be made") long remainingCartons) {
+
+        static ProgressResponse of(InProgress row) {
+            Workshop w = row.shown().workshop();
+            WorkshopRepository.Progress p = row.progress();
+            return new ProgressResponse(w.id(), w.code(), w.name(), w.warehouseId(), row.shown().warehouse().code(),
+                    row.shown().warehouse().name(), w.status(), p.productionOrders(), p.cartons(), p.awaitingReceipt(),
+                    p.received(), p.remaining());
+        }
+    }
+
     private final WorkshopService workshops;
 
     WorkshopController(WorkshopService workshops) {
@@ -200,6 +221,17 @@ class WorkshopController {
         List<Shown> found = workshops.list(warehouseId, status);
         Map<UUID, PrintMethodSummary> methods = workshops.printMethodsOf(found);
         return ApiResponse.ok(found.stream().map(s -> WorkshopResponse.of(s, methods, null)).toList());
+    }
+
+    @GetMapping("/progress")
+    @Operation(summary = "How far each workshop is, in cartons over the production orders sent to it and not over: every "
+            + "workshop in use, and one out of use while it still prints, by warehouse then code; filter by warehouse. "
+            + "A warehouse-bound caller sees those of their warehouses")
+    @RequiresPermission(resource = OrderResources.WORKSHOPS, action = Action.READ, scope = DataScope.ALL)
+    public ApiResponse<List<ProgressResponse>> progress(@RequestParam(required = false) UUID warehouseId,
+                                                        @AuthenticatedUser CurrentUser user) {
+        ScopeGuards.requireBackOffice(user);
+        return ApiResponse.ok(workshops.progress(warehouseId).stream().map(ProgressResponse::of).toList());
     }
 
     @GetMapping("/{id}")

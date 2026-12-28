@@ -43,4 +43,23 @@ interface WorkshopJpaRepository extends BaseJpaRepository<WorkshopJpaEntity> {
                        AND status NOT IN ('DRAFT', 'PENDING_APPROVAL', 'RECEIVED', 'CANCELLED', 'CLOSED')),
                    (SELECT count(*) FROM ordering.plate_set WHERE holder_workshop_id = :id AND status <> 'RETIRED')""")
     List<Object[]> usageOf(@Param("id") UUID id);
+
+    /**
+     * {@code [workshopId, productionOrders, cartons, awaitingReceipt, received, remaining]} rows. The handovers are summed
+     * per line before the join: a line with two of them must not count its own cartons twice.
+     */
+    @Query(nativeQuery = true, value = """
+            SELECT p.workshop_id, count(DISTINCT p.id), sum(l.cartons), sum(coalesce(h.cartons, 0)),
+                   sum(l.received_cartons),
+                   sum(greatest(l.cartons - coalesce(h.cartons, 0) - l.received_cartons, 0))
+              FROM ordering.production_order p
+              JOIN ordering.production_order_line l ON l.production_order_id = p.id
+              LEFT JOIN (SELECT rl.production_order_line_id, sum(rl.cartons) AS cartons
+                           FROM ordering.production_order_receipt r
+                           JOIN ordering.production_order_receipt_line rl ON rl.goods_receipt_id = r.goods_receipt_id
+                          WHERE r.status = 'DRAFT'
+                          GROUP BY rl.production_order_line_id) h ON h.production_order_line_id = l.id
+             WHERE p.status NOT IN ('DRAFT', 'PENDING_APPROVAL', 'RECEIVED', 'CANCELLED', 'CLOSED')
+             GROUP BY p.workshop_id""")
+    List<Object[]> progress();
 }
