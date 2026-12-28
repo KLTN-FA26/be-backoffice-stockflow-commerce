@@ -504,7 +504,7 @@ class CustomerSkuIntegrationTest {
     /** The SKUs of this test's product under {@code params} (name, value, name, value...), in the order answered. */
     private List<String> found(String... params) throws Exception {
         var request = skus();
-        for (int i = 0; i < params.length; i += 2) {
+        for (int i = 0; i + 1 < params.length; i += 2) {
             request.param(params[i], params[i + 1]);
         }
         return skusOf(request);
