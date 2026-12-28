@@ -386,6 +386,136 @@ class CustomerSkuIntegrationTest {
                 .andExpect(status().isBadRequest());
     }
 
+    /**
+     * {@code GET /customer-skus/listing}, the back office's page of every customer's SKUs (kltn-docs 01 §4.8): each
+     * filter narrows, together they all apply, and the product and source variant of a row come with it. Narrowed to
+     * this test's own product, so rows other tests leave in the shared database do not count.
+     */
+    @Test
+    void everyCustomersSkusAreListedFilteredAndSorted() throws Exception {
+        CustomerSku mine = issue(snapshot(), "AAA");
+        UUID owner = customerId;
+        customerId = tx.execute(s -> ReferenceRows.customer(entityManager));
+        CustomerSku theirs = tx.execute(s -> customerSkus.issue(new IssueCustomerSkuCommand(snapshot(), customerId,
+                sourceSku + "-BBB", sourceSku, "Ly TRÀ Sữa")));
+        tx.executeWithoutResult(s -> {
+            jdbc.update("UPDATE product.customer_skus SET status = 'BLOCKED', created_at = '2026-03-01T17:30:00Z' "
+                    + "WHERE id = ?", theirs.id());
+            jdbc.update("UPDATE product.customer_skus SET created_at = '2026-03-01T16:30:00Z' WHERE id = ?", mine.id());
+        });
+
+        // Both, newest first; each with its owner, product, source variant and the facts every SKU listing carries.
+        mvc.perform(skus()).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(2))
+                .andExpect(jsonPath("$.data.items[0].sku").value(theirs.sku()))
+                .andExpect(jsonPath("$.data.items[0].ownerCustomerId").value(customerId.toString()))
+                .andExpect(jsonPath("$.data.items[0].ownerCustomerName").value("Test customer"))
+                .andExpect(jsonPath("$.data.items[0].productCode").value(productCode))
+                .andExpect(jsonPath("$.data.items[0].productName").value("Ly giấy 12oz"))
+                .andExpect(jsonPath("$.data.items[0].productStatus").value("PUBLISHED"))
+                .andExpect(jsonPath("$.data.items[0].sourceSku").value(sourceSku))
+                .andExpect(jsonPath("$.data.items[0].sourceStatus").value("PUBLISHED"))
+                .andExpect(jsonPath("$.data.items[0].unitsPerCarton").value(50))
+                .andExpect(jsonPath("$.data.items[0].createdAt").value("2026-03-01T17:30:00Z"))
+                .andExpect(jsonPath("$.data.items[1].sku").value(mine.sku()));
+
+        assertThat(found("sku", "-aaa")).containsExactly(mine.sku());
+        assertThat(found("name", "trà sữa")).containsExactly(theirs.sku());
+        assertThat(found("customerId", owner.toString())).containsExactly(mine.sku());
+        assertThat(found("status", "BLOCKED")).containsExactly(theirs.sku());
+        assertThat(found("status", "BLOCKED", "status", "ACTIVE")).hasSize(2);
+        assertThat(found("status", "OBSOLETE")).isEmpty();
+        assertThat(found("sourceSku", sourceSku.toLowerCase())).hasSize(2);
+        assertThat(found("sourceSku", "NO-SUCH")).isEmpty();
+        assertThat(found("product", productCode.toLowerCase())).hasSize(2);
+        assertThat(found("product", "NO-SUCH")).isEmpty();
+        assertThat(found("q", "-bbb")).containsExactly(theirs.sku());
+        assertThat(found("q", "ly giấy 12oz")).as("the product's name").hasSize(2);
+        assertThat(found("q", "-bbb", "status", "ACTIVE")).as("filters add up").isEmpty();
+        // Days are Vietnam's: 16:30Z is still 1 March there, 17:30Z is already 2 March.
+        assertThat(found("createdTo", "2026-03-01")).containsExactly(mine.sku());
+        assertThat(found("createdFrom", "2026-03-02")).containsExactly(theirs.sku());
+        assertThat(found("createdFrom", "2026-03-01", "createdTo", "2026-03-02")).hasSize(2);
+
+        for (String property : List.of("sku", "name", "status", "createdAt", "sourceSku", "productName")) {
+            assertThat(found("sort", property + ",asc")).as(property).hasSize(2);
+        }
+        assertThat(found("sort", "sku,asc")).containsExactly(mine.sku(), theirs.sku());
+        assertThat(found("sort", "sku,desc")).containsExactly(theirs.sku(), mine.sku());
+        mvc.perform(skus().param("sort", "customerId,asc")).andExpect(status().isBadRequest());
+        mvc.perform(skus().param("size", "1").param("page", "1").param("sort", "sku"))
+                .andExpect(jsonPath("$.data.totalElements").value(2))
+                .andExpect(jsonPath("$.data.items.length()").value(1))
+                .andExpect(jsonPath("$.data.items[0].sku").value(theirs.sku()));
+    }
+
+    /** The product's name and the source variant's SKU are other tables': the order really follows them. */
+    @Test
+    void theListIsSortedByItsProductsNameAndItsSourceSku() throws Exception {
+        String mark = "ZQ" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
+        String first = issuedOnAProductNamed(mark + " A", mark + "-Z");
+        String second = issuedOnAProductNamed(mark + " B", mark + "-Y");
+        assertThat(skusOf(get("/api/v1/customer-skus/listing").param("product", mark).param("sort", "productName,asc")))
+                .containsExactly(first, second);
+        assertThat(skusOf(get("/api/v1/customer-skus/listing").param("product", mark).param("sort", "productName,desc")))
+                .containsExactly(second, first);
+        assertThat(skusOf(get("/api/v1/customer-skus/listing").param("product", mark).param("sort", "sourceSku,asc")))
+                .containsExactly(second, first);
+    }
+
+    @Test
+    void oneSkuIsReadByItsOwnIdWithItsSourceVariantsStatus() throws Exception {
+        CustomerSku sku = issue(snapshot(), "0312345678");
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE product.variants SET status = 'UNPUBLISHED', unpublished_cause "
+                + "= 'OWN', published_at = NULL, published_by = NULL WHERE sku = ?", sourceSku));
+        mvc.perform(get("/api/v1/customer-skus/" + sku.id())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(sku.id().toString()))
+                .andExpect(jsonPath("$.data.sku").value(sku.sku()))
+                .andExpect(jsonPath("$.data.designSnapshotId").value(sku.designSnapshotId().toString()))
+                .andExpect(jsonPath("$.data.taxClass").value("STANDARD"))
+                .andExpect(jsonPath("$.data.productName").value("Ly giấy 12oz"))
+                .andExpect(jsonPath("$.data.sourceStatus").value("UNPUBLISHED"))
+                .andExpect(jsonPath("$.data.createdAt").isNotEmpty())
+                .andExpect(jsonPath("$.data.obsoletedAt").doesNotExist());
+        // A catalogue variant's id is no customer SKU's.
+        mvc.perform(get("/api/v1/customer-skus/" + sku.sourceVariantId())).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.errorCode").value("CUSTOMER_SKU_NOT_FOUND"));
+    }
+
+    private String issuedOnAProductNamed(String name, String sourceCode) {
+        ReferenceRows.ProductRow product = tx.execute(s -> ReferenceRows.publishedProduct(entityManager));
+        UUID variant = Identifiers.newId();
+        tx.executeWithoutResult(s -> {
+            jdbc.update("UPDATE product.products SET name = ? WHERE id = ?", name, product.productId());
+            jdbc.update("""
+                    INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature,
+                        position, version, created_at, published_at, published_by)
+                    VALUES (?, ?, ?, 'Blank', 'PUBLISHED', FALSE, 'SECOND', 1, 0, NOW(), NOW(), 'qa')""", variant,
+                    product.productId(), sourceCode);
+        });
+        return com.stockflow.support.CustomerSkuRows.issueOn(jdbc, tx, customerId,
+                new ReferenceRows.ProductRow(product.productId(), variant, sourceCode), 10).sku();
+    }
+
+    private org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder skus() {
+        return get("/api/v1/customer-skus/listing").param("productId", productId.toString());
+    }
+
+    /** The SKUs of this test's product under {@code params} (name, value, name, value...), in the order answered. */
+    private List<String> found(String... params) throws Exception {
+        var request = skus();
+        for (int i = 0; i + 1 < params.length; i += 2) {
+            request.param(params[i], params[i + 1]);
+        }
+        return skusOf(request);
+    }
+
+    private List<String> skusOf(org.springframework.test.web.servlet.RequestBuilder request) throws Exception {
+        String body = mvc.perform(request).andExpect(status().isOk()).andReturn().getResponse()
+                .getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        return com.jayway.jsonpath.JsonPath.read(body, "$.data.items[*].sku");
+    }
+
     @Test
     void aSkuIsBlockedPutBackOnSaleAndRetiredThroughItsOwnEndpoints() throws Exception {
         CustomerSku sku = issue(snapshot(), "0312345678");

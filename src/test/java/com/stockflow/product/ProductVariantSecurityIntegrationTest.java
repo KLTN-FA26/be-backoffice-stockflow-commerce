@@ -84,7 +84,7 @@ class ProductVariantSecurityIntegrationTest {
     }
 
     /**
-     * Both customer SKU listings are staff's ({@code product-variants:READ}): a customer's token reaches neither, so
+     * The customer SKU listings are staff's ({@code product-variants:READ}): a customer's token reaches none, so
      * naming a product cannot show another customer's SKUs (13 BR-02); the portal lists a customer's own SKUs
      * elsewhere. A reader gets past security - an unknown product then answers 404, not 403.
      */
@@ -96,14 +96,22 @@ class ProductVariantSecurityIntegrationTest {
                 .andExpect(status().isForbidden());
         mvc.perform(get("/api/v1/customer-skus").param("customerId", UUID.randomUUID().toString())
                 .header("Authorization", customer)).andExpect(status().isForbidden());
+        mvc.perform(get("/api/v1/customer-skus/listing").header("Authorization", customer))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/api/v1/customer-skus/{id}", UUID.randomUUID()).header("Authorization", customer))
+                .andExpect(status().isForbidden());
         mvc.perform(get("/api/v1/products/{id}/customer-skus", UUID.randomUUID()))
                 .andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/v1/customer-skus/listing")).andExpect(status().isUnauthorized());
 
         String reader = token("product-variants:READ");
         mvc.perform(get("/api/v1/products/{id}/customer-skus", UUID.randomUUID()).header("Authorization", reader))
                 .andExpect(status().isNotFound());
         mvc.perform(get("/api/v1/customer-skus").param("customerId", UUID.randomUUID().toString())
                 .header("Authorization", reader)).andExpect(status().isOk());
+        mvc.perform(get("/api/v1/customer-skus/listing").header("Authorization", reader)).andExpect(status().isOk());
+        mvc.perform(get("/api/v1/customer-skus/{id}", UUID.randomUUID()).header("Authorization", reader))
+                .andExpect(status().isNotFound());
         String other = token("product-variants:UPDATE");
         mvc.perform(get("/api/v1/products/{id}/customer-skus", UUID.randomUUID()).header("Authorization", other))
                 .andExpect(status().isForbidden());

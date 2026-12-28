@@ -86,7 +86,8 @@ public class CustomerSkuListing {
         return listed(List.of(sku)).getFirst();
     }
 
-    private List<Listed> listed(List<CustomerSku> owned) {
+    /** The facts of each SKU, in the order given. */
+    List<Listed> listed(List<CustomerSku> owned) {
         if (owned.isEmpty()) {
             return List.of();
         }
