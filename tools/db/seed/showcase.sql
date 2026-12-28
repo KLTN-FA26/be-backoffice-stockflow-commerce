@@ -12,8 +12,10 @@
 --   * five printable products (paper cup, PET cup, kraft bowl, cake box, paper bag) with their print templates;
 --   * 40 B2B customers - portal account, legal profile, addresses, most with credit - and, on each customer's approved
 --     designs, 2 or 3 SKUs of its own (about 100), each with its carton spec and the customer's price tiers;
---   * six producers;
---   * 300 quotes, 271 of them orders, every one through the real chain as far as its stage: quote sent and accepted,
+--   * three print workshops in the warehouses (two in Bình Dương, one in Hà Nội);
+--   * 300 quotes, 271 of them orders, every one through the real chain as far as its stage: the customer's request in
+--     its design project, a pricing request confirmed by Sales, checked by the coordinator and costed by the
+--     Accountant (the quote flow of 18/12), the quote drawn from it, sent and accepted,
 --     converted, contract sent and signed, deposit, shipping warehouse, production order sent by the coordinator,
 --     goods received in LPN cartons and put away, held, released, picked by LPN, checked
 --     and labelled, a load plan, a truck handed over and delivered; payments after delivery paid, half paid or owed.
@@ -35,6 +37,9 @@
 --     requests to change salesperson (approved, refused, waiting), covers during leave, assignment settings, and leads
 --     from the public form in every status. Every quote and contract names its owner; every contract its signers, its
 --     signing deadline and its revision 1, and one in eight carries non-standard terms the Sales Manager approved.
+--   * section 110 (2026-12-23): each warehouse's own trucks (one in the workshop) and two drivers, every customer's
+--     contacts, and seven pricing requests waiting for the coordinator, the Accountant, Sales and - one draft quote
+--     priced below its floor - the Sales Manager's price review.
 -- Every size and weight is the carton's (inventory.uom_conversions): an item carries none since V20261215000100, and
 -- stock is whole LPN cartons only.
 -- What it leaves out: files (every storage key it names is a placeholder; no object exists for it), events
@@ -47,8 +52,8 @@
 -- sales_contract_signature: the key is the running application's, a code lives minutes, and every contract here was
 -- signed on paper, which the application records without a signature row); and the tables of features added after
 -- 2026-11-24 that no section fills yet (assistant.*, payment.credit_request*, catalog.standard_price*,
--- ordering.quote_price_review, ordering.contract_credit_review, ordering.order_on_behalf_action, the e-invoice watch
--- tables, ...): 207 of 245 tables hold rows.
+-- ordering.contract_credit_review, ordering.order_on_behalf_action, ordering.order_amendment, the e-invoice watch
+-- tables, the trips of the company's own trucks, ...): 220 of 309 tables hold rows (2026-12-23).
 --
 -- Every trigger is on and the steps run in the order the application writes them, so every CHECK and trigger judges
 -- these rows as it judges the application's. Ids are md5('showcase:...')::uuid and every "random" choice is a hash of
@@ -129,6 +134,10 @@ $$ SELECT 'SFC-' || wh || '-' || to_char(d, 'YYMMDD') || '-' || lpad(n::text, 3,
 -- The published demo password, Stockflow@2026 (the same hash db/demo uses).
 CREATE FUNCTION pg_temp.pw() RETURNS TEXT LANGUAGE sql IMMUTABLE AS
 $$ SELECT '{bcrypt}$2a$10$pJyMk7pxJnqmYnhXEyDxMO37YZy2oSDSBtAY40vsZuDmfN6kLvg6y'::text $$;
+
+-- PricingDeliveryAddress.norm: null -> '', stripped, whitespace collapsed, lower case.
+CREATE FUNCTION pg_temp.addr_norm(value TEXT) RETURNS TEXT LANGUAGE sql IMMUTABLE AS
+$$ SELECT coalesce(lower(regexp_replace(btrim(value), '\s+', ' ', 'g')), '') $$;
 
 -- ---------------------------------------------------------------------------------------------
 -- 1. Staff
@@ -471,24 +480,25 @@ SELECT pg_temp.sid('print-area:' || variant_sku), pg_temp.sid('template:' || var
   FROM s_product;
 
 -- ---------------------------------------------------------------------------------------------
--- 4. Producers (17 §4.3) and the truck hirers' names (09)
+-- 4. The warehouses' workshops (owner 2026-12-22, V20270422000400: a warehouse prints in its own workshops, there is no
+--    producer) and the truck hirers' names (09)
 -- ---------------------------------------------------------------------------------------------
-INSERT INTO ordering.producer (id, code, name, contact_name, contact_phone, email, channel, standard_lead_days, status,
-                               note, version, created_at, created_by)
-SELECT pg_temp.sid('producer:' || code), code, name, contact, phone, email, 'EMAIL', lead, 'ACTIVE', note, 0,
+-- Bình Dương has a cup workshop and a box workshop, Hà Nội one; every one prints screen (every design here is screen).
+INSERT INTO ordering.workshop (id, warehouse_id, code, name, manager_name, manager_phone, standard_lead_days, status,
+                               version, created_at, created_by)
+SELECT pg_temp.sid('workshop:' || code), pg_temp.sid('wh:' || wh), code, name, manager, phone, lead, 'ACTIVE', 0,
        pg_temp.at(229, '09:00'), pg_temp.staff('dieuphoi')::text
-  FROM (VALUES ('INDN', 'Công ty TNHH In Bao Bì Đồng Nai', 'Hồ Văn In', '0251390011', 'sanxuat@inbaobidongnai.example', 10,
-                'Ly giấy, tô giấy; in flexo 4 màu'),
-               ('INLX', 'Xưởng In Ly Giấy Long Xuyên', 'Đinh Thị Ly', '0296390022', 'donhang@inlylongxuyen.example', 12,
-                NULL),
-               ('NHPT', 'Công ty CP Nhựa Phú Thọ', 'Kiều Văn Nhựa', '0210390033', 'kinhdoanh@nhuaphutho.example', 14,
-                'Ly nhựa PET, in lụa'),
-               ('HOPV', 'Công ty TNHH Hộp Giấy Việt', 'Lương Thị Hộp', '0274390044', 'sx@hopgiayviet.example', 9,
-                'Hộp bánh, túi giấy; bế và dán tự động'),
-               ('TUIX', 'Xưởng Túi Giấy Xanh Hưng Yên', 'Tạ Văn Túi', '0221390055', 'order@tuigiayxanh.example', 11, NULL),
-               ('INHP', 'Công ty TNHH In Ấn Hải Phòng', 'Vũ Thị Hải', '0225390066', 'baogia@inanhaiphong.example', 13,
-                'Phục vụ đơn miền Bắc'))
-       AS p (code, name, contact, phone, email, lead, note);
+  FROM (VALUES ('XI-BDG-LY', 'BDG', 'Xưởng in ly Bình Dương', 'Hồ Văn In', '0274390011', 10),
+               ('XI-BDG-HOP', 'BDG', 'Xưởng in hộp và túi Bình Dương', 'Lương Thị Hộp', '0274390044', 9),
+               ('XI-HNI', 'HNI', 'Xưởng in Hà Nội', 'Vũ Thị Hải', '0243390066', 13))
+       AS k (code, wh, name, manager, phone, lead);
+
+INSERT INTO ordering.workshop_print_method (workshop_id, print_method_id, min_order_quantity, lead_time_days)
+SELECT pg_temp.sid('workshop:' || k.code), m.id, NULL, NULL
+  FROM (VALUES ('XI-BDG-LY', 'SCREEN'), ('XI-BDG-LY', 'FLEXO'), ('XI-BDG-LY', 'DRY_OFFSET'),
+               ('XI-BDG-HOP', 'SCREEN'), ('XI-BDG-HOP', 'OFFSET'),
+               ('XI-HNI', 'SCREEN'), ('XI-HNI', 'FLEXO'), ('XI-HNI', 'OFFSET')) AS k (code, method)
+  JOIN product.print_methods m ON m.code = k.method;
 
 -- No carrier is named in the system (04/12/2026): the truck hirers below are only the names the warehouse's notes use.
 CREATE TEMP TABLE h_carrier (code TEXT, name TEXT) ON COMMIT DROP;
@@ -850,7 +860,7 @@ ALTER TABLE h_order
     ADD COLUMN id UUID, ADD COLUMN customer_id UUID, ADD COLUMN quote_id UUID, ADD COLUMN contract_id UUID,
     ADD COLUMN batch_id UUID, ADD COLUMN po_id UUID, ADD COLUMN credit BOOLEAN, ADD COLUMN term_days INTEGER,
     ADD COLUMN credit_limit NUMERIC, ADD COLUMN sales TEXT, ADD COLUMN wh TEXT, ADD COLUMN mgr TEXT, ADD COLUMN kho TEXT,
-    ADD COLUMN producer TEXT, ADD COLUMN carrier TEXT, ADD COLUMN cust_user TEXT,
+    ADD COLUMN workshop TEXT, ADD COLUMN carrier TEXT, ADD COLUMN cust_user TEXT,
     ADD COLUMN goods NUMERIC, ADD COLUMN fee NUMERIC, ADD COLUMN goods_tax NUMERIC, ADD COLUMN fee_tax NUMERIC,
     ADD COLUMN total NUMERIC, ADD COLUMN deposit NUMERIC, ADD COLUMN rest NUMERIC, ADD COLUMN cartons INTEGER,
     ADD COLUMN order_number TEXT, ADD COLUMN quote_number TEXT, ADD COLUMN contract_number TEXT, ADD COLUMN po_code TEXT,
@@ -863,8 +873,8 @@ UPDATE h_order o
        po_id = CASE WHEN o.st >= 5 THEN pg_temp.sid('po:' || o.key) END, credit = c.credit_limit IS NOT NULL,
        term_days = c.term_days, credit_limit = c.credit_limit, sales = c.sales, wh = c.wh, cust_user = c.username,
        mgr = w.manager, kho = CASE WHEN o.seq % 2 = 0 THEN w.staff1 ELSE w.staff2 END,
-       producer = CASE WHEN c.wh = 'HNI' THEN (ARRAY['INHP', 'TUIX', 'NHPT'])[pg_temp.pick('producer:' || o.seq, 1, 3)]
-                       ELSE (ARRAY['INDN', 'INLX', 'HOPV', 'NHPT'])[pg_temp.pick('producer:' || o.seq, 1, 4)] END,
+       workshop = CASE WHEN c.wh = 'HNI' THEN 'XI-HNI'
+                       ELSE (ARRAY['XI-BDG-LY', 'XI-BDG-LY', 'XI-BDG-HOP'])[pg_temp.pick('workshop:' || o.seq, 1, 3)] END,
        carrier = CASE WHEN c.wh = 'HNI' THEN 'XT-BACVIET'
                       ELSE (ARRAY['XT-TANPHAT', 'XT-HOANGLONG'])[pg_temp.pick('carrier:' || o.seq, 1, 2)] END,
        order_number = 'SO-' || pg_temp.ymd(o.s + 5) || '-' || (700000 + o.seq),
@@ -969,28 +979,161 @@ SELECT o.key, o.seq, l.ln, l.sku, l.line_id, l.upc, l.length_cm, l.width_cm, l.h
 -- 9. Quotes (14 §4.1): drawn up and sent by Sales, accepted by the customer's own login, converted - or left in draft,
 --    sent, sent back for changes, expired or cancelled
 -- ---------------------------------------------------------------------------------------------
--- sales_owner_id: the customer's owner when the quote is drawn up (14 BR-26), the Sales who draws it up (strict mode).
-INSERT INTO ordering.quote (id, quote_number, request_id, customer_id, status, revision, valid_until, terms, sent_at,
-                            sent_by, responded_at, responded_by, requested_delivery_date, version, created_at,
-                            created_by, sales_owner_id)
-SELECT o.quote_id, o.quote_number, pg_temp.sid('quote-request:' || o.key), o.customer_id, 'DRAFT', 1,
-       pg_temp.at(o.s - 7, '17:00'), 'Giá đã gồm in 2 màu; giao theo đợt trong hợp đồng.', NULL, NULL, NULL, NULL,
-       o.window_start, 0, pg_temp.at(o.s + 7, '09:00'), pg_temp.staff(o.sales)::text, pg_temp.staff(o.sales)
+-- Since the quote rework of 18/12 (kltn-docs 14 as changed; V20270421002000) a quote is drawn only from a COSTED pricing
+-- request, so each one below goes the whole way, as db/demo V20270421009000 does: the customer asks in their project
+-- (DesignProjectQuoteRequestService), Sales confirm a pricing request from it two days before the quote
+-- (PricingRequestService.confirm), the coordinator confirms the schedule that afternoon (PricingFeasibilityService),
+-- the Accountant enters one base cost per line the next morning (CostSheet.enterForRequest), and Sales draw the quote
+-- an hour later (QuoteFromPricingRequestService.draw). One delivery batch, as every contract here has; the price
+-- includes delivery (D8), so no line carries a shipping surcharge and no quote a shipping fee.
+INSERT INTO design.design_project_quote_request (id, project_id, requested_by, desired_delivery_date, version,
+                                                  created_at, created_by, status, delivery_address_id, address_key,
+                                                  desired_delivery_dates, desired_batch_count, closed_at, closed_by,
+                                                  last_modified_at, last_modified_by)
+-- Written as it stands once Sales confirmed it the next morning (CLOSED): a project holds one OPEN request per address
+-- (uk_design_project_quote_request_open_address), and a set-based insert would hold them all open at once.
+SELECT pg_temp.sid('project-request:' || o.key), pg_temp.sid('design-project:' || o.customer_id),
+       pg_temp.sid('user:' || o.cust_user), o.window_start, 1, pg_temp.at(o.s + 9, '15:00'),
+       pg_temp.sid('user:' || o.cust_user)::text, 'CLOSED', pg_temp.sid('address:' || o.cust || ':SHIPPING'),
+       pg_temp.sid('address:' || o.cust || ':SHIPPING'), ARRAY[o.window_start], 1, pg_temp.at(o.s + 8, '09:00'),
+       pg_temp.staff(o.sales), pg_temp.at(o.s + 8, '09:00'), pg_temp.staff(o.sales)::text
   FROM h_order o;
 
-INSERT INTO ordering.quote_line (id, quote_id, line_no, sku, uom_conversion_id, cartons, units_per_carton, tax_class,
-                                 tax_rate)
-SELECT pg_temp.sid('quote-line:' || l.key || ':' || l.ln), o.quote_id, l.ln, l.sku, l.unit_id, l.cartons, l.upc,
-       'STANDARD', 8
+INSERT INTO design.design_project_quote_request_line (request_id, draft_id, cartons)
+SELECT pg_temp.sid('project-request:' || l.key), pg_temp.sid('design:' || l.sku), l.cartons FROM h_line l;
+
+INSERT INTO ordering.pricing_request (id, request_number, revision_no, root_id, customer_id, project_id, source,
+                                      source_quote_request_id, status, batch_count, requested_delivery_date,
+                                      delivery_dates, delivery_address_id, delivery_recipient_name, delivery_phone,
+                                      delivery_line1, delivery_ward_code, delivery_ward_name, delivery_province_code,
+                                      delivery_province_name, delivery_country_code, confirmed_by, confirmed_at,
+                                      route_due_at, version, created_at, created_by)
+SELECT pg_temp.sid('pricing-request:' || o.key), 'YCG-' || pg_temp.ymd(o.s + 8) || '-' || (7000 + o.seq), 1,
+       pg_temp.sid('pricing-request:' || o.key), o.customer_id, pg_temp.sid('design-project:' || o.customer_id),
+       'QUOTE_REQUEST', pg_temp.sid('project-request:' || o.key), 'AWAITING_ROUTE', 1, o.window_start,
+       ARRAY[o.window_start], pg_temp.sid('address:' || o.cust || ':SHIPPING'), c.contact, c.phone, c.line1,
+       c.ward_code, c.ward, c.province_code, c.province, 'VN', pg_temp.staff(o.sales), pg_temp.at(o.s + 8, '09:00'),
+       pg_temp.at(o.s + 8, '17:00'), 0, pg_temp.at(o.s + 8, '09:00'), pg_temp.staff(o.sales)::text
+  FROM h_order o JOIN s_customer c ON c.code = o.cust;
+
+INSERT INTO ordering.pricing_request_line (id, pricing_request_id, line_no, customer_sku_id, sku, design_snapshot_id,
+                                           design_id, uom_conversion_id, units_per_carton, cartons, batch_cartons)
+SELECT pg_temp.sid('pricing-request-line:' || l.key || ':' || l.ln), pg_temp.sid('pricing-request:' || l.key), l.ln,
+       pg_temp.sid('variant:' || l.sku), l.sku, l.snapshot_id, pg_temp.sid('design:' || l.sku), l.unit_id, l.upc,
+       l.cartons, ARRAY[l.cartons]
+  FROM h_line l;
+
+-- PricingFingerprint.of (v2): batches, address, then every line by SKU.
+UPDATE ordering.pricing_request p
+   SET status = 'AWAITING_COST', feasibility_confirmed_at = pg_temp.at(o.s + 8, '14:00'),
+       feasibility_confirmed_by = pg_temp.staff('dieuphoi'),
+       fingerprint = encode(sha256(convert_to(
+           'v2' || E'\n' || 'batches=' || p.batch_count || E'\n'
+           || 'address=' || pg_temp.addr_norm(p.delivery_line1) || '|' || pg_temp.addr_norm(p.delivery_line2) || '|'
+           || pg_temp.addr_norm(p.delivery_ward_code) || '|' || pg_temp.addr_norm(p.delivery_province_code) || '|'
+           || pg_temp.addr_norm(p.delivery_country_code) || E'\n'
+           || (SELECT string_agg('line=' || l.sku || '|' || l.cartons || '|' || array_to_string(l.batch_cartons, ',')
+                                 || E'\n', '' ORDER BY l.sku COLLATE "C")
+                 FROM ordering.pricing_request_line l WHERE l.pricing_request_id = p.id), 'UTF8')), 'hex'),
+       cost_due_at = pg_temp.at(o.s + 7, '14:00'), version = 1, last_modified_at = pg_temp.at(o.s + 8, '14:00'),
+       last_modified_by = pg_temp.staff('dieuphoi')::text
+  FROM h_order o WHERE p.id = pg_temp.sid('pricing-request:' || o.key);
+
+-- The base cost: what the workshop's printing and the delivery cost, 70 to 85% of the price Sales will quote,
+-- so every price is at or above its floor (cost + 10%) and no quote here waits for a price review.
+UPDATE ordering.pricing_request p
+   SET status = 'COSTED', costed_at = pg_temp.at(o.s + 7, '08:30'), costed_by = pg_temp.staff('ketoan'), version = 2,
+       last_modified_at = pg_temp.at(o.s + 7, '08:30'), last_modified_by = pg_temp.staff('ketoan')::text
+  FROM h_order o WHERE p.id = pg_temp.sid('pricing-request:' || o.key);
+
+INSERT INTO ordering.sku_cost_sheet (id, customer_sku_id, sku, customer_id, status, valid_from, valid_until, origin,
+                                     entered_by, entered_at, note, version, created_at, created_by, pricing_request_id)
+SELECT pg_temp.sid('cost-sheet:' || l.key || ':' || l.ln), pg_temp.sid('variant:' || l.sku), l.sku, o.customer_id,
+       'ACTIVE', pg_temp.day(o.s + 7), pg_temp.day(o.s + 7) + 30, 'ENTERED', pg_temp.staff('ketoan'),
+       pg_temp.at(o.s + 7, '08:30'), 'Giá vốn cơ sở theo báo giá xưởng, gồm in và giao', 0, pg_temp.at(o.s + 7, '08:30'),
+       pg_temp.staff('ketoan')::text, pg_temp.sid('pricing-request:' || o.key)
   FROM h_line l JOIN h_order o ON o.key = l.key;
 
-INSERT INTO ordering.quote_price_tier (quote_line_id, min_quantity, unit_price)
-SELECT pg_temp.sid('quote-line:' || l.key || ':' || l.ln), t.min_quantity, l.price + t.delta
-  FROM h_line l CROSS JOIN (VALUES (10, 100), (30, 0), (60, -100)) AS t (min_quantity, delta);
+INSERT INTO ordering.sku_cost_break (cost_sheet_id, min_cartons, unit_cost)
+SELECT pg_temp.sid('cost-sheet:' || l.key || ':' || l.ln), 1,
+       floor(l.unit_price * (0.70 + 0.15 * pg_temp.rnd('cost:' || l.key || ':' || l.ln)))
+  FROM h_line l;
 
-INSERT INTO ordering.quote_fee_line (id, quote_id, kind, sku, amount, tax_class, tax_rate)
-SELECT pg_temp.sid('quote-fee:' || l.key || ':' || l.ln), o.quote_id, 'PLATE_FEE', l.sku, l.fee, 'STANDARD', 8
-  FROM h_line l JOIN h_order o ON o.key = l.key WHERE l.plate;
+INSERT INTO ordering.sku_cost_sheet_change (id, cost_sheet_id, sku, action, changed_by, changed_at, note, created_at)
+SELECT pg_temp.sid('cost-sheet-change:' || l.key || ':' || l.ln), pg_temp.sid('cost-sheet:' || l.key || ':' || l.ln),
+       l.sku, 'ENTERED', pg_temp.staff('ketoan'), pg_temp.at(o.s + 7, '08:30'),
+       'Giá vốn cơ sở theo báo giá xưởng, gồm in và giao', pg_temp.at(o.s + 7, '08:30')
+  FROM h_line l JOIN h_order o ON o.key = l.key;
+
+-- sales_owner_id: the customer's owner when the quote is drawn up (14 BR-26), the Sales who draws it up (strict mode).
+-- Lines, cartons, batch, address and project as the request froze them.
+INSERT INTO ordering.quote (id, quote_number, request_id, customer_id, status, revision, valid_until, terms,
+                            requested_delivery_date, version, created_at, created_by, sales_owner_id,
+                            planned_delivery_batches, delivery_province_code, delivery_province_name,
+                            delivery_address_id, delivery_recipient_name, delivery_phone, delivery_line1,
+                            delivery_ward_code, delivery_ward_name, delivery_country_code, project_id,
+                            pricing_request_id)
+SELECT o.quote_id, o.quote_number, pg_temp.sid('quote-request:' || o.key), o.customer_id, 'DRAFT', 1,
+       pg_temp.at(o.s - 7, '17:00'), 'Giá đã gồm in 2 màu và giao hàng; giao một đợt theo hợp đồng.', p.requested_delivery_date,
+       0, pg_temp.at(o.s + 7, '09:00'), pg_temp.staff(o.sales)::text, pg_temp.staff(o.sales), p.batch_count,
+       p.delivery_province_code, p.delivery_province_name, p.delivery_address_id, p.delivery_recipient_name,
+       p.delivery_phone, p.delivery_line1, p.delivery_ward_code, p.delivery_ward_name, p.delivery_country_code,
+       p.project_id, p.id
+  FROM h_order o JOIN ordering.pricing_request p ON p.id = pg_temp.sid('pricing-request:' || o.key);
+
+INSERT INTO ordering.quote_line (id, quote_id, line_no, sku, uom_conversion_id, cartons, units_per_carton, tax_class,
+                                 tax_rate, batch_cartons, pricing_request_line_id)
+SELECT pg_temp.sid('quote-line:' || l.key || ':' || l.ln), o.quote_id, l.ln, l.sku, l.unit_id, l.cartons, l.upc,
+       'STANDARD', 8, ARRAY[l.cartons], pg_temp.sid('pricing-request-line:' || l.key || ':' || l.ln)
+  FROM h_line l JOIN h_order o ON o.key = l.key;
+
+-- One price per line at its cartons (D8), banded on the request's own sheet as PriceBand does: the product type's
+-- margins where its template's material names one, else the company's.
+INSERT INTO ordering.quote_price_tier (quote_line_id, min_quantity, unit_price, cost_sheet_id, cost_break_cartons,
+                                       unit_cost, min_markup_percent, target_markup_percent, floor_unit_price,
+                                       suggested_unit_price, suggested_price_step, band_layer, print_product_type_id,
+                                       price_zone, band_snapshot_at)
+SELECT x.line_id, x.cartons, x.price, x.sheet_id, 1, x.unit_cost, x.min_pct, x.target_pct,
+       ceil(x.unit_cost * (100 + x.min_pct) / 100), ceil(x.unit_cost * (100 + x.target_pct) / 100 / x.step) * x.step,
+       x.step, x.layer, x.type_id,
+       ordering.price_zone_of(x.price, x.unit_cost, ceil(x.unit_cost * (100 + x.min_pct) / 100),
+                              ceil(x.unit_cost * (100 + x.target_pct) / 100 / x.step) * x.step),
+       pg_temp.at(o.s + 7, '09:00')
+  FROM (SELECT l.key, pg_temp.sid('quote-line:' || l.key || ':' || l.ln) AS line_id, l.cartons, l.unit_price AS price,
+               s.id AS sheet_id, b.unit_cost, pt.id AS type_id,
+               CASE WHEN mp.id IS NOT NULL THEN 'PRODUCT_TYPE' ELSE 'DEFAULT' END AS layer,
+               coalesce(mp.min_markup_percent, pp.min_markup_percent) AS min_pct,
+               coalesce(mp.target_markup_percent, pp.target_markup_percent) AS target_pct,
+               pp.suggested_price_step AS step
+          FROM h_line l
+          JOIN ordering.sku_cost_sheet s ON s.id = pg_temp.sid('cost-sheet:' || l.key || ':' || l.ln)
+          JOIN ordering.sku_cost_break b ON b.cost_sheet_id = s.id
+          JOIN product.customer_skus k ON k.sku = l.sku
+          LEFT JOIN product.customization_templates ct ON ct.variant_id = k.variant_id AND ct.is_active
+          LEFT JOIN product.print_product_type_materials ptm ON ptm.material = ct.model_params_json ->> 'material'
+          LEFT JOIN product.print_product_types pt ON pt.id = ptm.print_product_type_id
+          LEFT JOIN ordering.margin_policy_product_type mp ON mp.print_product_type_id = pt.id
+         CROSS JOIN ordering.pricing_policy pp) x
+  JOIN h_order o ON o.key = x.key;
+
+-- A SKU's first quote carries its plate fee (14 BR-17), for a run of its PER_RUN plate set (B2.5,
+-- QuoteService.recordPlateFees): the set's cost is the floor, the amount Sales typed above it.
+INSERT INTO ordering.quote_fee_line (id, quote_id, kind, sku, amount, tax_class, tax_rate, plate_set_id, plate_cause,
+                                     plate_cost, plate_floor, price_zone, amount_prefilled)
+SELECT pg_temp.sid('quote-fee:' || l.key || ':' || l.ln), o.quote_id, 'PLATE_FEE', l.sku, l.fee, 'STANDARD', 8,
+       ps.id, ps.cause, ps.cost, ps.cost, CASE WHEN l.fee >= ps.cost THEN 'AT_OR_ABOVE_SUGGESTED' ELSE 'BELOW_FLOOR' END,
+       FALSE
+  FROM h_line l JOIN h_order o ON o.key = l.key JOIN ordering.plate_set ps ON ps.id = pg_temp.sid('plate-set:' || l.sku)
+ WHERE l.plate;
+
+INSERT INTO ordering.quote_fee_line_making (quote_fee_line_id, seq, plate_set_id, plate_cause, plate_cost)
+SELECT f.id, 0, f.plate_set_id, f.plate_cause, f.plate_cost
+  FROM ordering.quote_fee_line f JOIN h_order o ON o.quote_id = f.quote_id WHERE f.kind = 'PLATE_FEE';
+
+UPDATE ordering.pricing_request p
+   SET status = 'QUOTED', quoted_at = pg_temp.at(o.s + 7, '09:00'), version = 3,
+       last_modified_at = pg_temp.at(o.s + 7, '09:00'), last_modified_by = pg_temp.staff(o.sales)::text
+  FROM h_order o WHERE p.id = pg_temp.sid('pricing-request:' || o.key);
 
 INSERT INTO ordering.quote_status_history (id, quote_id, revision, from_status, to_status, reason, offer, changed_at,
                                            changed_by)
@@ -1003,27 +1146,37 @@ UPDATE ordering.quote q
        last_modified_at = pg_temp.at(o.s + 7, '10:00'), last_modified_by = pg_temp.staff(o.sales)::text
   FROM h_order o WHERE q.id = o.quote_id AND o.st >= 1;
 
+-- The offer as sent (QuoteService.send), shaped as QuoteOffer.
 INSERT INTO ordering.quote_status_history (id, quote_id, revision, from_status, to_status, reason, offer, changed_at,
                                            changed_by)
-SELECT pg_temp.sid('quote-history:' || o.key || ':1'), o.quote_id, 1, 'DRAFT', 'SENT', NULL,
+SELECT pg_temp.sid('quote-history:' || o.key || ':1'), q.id, 1, 'DRAFT', 'SENT', NULL,
        jsonb_build_object(
-           'revision', 1,
-           'validUntil', to_char(pg_temp.at(o.s - 7, '17:00') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
-           'terms', 'Giá đã gồm in 2 màu; giao theo đợt trong hợp đồng.',
-           'requestedDeliveryDate', to_char(o.window_start, 'YYYY-MM-DD'),
-           'lines', (SELECT jsonb_agg(jsonb_build_object(
-                                'lineNo', l.ln, 'sku', l.sku, 'uomConversionId', l.unit_id, 'cartons', l.cartons,
-                                'unitsPerCarton', l.upc, 'taxClass', 'STANDARD', 'taxRate', 8,
-                                'tiers', jsonb_build_array(jsonb_build_object('minQuantity', 10, 'unitPrice', l.price + 100),
-                                                           jsonb_build_object('minQuantity', 30, 'unitPrice', l.price),
-                                                           jsonb_build_object('minQuantity', 60, 'unitPrice', l.price - 100)))
-                                ORDER BY l.ln)
-                       FROM h_line l WHERE l.key = o.key),
-           'fees', coalesce((SELECT jsonb_agg(jsonb_build_object('kind', 'PLATE_FEE', 'sku', l.sku, 'amount', l.fee,
-                                                                  'taxClass', 'STANDARD', 'taxRate', 8) ORDER BY l.ln)
-                               FROM h_line l WHERE l.key = o.key AND l.plate), '[]'::jsonb)),
+           'revision', 1, 'validUntil', to_char(q.valid_until AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+           'terms', q.terms, 'requestedDeliveryDate', q.requested_delivery_date,
+           'plannedDeliveryBatches', q.planned_delivery_batches, 'deliveryProvinceCode', q.delivery_province_code,
+           'deliveryProvinceName', q.delivery_province_name,
+           'deliveryAddress', jsonb_build_object('recipientName', q.delivery_recipient_name,
+               'phone', q.delivery_phone, 'line1', q.delivery_line1, 'line2', q.delivery_line2,
+               'wardCode', q.delivery_ward_code, 'wardName', q.delivery_ward_name,
+               'provinceCode', q.delivery_province_code, 'provinceName', q.delivery_province_name,
+               'countryCode', q.delivery_country_code, 'postalCode', q.delivery_postal_code, 'latitude', NULL,
+               'longitude', NULL, 'geoSource', NULL),
+           'lines', (SELECT jsonb_agg(jsonb_build_object('lineNo', l.line_no, 'sku', l.sku,
+                         'uomConversionId', l.uom_conversion_id, 'cartons', l.cartons,
+                         'unitsPerCarton', l.units_per_carton, 'taxClass', l.tax_class, 'taxRate', l.tax_rate,
+                         'batchCartons', to_jsonb(l.batch_cartons),
+                         'tiers', (SELECT jsonb_agg(jsonb_build_object('minQuantity', t.min_quantity,
+                                                                       'unitPrice', t.unit_price)
+                                                    ORDER BY t.min_quantity)
+                                     FROM ordering.quote_price_tier t WHERE t.quote_line_id = l.id))
+                         ORDER BY l.line_no)
+                       FROM ordering.quote_line l WHERE l.quote_id = q.id),
+           'fees', coalesce((SELECT jsonb_agg(jsonb_build_object('kind', f.kind, 'sku', f.sku, 'amount', f.amount,
+                                                                  'taxClass', f.tax_class, 'taxRate', f.tax_rate)
+                                              ORDER BY f.sku)
+                               FROM ordering.quote_fee_line f WHERE f.quote_id = q.id), '[]'::jsonb)),
        pg_temp.at(o.s + 7, '10:00'), pg_temp.staff(o.sales)
-  FROM h_order o WHERE o.st >= 1;
+  FROM h_order o JOIN ordering.quote q ON q.id = o.quote_id WHERE o.st >= 1;
 
 -- Sent back for changes by the customer the next day (14 §4.1 step 4).
 UPDATE ordering.quote q
@@ -1337,14 +1490,14 @@ SET CONSTRAINTS ALL DEFERRED;
 
 -- ---------------------------------------------------------------------------------------------
 -- 13. Production orders (17 §4.3): drawn up by the coordinator for the batch and sent by the coordinator, with no
---     approval since 2026-11-20 (BR-23, V20261213000100); the producer accepts and prints. A SKU's first print would need a print sample: it
+--     approval since 2026-11-20 (BR-23, V20261213000100); the workshop accepts and prints. A SKU's first print would need a print sample: it
 --     was waived on the approved print file (BR-24). The order waits AWAITING_STOCK from the sending.
 -- ---------------------------------------------------------------------------------------------
-INSERT INTO ordering.production_order (id, code, sales_order_id, delivery_batch_id, customer_id, producer_id,
+INSERT INTO ordering.production_order (id, code, sales_order_id, delivery_batch_id, customer_id, workshop_id,
                                        receiving_warehouse_id, need_by_date, status, sample_approval_required,
                                        sample_required_by_default, sample_waiver_reason, drawn_up_by, version,
                                        created_at, created_by)
-SELECT o.po_id, o.po_code, o.id, o.batch_id, o.customer_id, pg_temp.sid('producer:' || o.producer),
+SELECT o.po_id, o.po_code, o.id, o.batch_id, o.customer_id, pg_temp.sid('workshop:' || o.workshop),
        pg_temp.sid('wh:' || o.wh), o.window_start - 3, 'DRAFT', FALSE, o.fee > 0,
        CASE WHEN o.fee > 0 THEN 'Khách đã duyệt bản in thử trên file in; miễn mẫu in' END,
        pg_temp.staff('dieuphoi'), 0, pg_temp.at(o.s - 1, '15:00'), pg_temp.staff('dieuphoi')::text
@@ -1363,12 +1516,14 @@ SET CONSTRAINTS ALL DEFERRED;
 
 CREATE TEMP TABLE h_sent ON COMMIT DROP AS SELECT * FROM h_order WHERE st >= 6;
 
+-- Sent to the workshop, which keeps the name it had then (V20270422000400).
 UPDATE ordering.production_order p
    SET status = 'SENT', sent_at = pg_temp.at(o.s - 2, '10:00'), sent_by = pg_temp.staff('dieuphoi'), version = 1,
+       workshop_name = (SELECT k.name FROM ordering.workshop k WHERE k.id = p.workshop_id),
        last_modified_at = pg_temp.at(o.s - 2, '10:00'), last_modified_by = pg_temp.staff('dieuphoi')::text
   FROM h_sent o WHERE p.id = o.po_id;
 
--- The slip the producer was sent (17 §4.3 step 8): named, not stored.
+-- The slip the workshop was sent (17 §4.3 step 8): named, not stored.
 INSERT INTO ordering.production_order_slip (production_order_id, storage_key, sha256, size_bytes, created_at)
 SELECT o.po_id, 'documents/showcase/' || o.po_code || '.pdf',
        encode(sha256(convert_to('showcase:slip:' || o.key, 'UTF8')), 'hex'), 26214, pg_temp.at(o.s - 2, '10:00')
@@ -2221,13 +2376,14 @@ SELECT DISTINCT pg_temp.sid('dpc:product-attribute:' || product || ':' || attr),
        pg_temp.staff('sales1')::text
   FROM x_dpc_desc;
 
-INSERT INTO product.product_descriptive_values (id, product_attribute_id, attribute_value_id, value_text, value_number,
-                                                value_boolean, version, created_at, created_by)
-SELECT pg_temp.sid('dpc:descriptive-value:' || product || ':' || attr || ':' || coalesce(value_code, '-')),
-       pg_temp.sid('dpc:product-attribute:' || product || ':' || attr),
-       CASE WHEN value_code IS NOT NULL THEN pg_temp.sid('dpc:attribute-value:' || attr || ':' || value_code) END,
-       text_value, num_value, bool_value, 0, pg_temp.at(228, '09:05'), pg_temp.staff('sales1')::text
-  FROM x_dpc_desc;
+-- The values are each variant's own (V20270222000400): every variant of the product says the same of itself here.
+INSERT INTO product.variant_descriptive_values (id, variant_id, product_attribute_id, attribute_value_id, value_text,
+                                                value_number, value_boolean, version, created_at, created_by)
+SELECT pg_temp.sid('dpc:descriptive-value:' || v.id || ':' || d.attr || ':' || coalesce(d.value_code, '-')), v.id,
+       pg_temp.sid('dpc:product-attribute:' || d.product || ':' || d.attr),
+       CASE WHEN d.value_code IS NOT NULL THEN pg_temp.sid('dpc:attribute-value:' || d.attr || ':' || d.value_code) END,
+       d.text_value, d.num_value, d.bool_value, 0, pg_temp.at(228, '09:05'), pg_temp.staff('sales1')::text
+  FROM x_dpc_desc d JOIN product.variants v ON v.product_id = pg_temp.sid('product:' || d.product);
 
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
@@ -2454,14 +2610,18 @@ SELECT code, project_id, owner, sales, pg_temp.sid('dpc:review-round:' || code |
        string_agg(draft_id || ' APPROVED', '; ' ORDER BY draft_id) AS outcomes
   FROM x_dpc_member GROUP BY code, project_id, owner, sales;
 
+-- The customer submits each round agreeing that they hold the rights to its images (V20270411000500, task 3.6), and
+-- Sales forward every design to the coordinator before the coordinator decides it (the Sales pre-review step).
 INSERT INTO design.design_review_round (id, project_id, submitted_by, submitted_at, closed_at, version, created_at,
-                                        created_by, last_modified_at, last_modified_by)
+                                        created_by, last_modified_at, last_modified_by, image_rights_terms)
 SELECT id, project_id, owner, submitted_at, closed_at, 1, submitted_at, owner::text, closed_at,
-       pg_temp.staff(sales)::text
+       pg_temp.staff(sales)::text, 'IMAGE-RIGHTS/1'
   FROM x_dpc_round;
 
-INSERT INTO design.design_review_round_design (round_id, draft_id, outcome, decided_at)
-SELECT r.id, m.draft_id, 'APPROVED', m.reviewed_at
+INSERT INTO design.design_review_round_design (round_id, draft_id, outcome, decided_at, sales_outcome,
+                                               sales_decided_at, sales_decided_by)
+SELECT r.id, m.draft_id, 'APPROVED', m.reviewed_at, 'FORWARDED', least(m.reviewed_at, r.submitted_at + interval '1 hour'),
+       pg_temp.staff(r.sales)
   FROM x_dpc_member m JOIN x_dpc_round r ON r.code = m.code;
 
 INSERT INTO design.design_project_event (id, project_id, actor_id, event, notes, version, created_at, created_by)
@@ -2742,8 +2902,8 @@ SELECT code, project_id, owner, pg_temp.sid('dpc:review-round:' || code || ':2')
  GROUP BY code, project_id, owner;
 
 INSERT INTO design.design_review_round (id, project_id, submitted_by, submitted_at, closed_at, version, created_at,
-                                        created_by)
-SELECT id, project_id, owner, at, NULL, 0, at, owner::text FROM x_dpc_round2;
+                                        created_by, image_rights_terms)
+SELECT id, project_id, owner, at, NULL, 0, at, owner::text, 'IMAGE-RIGHTS/1' FROM x_dpc_round2;
 
 UPDATE design.design_draft d
    SET status = 'PENDING_REVIEW', review_requested_at = r.at, version = 6, last_modified_at = r.at,
@@ -2751,8 +2911,12 @@ UPDATE design.design_draft d
   FROM x_dpc_draft x JOIN x_dpc_round2 r ON r.code = x.code
  WHERE d.id = x.id AND x.status = 'PENDING_REVIEW';
 
-INSERT INTO design.design_review_round_design (round_id, draft_id, outcome, decided_at)
-SELECT r.id, x.id, NULL, NULL FROM x_dpc_draft x JOIN x_dpc_round2 r ON r.code = x.code
+-- Sales forwarded both to the coordinator two hours later; the coordinator has not decided yet.
+INSERT INTO design.design_review_round_design (round_id, draft_id, outcome, decided_at, sales_outcome,
+                                               sales_decided_at, sales_decided_by)
+SELECT r.id, x.id, NULL, NULL, 'FORWARDED', r.at + interval '2 hours',
+       (SELECT pg_temp.staff(c.sales) FROM s_customer c WHERE c.code = x.code)
+  FROM x_dpc_draft x JOIN x_dpc_round2 r ON r.code = x.code
  WHERE x.status = 'PENDING_REVIEW';
 
 INSERT INTO design.design_decision (id, draft_id, artifact_id, actor_id, decision, notes, draft_version, version,
@@ -2972,6 +3136,7 @@ SET CONSTRAINTS ALL DEFERRED;
 -- Sent by the coordinator (as section 13): the slip, the order waiting for stock.
 UPDATE ordering.production_order p
    SET status = 'SENT', sent_at = pg_temp.at(o.s - 1, '16:00'), sent_by = pg_temp.staff('dieuphoi'),
+       workshop_name = (SELECT k.name FROM ordering.workshop k WHERE k.id = p.workshop_id),
        version = p.version + 1, last_modified_at = pg_temp.at(o.s - 1, '16:00'),
        last_modified_by = pg_temp.staff('dieuphoi')::text
   FROM x_ox_o o WHERE p.id = o.po_id AND o.role IN ('sample_wait', 'sample_reprint', 'sample_ok');
@@ -3024,12 +3189,21 @@ SELECT pg_temp.sid('ox:sample-round:' || o.key || ':1'), o.po_id, 1, NULL, NULL,
        pg_temp.at(o.s - 2, '09:00'), pg_temp.at(o.s - 2, '09:00')
   FROM x_ox_o o WHERE o.role IN ('sample_wait', 'sample_reprint', 'sample_ok');
 
+-- A round shows SKUs, each answered on its own (V20270305000100): round 1 every line of the production order, and
+-- every photo names the line it shows.
+INSERT INTO ordering.production_order_sample_round_line (sample_round_id, production_order_line_id)
+SELECT pg_temp.sid('ox:sample-round:' || o.key || ':1'), pl.id
+  FROM x_ox_o o JOIN ordering.production_order_line pl ON pl.production_order_id = o.po_id
+ WHERE o.role IN ('sample_wait', 'sample_reprint', 'sample_ok');
+
 INSERT INTO ordering.production_order_sample_media (id, sample_round_id, storage_key, file_name, content_type,
-                                                    size_bytes, uploaded_by, uploaded_at)
-SELECT pg_temp.sid('ox:sample-media:' || o.key || ':1:' || m.n), pg_temp.sid('ox:sample-round:' || o.key || ':1'),
-       'print-samples/showcase/' || o.po_code || '/vong-1-' || m.n || '.jpg', m.name, 'image/jpeg', m.size,
-       pg_temp.staff('dieuphoi'), pg_temp.at(o.s - 2, '09:00')
+                                                    size_bytes, uploaded_by, uploaded_at, production_order_line_id)
+SELECT pg_temp.sid('ox:sample-media:' || o.key || ':1:' || pl.id || ':' || m.n),
+       pg_temp.sid('ox:sample-round:' || o.key || ':1'),
+       'print-samples/showcase/' || o.po_code || '/' || lower(pl.sku) || '/vong-1-' || m.n || '.jpg', m.name,
+       'image/jpeg', m.size, pg_temp.staff('dieuphoi'), pg_temp.at(o.s - 2, '09:00'), pl.id
   FROM x_ox_o o
+  JOIN ordering.production_order_line pl ON pl.production_order_id = o.po_id
  CROSS JOIN (VALUES (1, 'mau-in-mat-truoc.jpg', 1843200), (2, 'mau-in-can-canh-logo.jpg', 2211840)) AS m (n, name, size)
  WHERE o.role IN ('sample_wait', 'sample_reprint', 'sample_ok');
 
@@ -3052,7 +3226,15 @@ UPDATE ordering.production_order_sample_round r
    SET physical_sample_sent_on = pg_temp.day(o.s - 2)
   FROM x_ox_o o WHERE r.id = pg_temp.sid('ox:sample-round:' || o.key || ':1') AND o.role = 'sample_wait';
 
--- The customer's answers, from their own portal login (13 BR-13).
+-- The customer's answers, from their own portal login (13 BR-13): each SKU, then the round they close.
+UPDATE ordering.production_order_sample_round_line rl
+   SET result = CASE o.role WHEN 'sample_ok' THEN 'APPROVED' ELSE 'REPRINT_REQUESTED' END,
+       customer_note = CASE WHEN o.role = 'sample_reprint' THEN 'Màu đỏ của logo nhạt hơn file đã duyệt, nhờ in lại đậm hơn.' END,
+       answered_by = pg_temp.sid('user:' || o.cust_user),
+       answered_at = pg_temp.at(o.s - 2, CASE o.role WHEN 'sample_ok' THEN '14:00' ELSE '11:00' END)
+  FROM x_ox_o o
+ WHERE rl.sample_round_id = pg_temp.sid('ox:sample-round:' || o.key || ':1') AND o.role IN ('sample_reprint', 'sample_ok');
+
 UPDATE ordering.production_order_sample_round r
    SET result = 'REPRINT_REQUESTED', customer_note = 'Màu đỏ của logo nhạt hơn file đã duyệt, nhờ in lại đậm hơn.',
        answered_by = pg_temp.sid('user:' || o.cust_user), answered_at = pg_temp.at(o.s - 2, '11:00')
@@ -3089,12 +3271,19 @@ SELECT pg_temp.sid('ox:sample-round:' || o.key || ':2'), o.po_id, 2, 'PRINT_DEFE
        pg_temp.at(o.s - 2, '16:30'), pg_temp.at(o.s - 2, '16:30')
   FROM x_ox_o o WHERE o.role = 'sample_reprint';
 
+INSERT INTO ordering.production_order_sample_round_line (sample_round_id, production_order_line_id)
+SELECT pg_temp.sid('ox:sample-round:' || o.key || ':2'), pl.id
+  FROM x_ox_o o JOIN ordering.production_order_line pl ON pl.production_order_id = o.po_id
+ WHERE o.role = 'sample_reprint';
+
 INSERT INTO ordering.production_order_sample_media (id, sample_round_id, storage_key, file_name, content_type,
-                                                    size_bytes, uploaded_by, uploaded_at)
-SELECT pg_temp.sid('ox:sample-media:' || o.key || ':2:' || m.n), pg_temp.sid('ox:sample-round:' || o.key || ':2'),
-       'print-samples/showcase/' || o.po_code || '/vong-2-' || m.n || m.ext, m.name, m.type, m.size,
-       pg_temp.staff('dieuphoi'), pg_temp.at(o.s - 2, '16:30')
+                                                    size_bytes, uploaded_by, uploaded_at, production_order_line_id)
+SELECT pg_temp.sid('ox:sample-media:' || o.key || ':2:' || pl.id || ':' || m.n),
+       pg_temp.sid('ox:sample-round:' || o.key || ':2'),
+       'print-samples/showcase/' || o.po_code || '/' || lower(pl.sku) || '/vong-2-' || m.n || m.ext, m.name, m.type,
+       m.size, pg_temp.staff('dieuphoi'), pg_temp.at(o.s - 2, '16:30'), pl.id
   FROM x_ox_o o
+  JOIN ordering.production_order_line pl ON pl.production_order_id = o.po_id
  CROSS JOIN (VALUES (1, '.jpg', 'mau-in-lai-mat-truoc.jpg', 'image/jpeg', 1966080),
                     (2, '.mp4', 'mau-in-lai-xoay-360.mp4', 'video/mp4', 9437184)) AS m (n, ext, name, type, size)
  WHERE o.role = 'sample_reprint';
@@ -3246,9 +3435,9 @@ SET CONSTRAINTS ALL DEFERRED;
 -- ---------------------------------------------------------------------------------------------
 -- 6. Delivery windows moved (17 BR-28; DeliveryBatchService.changeWindow): a later window, the customer's written
 --    consent attached; a draft production order of the batch follows the new start (ProductionOrder.followWindow).
---    atrisk_window: the producer reported printing late first (section 7), so Sales moved the window (SELLER_DELAY).
+--    atrisk_window: the workshop reported printing late first (section 7), so Sales moved the window (SELLER_DELAY).
 -- ---------------------------------------------------------------------------------------------
--- The producer moves its expected completion past the need-by day (ProductionOrder.expectCompletion): AT_RISK.
+-- The workshop moves its expected completion past the need-by day (ProductionOrder.expectCompletion): AT_RISK.
 CREATE TEMP TABLE x_ox_expect ON COMMIT DROP AS
 SELECT o.key, o.id, o.po_id, x.n, p.need_by_date + x.late AS expected, pg_temp.at(x.days, x.hhmi) AS at
   FROM x_ox_o o JOIN ordering.production_order p ON p.id = o.po_id
@@ -3269,7 +3458,7 @@ SELECT pg_temp.sid('ox:delay-alert:' || x.key), 'AT_RISK', x.po_id, NULL, x.id, 
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
 
--- atrisk_closed: the producer caught up three days later; the alert closed itself.
+-- atrisk_closed: the workshop caught up three days later; the alert closed itself.
 UPDATE ordering.production_order p
    SET expected_completion_date = x.expected, version = p.version + 1, last_modified_at = x.at,
        last_modified_by = pg_temp.staff('dieuphoi')::text
@@ -3279,7 +3468,7 @@ UPDATE ordering.delay_alert a
    SET closed_at = x.at + interval '2 seconds'
   FROM x_ox_expect x WHERE a.id = pg_temp.sid('ox:delay-alert:' || x.key) AND x.n = 2;
 
--- Two delivered orders' producers once reported a late day and caught up before printing ended: closed long ago.
+-- Two delivered orders' workshops once reported a late day and caught up before printing ended: closed long ago.
 INSERT INTO ordering.delay_alert (id, type, production_order_id, delivery_batch_id, sales_order_id, opened_at, closed_at)
 SELECT pg_temp.sid('ox:delay-alert:' || o.key), 'AT_RISK', o.po_id, NULL, o.id, pg_temp.at(o.s - 6, '10:00'),
        pg_temp.at(o.s - 10, '15:00')
@@ -4822,20 +5011,17 @@ UPDATE ordering.order_shipment s
        last_modified_at = a.applied_at, last_modified_by = pg_temp.staff(a.mgr)::text
   FROM x_dlf_applied a WHERE s.id = a.shipment_id;
 
+-- A failed delivery is no order status (P9, V20270402001000): the order stays SHIPPED; only a delivery moves it.
 UPDATE ordering.customer_order co
-   SET status = CASE a.role WHEN 'DELIVERED' THEN 'DELIVERED' ELSE 'DELIVERY_FAILED' END,
-       delivered_at = CASE a.role WHEN 'DELIVERED' THEN a.reported_at END,
-       delivery_failure_reason = CASE WHEN a.role <> 'DELIVERED' THEN a.file_reason END, version = 12,
-       last_modified_at = a.applied_at, last_modified_by = pg_temp.staff(a.mgr)::text
-  FROM x_dlf_applied a WHERE co.id = a.order_id;
+   SET status = 'DELIVERED', delivered_at = a.reported_at, version = 12, last_modified_at = a.applied_at,
+       last_modified_by = pg_temp.staff(a.mgr)::text
+  FROM x_dlf_applied a WHERE co.id = a.order_id AND a.role = 'DELIVERED';
 
 INSERT INTO ordering.order_status_history (id, order_id, from_status, to_status, reason, actor_id, occurred_at,
                                            created_at, created_by)
-SELECT pg_temp.sid('dlf:order-history:' || a.key || ':typed'), a.order_id, 'SHIPPED',
-       CASE a.role WHEN 'DELIVERED' THEN 'DELIVERED' ELSE 'DELIVERY_FAILED' END,
-       CASE WHEN a.role <> 'DELIVERED' THEN a.file_reason END, pg_temp.staff(a.mgr), a.reported_at, a.applied_at,
-       pg_temp.staff(a.mgr)::text
-  FROM x_dlf_applied a;
+SELECT pg_temp.sid('dlf:order-history:' || a.key || ':typed'), a.order_id, 'SHIPPED', 'DELIVERED', NULL,
+       pg_temp.staff(a.mgr), a.reported_at, a.applied_at, pg_temp.staff(a.mgr)::text
+  FROM x_dlf_applied a WHERE a.role = 'DELIVERED';
 
 -- Delivered: what the order pays after delivery is due from that day (as section 19).
 UPDATE payment.installment i
@@ -4878,18 +5064,15 @@ UPDATE ordering.order_shipment s
        last_modified_by = pg_temp.staff(r.mgr)::text
   FROM x_dlf_reason r WHERE s.id = r.shipment_id;
 
-UPDATE ordering.customer_order co
-   SET delivery_failure_reason = r.to_reason, version = 13, last_modified_at = r.at,
-       last_modified_by = pg_temp.staff(r.mgr)::text
-  FROM x_dlf_reason r WHERE co.id = r.order_id;
-
 -- (c) The third one was delivered after all: the driver came back at 15:40 and the customer signed for every carton.
 INSERT INTO fulfillment.delivery_outcome_correction (id, shipment_id, from_status, to_status, failure_reason,
                                                      failure_note, reason, corrected_by, corrected_at, version,
-                                                     created_at, created_by)
+                                                     created_at, created_by, received_before, received_after)
 SELECT pg_temp.sid('dlf:outcome-correction:' || a.key), a.shipment_id, 'DELIVERY_FAILED', 'DELIVERED', NULL, NULL,
        'Hãng báo nhầm: tài xế quay lại giao lúc 15:40, khách đã ký biên bản nhận đủ ' || a.cartons || ' thùng',
-       pg_temp.staff(a.mgr), pg_temp.at(1, '19:00'), 0, pg_temp.at(1, '19:00'), pg_temp.staff(a.mgr)::text
+       pg_temp.staff(a.mgr), pg_temp.at(1, '19:00'), 0, pg_temp.at(1, '19:00'), pg_temp.staff(a.mgr)::text,
+       -- the cartons the customer took (V20270331000700): none before, every one after
+       0, a.cartons
   FROM x_dlf_applied a WHERE a.role = 'CORRECTED';
 
 -- Decision 2026-12-04: the correction comes with its evidence - the delivery note the customer signed at 15:40.
@@ -4924,7 +5107,7 @@ UPDATE ordering.customer_order co
 
 INSERT INTO ordering.order_status_history (id, order_id, from_status, to_status, reason, actor_id, occurred_at,
                                            created_at, created_by)
-SELECT pg_temp.sid('dlf:order-history:' || a.key || ':corrected'), a.order_id, 'DELIVERY_FAILED', 'DELIVERED', NULL,
+SELECT pg_temp.sid('dlf:order-history:' || a.key || ':corrected'), a.order_id, 'SHIPPED', 'DELIVERED', NULL,
        pg_temp.staff(a.mgr), pg_temp.at(1, '15:40'), pg_temp.at(1, '19:00'), pg_temp.staff(a.mgr)::text
   FROM x_dlf_applied a WHERE a.role = 'CORRECTED';
 
@@ -4987,7 +5170,7 @@ UPDATE ordering.customer_order co
 
 INSERT INTO ordering.order_status_history (id, order_id, from_status, to_status, reason, actor_id, occurred_at,
                                            created_at, created_by)
-SELECT pg_temp.sid('dlf:order-history:' || r.key || ':returned'), r.order_id, 'DELIVERY_FAILED', 'RETURNED',
+SELECT pg_temp.sid('dlf:order-history:' || r.key || ':returned'), r.order_id, 'SHIPPED', 'RETURNED',
        'RETURNED_REFUSED', pg_temp.staff(r.mgr), r.back_at, r.back_at, pg_temp.staff(r.mgr)::text
   FROM x_dlf_ret r;
 
@@ -5071,9 +5254,10 @@ SELECT c.key, c.n, c.lpn, c.sku, c.upc, c.package_id, r.po_code AS lot_number, r
 
 INSERT INTO procurement.goods_receipt_return_cartons (id, receipt_id, stock_package_id, lpn, sku, lot_number, quantity,
                                                       condition_note, scanned_by, version, created_at, created_by,
-                                                      counted_qty)
+                                                      counted_qty, source)
 SELECT pg_temp.sid('dlf:return-carton:' || c.key || ':' || c.n), c.receipt_id, c.package_id, c.lpn, c.sku,
-       c.lot_number, c.upc, c.condition, pg_temp.staff(c.kho), 0, c.scanned_at, pg_temp.staff(c.kho)::text, c.upc
+       c.lot_number, c.upc, c.condition, pg_temp.staff(c.kho), 0, c.scanned_at, pg_temp.staff(c.kho)::text, c.upc,
+       'FAILED_SHIPMENT'
   FROM x_dlf_carton c;
 
 -- (the application commits here: the deferred checks run on what this step leaves)
@@ -5878,6 +6062,17 @@ SELECT pg_temp.sid('ret:history:' || r.key || ':7'), r.rid, 'SETTLEMENT_PENDING'
 -- (the application commits here: the deferred checks run on what this step leaves)
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
+
+-- What each settlement left refundable is a sum owed to the customer (P8, V20270402000300: payment.customer_payable),
+-- written by the settlement in the same transaction; no customer chose a credit, so each is paid back as a refund.
+-- Written here for every settlement above (the shipment brought back in 50.3 and the returns of 60.9).
+INSERT INTO payment.customer_payable (id, order_id, customer_id, order_number, currency, source_kind, settlement_id,
+                                      amount, created_at, created_by)
+SELECT pg_temp.sid('payable:' || s.id), s.order_id, s.customer_id, s.order_number, s.currency, 'SETTLEMENT', s.id,
+       s.refundable_amount, s.settled_at, s.created_by
+  FROM payment.order_settlement s
+ WHERE s.refundable_amount > 0
+   AND NOT EXISTS (SELECT 1 FROM payment.customer_payable p WHERE p.settlement_id = s.id);
 
 -- ---- 60.10 The accountant records the transfer the bank made (15 §4.5 step 16). On O199 the first record was typed
 --      with a digit missing: voided with a reason the next morning and recorded again with the right amount.
@@ -7015,7 +7210,7 @@ INSERT INTO x_cna_tpl (key, stage, dmin, dmax, smin, smax, k, ctx, opener, ancho
     ('R2', 'PENDING_CONTRACT', NULL, NULL, -2, 2, 1, 'ORDER', 'C', 'C', 0, '14:00', 'Điều khoản hợp đồng {HD}'),
     ('R3', 'IN_PRODUCTION', NULL, NULL, 11, 13, 1, 'ORDER', 'C', 'X', 6, '09:15', 'Tiến độ in đơn {SO}'),
     ('R4', 'DELIVERED', 30, 60, NULL, NULL, 4, NULL, 'A', 'X', 10, '15:00', 'Ly in hình Tết'),
-    ('O1', 'Q_SENT', NULL, NULL, -6, -6, 1, 'QUOTE', 'C', 'Q', 0, '14:20', 'Thời hạn báo giá {QT}'),
+    ('O1', 'Q_SENT', NULL, NULL, -6, -1, 1, 'QUOTE', 'C', 'Q', 0, '14:20', 'Thời hạn báo giá {QT}'),
     ('O2', 'PARTIAL', NULL, NULL, NULL, NULL, 1, 'ORDER', 'C', 'X', 1, '09:40', 'Giao trước phần hàng đã về'),
     ('O3', 'PENDING_PAYMENT', NULL, NULL, 4, 12, 1, 'ORDER', 'A', 'X', 2, '10:00', 'Đặt cọc hợp đồng {HD}'),
     ('O4', 'IN_PRODUCTION', NULL, NULL, 9, 13, 2, 'ORDER', 'C', 'X', 5, '16:00', 'Trễ tiến độ in đơn {SO}'),
@@ -7040,7 +7235,9 @@ BEGIN
                   FROM h_order o
                  WHERE o.stage = t.stage AND (t.dmin IS NULL OR o.d BETWEEN t.dmin AND t.dmax)
                    AND (t.smin IS NULL OR o.s BETWEEN t.smin AND t.smax)
-                   AND o.key NOT IN (SELECT okey FROM x_cna_conv)) p
+                   -- one conversation per customer: a customer has one open thread per project and one general one
+                   -- (V20270301000800), and the application finds that thread again rather than opening another
+                   AND o.cust NOT IN (SELECT h.cust FROM x_cna_conv x JOIN h_order h ON h.key = x.okey)) p
          WHERE p.rn = t.k;
     END LOOP;
 END $$;
@@ -7330,13 +7527,17 @@ BEGIN
         v_fr_due := pg_temp.cna_bplus(c.open_at, 15);
         v_res_due := pg_temp.cna_bplus(c.open_at, 2 * 570);
 
+        -- A conversation about a quote or an order is that project's thread (BE design "bao gia du an" §7.0): every
+        -- quote here is drawn up for the customer's default project; one about nothing is the general thread.
         INSERT INTO chat.conversation (id, customer_id, order_id, subject, status, assigned_agent_id, version,
                                        created_at, created_by, opened_by_type, opened_by, assigned_at,
-                                       status_changed_at, first_response_due_at, resolution_due_at, last_message_seq)
+                                       status_changed_at, first_response_due_at, resolution_due_at, last_message_seq,
+                                       project_id, general)
         SELECT c.id, c.customer_id, CASE WHEN c.ctx = 'ORDER' THEN c.order_id END,
                (SELECT string_agg(coalesce(c.vars ->> m[1], m[1]), '') FROM regexp_matches(c.subject, '(\{[A-Z]+\}|[^{]+)', 'g') m),
                v_status, v_agent, 0, c.open_at, v_opener_name, v_opener_type, v_opener, v_assigned_at, c.open_at,
-               v_fr_due, v_res_due, 0;
+               v_fr_due, v_res_due, 0,
+               CASE WHEN c.ctx IS NOT NULL THEN pg_temp.sid('design-project:' || c.customer_id) END, c.ctx IS NULL;
         v_ev := v_ev + 1;
         PERFORM pg_temp.cna_event(c.id, v_ev, 'OPENED', v_opener_type, v_opener, c.open_at, NULL, NULL, NULL, NULL,
                                   NULL, NULL, NULL, v_opener_name);
@@ -7508,6 +7709,25 @@ BEGIN
 
             ELSIF s.kind = 'STATUS' THEN
                 v_status := s.body;
+                -- Waiting on another team names the colleague asked (V20270210000200, InternalRequestService): the
+                -- warehouse manager, or the accountant for money; leaving the wait, that colleague has answered, as
+                -- the internal note just before says.
+                IF v_status = 'WAITING_ON_INTERNAL' THEN
+                    INSERT INTO chat.internal_request (id, conversation_id, asked_by, assignee_id, context_id, question,
+                                                       status, asked_at, version, created_at, created_by)
+                    VALUES (pg_temp.sid('cna:internal-request:' || c.key || ':' || s.n), c.id, v_by,
+                            CASE WHEN s.reason ILIKE '%kế toán%' THEN pg_temp.staff('ketoan') ELSE pg_temp.staff(c.mgr) END,
+                            v_ctx, s.reason, 'OPEN', v_at, 0, v_at, v_by_name);
+                ELSIF v_from = 'WAITING_ON_INTERNAL' THEN
+                    UPDATE chat.internal_request r
+                       SET status = 'ANSWERED', answered_by = r.assignee_id, answered_at = v_at - INTERVAL '1 minute',
+                           answer = (SELECT m.body FROM chat.message m
+                                      WHERE m.conversation_id = c.id AND m.kind = 'INTERNAL_NOTE'
+                                      ORDER BY m.seq DESC LIMIT 1),
+                           version = r.version + 1, last_modified_at = v_at - INTERVAL '1 minute',
+                           last_modified_by = (SELECT u.username FROM identity.app_user u WHERE u.id = r.assignee_id)
+                     WHERE r.conversation_id = c.id AND r.status = 'OPEN';
+                END IF;
                 IF v_status = 'ESCALATED' THEN v_esc := s.reason; END IF;
                 IF v_status = 'RESOLVED' THEN
                     v_resolved_at := v_at; v_resolved_by := v_by; v_reopen := v_at + INTERVAL '14 days';
@@ -7761,11 +7981,7 @@ UPDATE notification.user_notification
 CREATE TEMP TABLE x_cna_mail (ref TEXT, template TEXT, recipient TEXT, at TIMESTAMPTZ, retried BOOLEAN,
                               failure TEXT) ON COMMIT DROP;
 
-INSERT INTO x_cna_mail
-SELECT 'production-order:' || p.id || ':sent', 'production_order_sent', pr.email, p.sent_at + INTERVAL '4 seconds',
-       pg_temp.rnd('cna:mail-retry:po:' || o.key) < 0.08, 'MAIL_SEND_FAILED'
-  FROM h_sent o JOIN ordering.production_order p ON p.id = o.po_id JOIN ordering.producer pr ON pr.id = p.producer_id;
-
+-- Nothing of a production order leaves the system any more (V20270422000300): no mail to a producer.
 -- OrderPlaced is published when the contract is signed (Order.contractSigned).
 INSERT INTO x_cna_mail
 SELECT 'customer-mail:order.placed:' || o.id, 'order.placed', cu.email, co.contract_signed_at + INTERVAL '3 seconds',
@@ -8234,6 +8450,279 @@ SELECT pg_temp.sid('lead-history:' || l.code || ':' || h.step), l.id, h.from_sta
         pg_temp.at(1, '07:50'), 'RESUBMITTED', l.code = 'L03'))
     AS h (step, from_status, to_status, from_user, to_user, note, by, at, kind, applies)
  WHERE h.applies;
+
+-- (the application commits here: the deferred checks run on what this step leaves)
+SET CONSTRAINTS ALL IMMEDIATE;
+SET CONSTRAINTS ALL DEFERRED;
+
+-- ---------------------------------------------------------------------------------------------
+-- 110. What the features added after 2026-12-04 read (2026-12-23): the company's own trucks and drivers, the people
+--      to call at each customer, and pricing requests waiting at every step of the new quote flow.
+-- ---------------------------------------------------------------------------------------------
+-- 110.1 The fleet (09 BR-48, XR-1, V20270327000100): a load plan takes the AVAILABLE trucks of its warehouse, so each
+--       warehouse has its own - two light trucks, three 2.5 t, two 5 t and one 8 t, one of the 2.5 t in the workshop.
+--       Plates are made up (61C-... Bình Dương, 29C-... Hà Nội). Each with its CREATED log entry.
+CREATE TEMP TABLE x_fleet ON COMMIT DROP AS
+SELECT w.prefix, wh.id AS warehouse_id, t.id AS type_id, t.code AS type_code, n,
+       row_number() OVER (PARTITION BY w.prefix ORDER BY t.code, n) AS k, w.manager
+  FROM s_wh w
+  JOIN warehouse.warehouse wh ON wh.prefix = w.prefix
+  JOIN (VALUES ('TRUCK-1T25', 2), ('TRUCK-2T5', 3), ('TRUCK-5T', 2), ('TRUCK-8T', 1)) AS f (code, cnt) ON TRUE
+  JOIN fulfillment.vehicle_type t ON t.code = f.code
+ CROSS JOIN LATERAL generate_series(1, f.cnt) n;
+
+INSERT INTO fulfillment.vehicle (id, plate, plate_key, vehicle_type_id, warehouse_id, status, note, version,
+                                 created_at, created_by)
+SELECT pg_temp.sid('vehicle:' || prefix || ':' || k),
+       CASE prefix WHEN 'BDG' THEN '61C-' ELSE '29C-' END || (204 + k * 37) || '.' || lpad((k * 13 % 100)::text, 2, '0'),
+       CASE prefix WHEN 'BDG' THEN '61C' ELSE '29C' END || (204 + k * 37) || lpad((k * 13 % 100)::text, 2, '0'),
+       type_id, warehouse_id,
+       CASE WHEN type_code = 'TRUCK-2T5' AND n = 3 THEN 'MAINTENANCE' ELSE 'AVAILABLE' END,
+       CASE WHEN type_code = 'TRUCK-2T5' AND n = 3 THEN 'Bảo dưỡng định kỳ 20.000 km, dự kiến xong cuối tuần' END,
+       0, pg_temp.at(150, '09:00'), pg_temp.staff(manager)::text
+  FROM x_fleet;
+
+INSERT INTO fulfillment.vehicle_change (id, vehicle_id, kind, plate, vehicle_type_id, warehouse_id, status, note,
+                                        version, created_at, created_by)
+SELECT pg_temp.sid('vehicle-change:' || v.id), v.id, 'CREATED', v.plate, v.vehicle_type_id, v.warehouse_id,
+       'AVAILABLE', NULL, 0, v.created_at, v.created_by
+  FROM fulfillment.vehicle v JOIN x_fleet f ON v.id = pg_temp.sid('vehicle:' || f.prefix || ':' || f.k);
+
+-- 110.2 Drivers (V20270328000100): two accounts of the role DRIVER per warehouse, assigned to it, each with a profile.
+CREATE TEMP TABLE x_driver ON COMMIT DROP AS
+SELECT w.prefix, wh.id AS warehouse_id, d.n, 'taixe.' || lower(w.prefix) || d.n AS username, d.full_name, d.license,
+       d.phone, w.manager
+  FROM s_wh w JOIN warehouse.warehouse wh ON wh.prefix = w.prefix
+  JOIN (VALUES ('BDG', 1, 'Nguyễn Văn Tài', 'C', '0912450101'), ('BDG', 2, 'Lê Hoàng Phúc', 'C1', '0912450102'),
+               ('HNI', 1, 'Trần Văn Lái', 'C', '0912450201'), ('HNI', 2, 'Phạm Quốc Đạt', 'C1', '0912450202'))
+       AS d (prefix, n, full_name, license, phone) ON d.prefix = w.prefix;
+
+INSERT INTO identity.app_user (id, username, email, password_hash, full_name, status, version, created_at, created_by)
+SELECT pg_temp.sid('user:' || username), username, username || '@stockflow.io.vn', pg_temp.pw(), full_name, 'ACTIVE', 0,
+       pg_temp.at(150, '08:30'), 'admin'
+  FROM x_driver;
+
+INSERT INTO identity.user_role (id, user_id, role_id, version, created_at, created_by)
+SELECT pg_temp.sid('user-role:' || d.username), pg_temp.sid('user:' || d.username), r.id, 0, pg_temp.at(150, '08:30'),
+       'admin'
+  FROM x_driver d JOIN identity.app_role r ON r.code = 'DRIVER';
+
+INSERT INTO identity.user_warehouse (id, user_id, warehouse_id, version, created_at, created_by)
+SELECT pg_temp.sid('user-warehouse:' || username), pg_temp.sid('user:' || username), warehouse_id, 0,
+       pg_temp.at(150, '08:30'), 'admin'
+  FROM x_driver;
+
+INSERT INTO fulfillment.driver_profile (id, user_id, warehouse_id, license_class, phone, status, note, version,
+                                        created_at, created_by)
+SELECT pg_temp.sid('driver-profile:' || username), pg_temp.sid('user:' || username), warehouse_id, license, phone,
+       'ACTIVE', NULL, 0, pg_temp.at(150, '09:00'), pg_temp.staff(manager)::text
+  FROM x_driver;
+
+INSERT INTO fulfillment.driver_profile_change (id, driver_profile_id, kind, warehouse_id, license_class, phone, status,
+                                               note, version, created_at, created_by)
+SELECT pg_temp.sid('driver-profile-change:' || p.id), p.id, 'CREATED', p.warehouse_id, p.license_class, p.phone,
+       p.status, p.note, 0, p.created_at, p.created_by
+  FROM fulfillment.driver_profile p JOIN x_driver d ON p.id = pg_temp.sid('driver-profile:' || d.username);
+
+-- 110.3 Contacts (V20270422000202): the person Sales deal with first, the primary, and for every other customer the
+--       accountant who handles the transfers.
+INSERT INTO customer.customer_contact (id, customer_id, full_name, job_title, phone, email, note, is_primary, version,
+                                       created_at, created_by)
+SELECT pg_temp.sid('contact:' || c.code || ':1'), c.id, c.contact, 'Giám đốc', c.phone, c.email, NULL, TRUE, 0,
+       pg_temp.at(c.since, '09:30'), pg_temp.staff(c.sales)::text
+  FROM s_customer c
+UNION ALL
+SELECT pg_temp.sid('contact:' || c.code || ':2'), c.id,
+       (ARRAY['Nguyễn Thị Hạnh', 'Võ Thị Thu', 'Đặng Minh Châu', 'Bùi Thị Lan'])[1 + c.idx % 4], 'Kế toán',
+       '0908' || lpad((c.idx * 7919 % 1000000)::text, 6, '0'), 'ketoan.' || lower(c.code) || '@khachhang.example',
+       'Liên hệ khi đối soát công nợ và nhận hoá đơn', FALSE, 0, pg_temp.at(c.since - 3, '10:00'),
+       pg_temp.staff(c.sales)::text
+  FROM s_customer c WHERE c.idx % 2 = 0;
+
+-- 110.4 Pricing requests waiting at each step (kltn-docs 14 as changed 18/12), for the coordinator's, the
+--       Accountant's, Sales' and the Sales Manager's queues; written by the same steps as section 9. Deadlines count
+--       from the load, so none is overdue on the first day.
+CREATE TEMP TABLE x_prq ON COMMIT DROP AS
+SELECT p.n, c.code AS cust, c.id AS customer_id, c.username AS cust_user, c.sales, p.stage, p.batches, p.note,
+       pg_temp.sid('prq:request:' || p.n) AS rid, pg_temp.sid('prq:project-request:' || p.n) AS dq,
+       pg_temp.sid('prq:quote:' || p.n) AS qid,
+       pg_temp.day(-20 - p.n) AS first_day,
+       -- the project its designs are in now: some moved to a named project in dpc.5
+       (SELECT d.project_id FROM s_sku k JOIN design.design_draft d ON d.id = pg_temp.sid('design:' || k.sku)
+         WHERE k.cust = c.code ORDER BY k.sku LIMIT 1) AS project_id
+  FROM (VALUES (1, 3, 'AWAITING_ROUTE', 2, 'Khách muốn nhận trước Tết, chia hai đợt.'),
+               (2, 8, 'AWAITING_ROUTE', 1, NULL),
+               (3, 5, 'AWAITING_COST', 1, 'Mẫu như đơn trước, khách tăng số lượng.'),
+               (4, 12, 'AWAITING_COST', 2, 'Hai mẫu giao cùng chuyến mỗi đợt.'),
+               (5, 2, 'COSTED', 1, NULL),
+               (6, 9, 'RETURNED', 1, 'Khách hỏi thêm cho cửa hàng mới.'),
+               (7, 4, 'REVIEW', 1, 'Khách mở thêm chi nhánh, xin giá ưu đãi.'))
+       AS p (n, cust_idx, stage, batches, note)
+  JOIN s_customer c ON c.idx = p.cust_idx;
+
+-- The lines: the customer's first one or two SKUs, cartons per batch.
+CREATE TEMP TABLE x_prq_line ON COMMIT DROP AS
+SELECT r.n, row_number() OVER (PARTITION BY r.n ORDER BY k.sku)::int AS ln, k.sku, k.price,
+       pg_temp.sid('variant:' || k.sku) AS customer_sku_id, pg_temp.sid('snapshot:' || k.sku) AS snapshot_id,
+       pg_temp.sid('design:' || k.sku) AS draft_id, pg_temp.sid('unit:' || k.variant_sku) AS unit_id, k.units AS upc,
+       ARRAY(SELECT 12 + pg_temp.pick('prq:cartons:' || r.n || ':' || k.sku || ':' || b, 0, 16)
+               FROM generate_series(1, r.batches) b) AS batch_cartons
+  FROM x_prq r JOIN s_sku k ON k.cust = r.cust
+ WHERE k.sku IN (SELECT k2.sku FROM s_sku k2 JOIN design.design_draft d ON d.id = pg_temp.sid('design:' || k2.sku)
+                  WHERE k2.cust = r.cust AND d.project_id = r.project_id
+                  ORDER BY k2.sku LIMIT CASE WHEN r.n = 4 THEN 2 ELSE 1 END);
+ALTER TABLE x_prq_line ADD COLUMN cartons INTEGER;
+UPDATE x_prq_line SET cartons = (SELECT sum(b) FROM unnest(batch_cartons) b);
+
+INSERT INTO design.design_project_quote_request (id, project_id, requested_by, desired_delivery_date, version,
+                                                  created_at, created_by, status, delivery_address_id, address_key,
+                                                  desired_delivery_dates, desired_batch_count, closed_at, closed_by,
+                                                  last_modified_at, last_modified_by)
+SELECT r.dq, r.project_id, pg_temp.sid('user:' || r.cust_user), r.first_day, 1,
+       pg_temp.at(2, '15:00'), pg_temp.sid('user:' || r.cust_user)::text, 'CLOSED',
+       pg_temp.sid('address:' || r.cust || ':SHIPPING'), pg_temp.sid('address:' || r.cust || ':SHIPPING'),
+       ARRAY(SELECT r.first_day + 14 * (b - 1) FROM generate_series(1, r.batches) b), r.batches,
+       pg_temp.at(1, '09:00'), pg_temp.staff(r.sales), pg_temp.at(1, '09:00'), pg_temp.staff(r.sales)::text
+  FROM x_prq r;
+
+INSERT INTO design.design_project_quote_request_line (request_id, draft_id, cartons)
+SELECT r.dq, l.draft_id, l.cartons FROM x_prq_line l JOIN x_prq r ON r.n = l.n;
+
+INSERT INTO ordering.pricing_request (id, request_number, revision_no, root_id, customer_id, project_id, source,
+                                      source_quote_request_id, status, batch_count, requested_delivery_date,
+                                      delivery_dates, delivery_address_id, delivery_recipient_name, delivery_phone,
+                                      delivery_line1, delivery_ward_code, delivery_ward_name, delivery_province_code,
+                                      delivery_province_name, delivery_country_code, sales_note, confirmed_by,
+                                      confirmed_at, route_due_at, version, created_at, created_by)
+SELECT r.rid, 'YCG-' || pg_temp.ymd(1) || '-' || (7900 + r.n), 1, r.rid, r.customer_id, r.project_id, 'QUOTE_REQUEST', r.dq, 'AWAITING_ROUTE', r.batches, r.first_day,
+       ARRAY(SELECT r.first_day + 14 * (b - 1) FROM generate_series(1, r.batches) b),
+       pg_temp.sid('address:' || r.cust || ':SHIPPING'), c.contact, c.phone, c.line1, c.ward_code, c.ward,
+       c.province_code, c.province, 'VN', r.note, pg_temp.staff(r.sales), pg_temp.at(1, '09:00'),
+       CASE WHEN r.stage = 'AWAITING_ROUTE' THEN now() + interval '6 hours' ELSE pg_temp.at(1, '17:00') END, 0,
+       pg_temp.at(1, '09:00'), pg_temp.staff(r.sales)::text
+  FROM x_prq r JOIN s_customer c ON c.code = r.cust;
+
+INSERT INTO ordering.pricing_request_line (id, pricing_request_id, line_no, customer_sku_id, sku, design_snapshot_id,
+                                           design_id, uom_conversion_id, units_per_carton, cartons, batch_cartons)
+SELECT pg_temp.sid('prq:request-line:' || l.n || ':' || l.ln), r.rid, l.ln, l.customer_sku_id, l.sku, l.snapshot_id,
+       l.draft_id, l.unit_id, l.upc, l.cartons, l.batch_cartons
+  FROM x_prq_line l JOIN x_prq r ON r.n = l.n;
+
+UPDATE ordering.pricing_request p
+   SET status = 'AWAITING_COST', feasibility_confirmed_at = pg_temp.at(1, '14:00'),
+       feasibility_confirmed_by = pg_temp.staff('dieuphoi'),
+       feasibility_note = CASE r.n WHEN 4 THEN 'Hai mẫu in được cùng tuần, kịp đợt 1.' END,
+       fingerprint = encode(sha256(convert_to(
+           'v2' || E'\n' || 'batches=' || p.batch_count || E'\n'
+           || 'address=' || pg_temp.addr_norm(p.delivery_line1) || '|' || pg_temp.addr_norm(p.delivery_line2) || '|'
+           || pg_temp.addr_norm(p.delivery_ward_code) || '|' || pg_temp.addr_norm(p.delivery_province_code) || '|'
+           || pg_temp.addr_norm(p.delivery_country_code) || E'\n'
+           || (SELECT string_agg('line=' || l.sku || '|' || l.cartons || '|' || array_to_string(l.batch_cartons, ',')
+                                 || E'\n', '' ORDER BY l.sku COLLATE "C")
+                 FROM ordering.pricing_request_line l WHERE l.pricing_request_id = p.id), 'UTF8')), 'hex'),
+       cost_due_at = CASE WHEN r.stage = 'AWAITING_COST' THEN now() + interval '1 day' ELSE pg_temp.at(0, '09:00') END,
+       version = 1, last_modified_at = pg_temp.at(1, '14:00'), last_modified_by = pg_temp.staff('dieuphoi')::text
+  FROM x_prq r WHERE p.id = r.rid AND r.stage <> 'AWAITING_ROUTE';
+
+-- Returned from costing: the Accountant needs what the workshop needs to price it.
+UPDATE ordering.pricing_request p
+   SET status = 'RETURNED', returned_at = pg_temp.at(1, '16:00'), returned_by = pg_temp.staff('ketoan'),
+       returned_from = 'COSTING',
+       return_reason = 'Thiếu kích thước thùng của đơn này, xưởng cần để báo giá; Sale bổ sung giúp.', version = 2,
+       last_modified_at = pg_temp.at(1, '16:00'), last_modified_by = pg_temp.staff('ketoan')::text
+  FROM x_prq r WHERE p.id = r.rid AND r.stage = 'RETURNED';
+
+-- Costed this morning: base costs 70-80% of the customer's price; the one Sales price below its floor costs 95%.
+UPDATE ordering.pricing_request p
+   SET status = 'COSTED', costed_at = pg_temp.at(0, '08:30'), costed_by = pg_temp.staff('ketoan'), version = 2,
+       last_modified_at = pg_temp.at(0, '08:30'), last_modified_by = pg_temp.staff('ketoan')::text
+  FROM x_prq r WHERE p.id = r.rid AND r.stage IN ('COSTED', 'REVIEW');
+
+INSERT INTO ordering.sku_cost_sheet (id, customer_sku_id, sku, customer_id, status, valid_from, valid_until, origin,
+                                     entered_by, entered_at, note, version, created_at, created_by, pricing_request_id)
+SELECT pg_temp.sid('prq:sheet:' || l.n || ':' || l.ln), l.customer_sku_id, l.sku, r.customer_id, 'ACTIVE',
+       pg_temp.day(0), pg_temp.day(0) + 30, 'ENTERED', pg_temp.staff('ketoan'), pg_temp.at(0, '08:30'),
+       'Giá vốn cơ sở theo báo giá xưởng, gồm in và giao', 0, pg_temp.at(0, '08:30'), pg_temp.staff('ketoan')::text,
+       r.rid
+  FROM x_prq_line l JOIN x_prq r ON r.n = l.n WHERE r.stage IN ('COSTED', 'REVIEW');
+
+INSERT INTO ordering.sku_cost_break (cost_sheet_id, min_cartons, unit_cost)
+SELECT pg_temp.sid('prq:sheet:' || l.n || ':' || l.ln), 1,
+       floor(l.price * CASE WHEN r.stage = 'REVIEW' THEN 0.95 ELSE 0.75 END)
+  FROM x_prq_line l JOIN x_prq r ON r.n = l.n WHERE r.stage IN ('COSTED', 'REVIEW');
+
+INSERT INTO ordering.sku_cost_sheet_change (id, cost_sheet_id, sku, action, changed_by, changed_at, note, created_at)
+SELECT pg_temp.sid('prq:sheet-change:' || l.n || ':' || l.ln), pg_temp.sid('prq:sheet:' || l.n || ':' || l.ln), l.sku,
+       'ENTERED', pg_temp.staff('ketoan'), pg_temp.at(0, '08:30'), 'Giá vốn cơ sở theo báo giá xưởng, gồm in và giao',
+       pg_temp.at(0, '08:30')
+  FROM x_prq_line l JOIN x_prq r ON r.n = l.n WHERE r.stage IN ('COSTED', 'REVIEW');
+
+-- The draft priced below its floor (the customer's usual price, the cost having risen): Sales send it for the Sales
+-- Manager's review (BR-Q11), who has eight hours.
+INSERT INTO ordering.quote (id, quote_number, request_id, customer_id, status, revision, valid_until, terms,
+                            requested_delivery_date, version, created_at, created_by, sales_owner_id,
+                            planned_delivery_batches, delivery_province_code, delivery_province_name,
+                            delivery_address_id, delivery_recipient_name, delivery_phone, delivery_line1,
+                            delivery_ward_code, delivery_ward_name, delivery_country_code, project_id,
+                            pricing_request_id, price_review)
+SELECT r.qid, 'QT-' || pg_temp.ymd(0) || '-' || (7900 + r.n), pg_temp.sid('prq:quote-request:' || r.n), r.customer_id,
+       'DRAFT', 1, pg_temp.at(-14, '17:00'), 'Giá ưu đãi khách mở chi nhánh mới; giá đã gồm in và giao hàng.',
+       p.requested_delivery_date, 1, pg_temp.at(0, '09:30'), pg_temp.staff(r.sales)::text, pg_temp.staff(r.sales),
+       p.batch_count, p.delivery_province_code, p.delivery_province_name, p.delivery_address_id,
+       p.delivery_recipient_name, p.delivery_phone, p.delivery_line1, p.delivery_ward_code, p.delivery_ward_name,
+       p.delivery_country_code, p.project_id, p.id, 'PENDING'
+  FROM x_prq r JOIN ordering.pricing_request p ON p.id = r.rid WHERE r.stage = 'REVIEW';
+
+INSERT INTO ordering.quote_line (id, quote_id, line_no, sku, uom_conversion_id, cartons, units_per_carton, tax_class,
+                                 tax_rate, batch_cartons, pricing_request_line_id)
+SELECT pg_temp.sid('prq:quote-line:' || l.n || ':' || l.ln), r.qid, l.ln, l.sku, l.unit_id, l.cartons, l.upc,
+       'STANDARD', 8, l.batch_cartons, pg_temp.sid('prq:request-line:' || l.n || ':' || l.ln)
+  FROM x_prq_line l JOIN x_prq r ON r.n = l.n WHERE r.stage = 'REVIEW';
+
+INSERT INTO ordering.quote_price_tier (quote_line_id, min_quantity, unit_price, cost_sheet_id, cost_break_cartons,
+                                       unit_cost, min_markup_percent, target_markup_percent, floor_unit_price,
+                                       suggested_unit_price, suggested_price_step, band_layer, price_zone,
+                                       band_snapshot_at)
+SELECT pg_temp.sid('prq:quote-line:' || l.n || ':' || l.ln), l.cartons, l.price, b.cost_sheet_id, 1, b.unit_cost,
+       pp.min_markup_percent, pp.target_markup_percent, ceil(b.unit_cost * (100 + pp.min_markup_percent) / 100),
+       ceil(b.unit_cost * (100 + pp.target_markup_percent) / 100 / pp.suggested_price_step) * pp.suggested_price_step,
+       pp.suggested_price_step, 'DEFAULT',
+       ordering.price_zone_of(l.price, b.unit_cost, ceil(b.unit_cost * (100 + pp.min_markup_percent) / 100),
+                              ceil(b.unit_cost * (100 + pp.target_markup_percent) / 100 / pp.suggested_price_step)
+                                  * pp.suggested_price_step),
+       pg_temp.at(0, '09:30')
+  FROM x_prq_line l JOIN x_prq r ON r.n = l.n
+  JOIN ordering.sku_cost_break b ON b.cost_sheet_id = pg_temp.sid('prq:sheet:' || l.n || ':' || l.ln)
+ CROSS JOIN ordering.pricing_policy pp
+ WHERE r.stage = 'REVIEW';
+
+UPDATE ordering.pricing_request p
+   SET status = 'QUOTED', quoted_at = pg_temp.at(0, '09:30'), version = 3, last_modified_at = pg_temp.at(0, '09:30'),
+       last_modified_by = pg_temp.staff(r.sales)::text
+  FROM x_prq r WHERE p.id = r.rid AND r.stage = 'REVIEW';
+
+INSERT INTO ordering.quote_status_history (id, quote_id, revision, from_status, to_status, changed_at, changed_by)
+SELECT pg_temp.sid('prq:quote-history:' || r.n), r.qid, 1, NULL, 'DRAFT', pg_temp.at(0, '09:30'), pg_temp.staff(r.sales)
+  FROM x_prq r WHERE r.stage = 'REVIEW';
+
+INSERT INTO ordering.quote_price_review (id, quote_id, revision, outcome, submitted_at, submitted_by, due_at,
+                                         below_cost, note_to_sales, version, created_at, created_by)
+SELECT pg_temp.sid('prq:review:' || r.n), r.qid, 1, 'PENDING', pg_temp.at(0, '09:45'), pg_temp.staff(r.sales),
+       now() + interval '8 hours',
+       EXISTS (SELECT 1 FROM ordering.quote_line l JOIN ordering.quote_price_tier t ON t.quote_line_id = l.id
+                WHERE l.quote_id = r.qid AND t.price_zone = 'BELOW_COST'), FALSE, 0, pg_temp.at(0, '09:45'),
+       pg_temp.staff(r.sales)::text
+  FROM x_prq r WHERE r.stage = 'REVIEW';
+
+INSERT INTO ordering.quote_price_review_line (id, review_id, kind, line_no, sku, min_cartons, price, unit_cost,
+                                              floor_price, suggested_price, min_markup_percent, target_markup_percent,
+                                              band_layer, cost_sheet_id, price_zone, created_at, stage)
+SELECT pg_temp.sid('prq:review-line:' || r.n || ':' || l.line_no), pg_temp.sid('prq:review:' || r.n), 'GOODS',
+       l.line_no, l.sku, t.min_quantity, t.unit_price, t.unit_cost, t.floor_unit_price, t.suggested_unit_price,
+       t.min_markup_percent, t.target_markup_percent, t.band_layer, t.cost_sheet_id, t.price_zone,
+       pg_temp.at(0, '09:45'), 'SUBMITTED'
+  FROM x_prq r JOIN ordering.quote_line l ON l.quote_id = r.qid JOIN ordering.quote_price_tier t ON t.quote_line_id = l.id
+ WHERE r.stage = 'REVIEW';
 
 -- (the application commits here: the deferred checks run on what this step leaves)
 SET CONSTRAINTS ALL IMMEDIATE;
