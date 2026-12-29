@@ -288,9 +288,10 @@ public class PricingCostService {
         if (f.requestedDeliveryDate() != null) {
             b.append(t.getString("pricing.facts.date").formatted(DAY.format(f.requestedDeliveryDate()))).append('\n');
         }
-        if (!f.warehouses().isEmpty()) {
+        List<PricingRequestViews.WarehouseRef> printingAll = printingAll(f);
+        if (!printingAll.isEmpty()) {
             b.append(t.getString("pricing.facts.warehouses")).append('\n');
-            for (PricingRequestViews.WarehouseRef w : f.warehouses()) {
+            for (PricingRequestViews.WarehouseRef w : printingAll) {
                 b.append("  - ").append(t.getString("pricing.facts.place").formatted(nz(w.name()), nz(w.address())))
                         .append('\n');
             }
@@ -329,6 +330,15 @@ public class PricingCostService {
                 f.customer(), f.deliveryAddress(), f.batchCount(), f.requestedDeliveryDate(), f.deliveryDates(),
                 f.batches(), f.feasibilityNote(), f.belowMoqNote(), f.warehouses(), f.lines(), f.totals(),
                 b.toString());
+    }
+
+    /**
+     * The warehouses printing every line, as the coordinator's confirmation asks: one warehouse prints and ships the
+     * whole order (ADR-0023), so a carrier asked to price freight from any other would price a trip that never happens.
+     */
+    private static List<PricingRequestViews.WarehouseRef> printingAll(PricingRequestViews.CostingFacts f) {
+        return f.warehouses().stream()
+                .filter(w -> f.lines().stream().allMatch(l -> l.warehouses().contains(w))).toList();
     }
 
     private static String addressLine(PricingRequestViews.DeliveryAddress a) {

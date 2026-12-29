@@ -107,7 +107,8 @@ public final class PricingRequestViews {
     /**
      * {@code warehouses}: every ACTIVE warehouse; {@link FactLine#warehouses}: those of them that print the line's
      * method. Fixed facts, the same for every customer asking the same (owner 20/12): the Accountant estimates freight
-     * from them and decides the base cost; the system chooses none.
+     * from them and decides the base cost; the system chooses none. {@code copyText} goes to a carrier, so it names only
+     * the warehouses printing every line.
      */
     @Schema(name = "PricingCostingFacts")
     public record CostingFacts(UUID pricingRequestId, String requestNumber, String status, long version,
