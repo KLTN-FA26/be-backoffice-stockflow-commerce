@@ -95,9 +95,11 @@ may also be `pp`.
   - `designable`: the variant is `ACTIVE` and an ordinary one of an `APPROVED` or `PUBLISHED` CUSTOMIZABLE product;
     `false` exactly when a submission now would fail with `VARIANT_UNAVAILABLE`;
   - `hasCartonSpec`: as on `/customization`; `false` exactly when a submission now would fail with
-    `CARTON_SPEC_MISSING`.
+    `CARTON_SPEC_MISSING`;
+  - `frozen`: the template came from the design's approval. `false` for a design not approved, and for one approved
+    before templates were frozen, which gets the current template: do not draw its file on that one.
 
-  Both are computed by the very rule the submission's preflight uses, as they are now - also for an approved design,
+  `designable` and `hasCartonSpec` are computed by the very rule the submission's preflight uses, as they are now - also for an approved design,
   whose template is otherwise the one frozen in its snapshot. Gate "Gửi duyệt" on these two, not on whether the
   template is listed in `/customization` (which lists only published products and active templates).
 
@@ -139,7 +141,8 @@ may also be `pp`.
 - **From the project library:** `POST /api/v1/designs/{id}/assets/library` with `{assetId}` copies a project library
   file into the design, checked against this design's template; 415 if the template does not take its type.
 - **Reading:** `GET /api/v1/designs/{id}/assets` lists them (newest first); `GET .../assets/{assetId}/download-url`
-  returns a signed link.
+  returns a signed link. `inLayout`: the image is placed in the design's layout, for an approved design in the one
+  approved.
 - Uploading 120 files an hour per user is allowed; more is 429.
 
 ### Rendered files
@@ -163,6 +166,9 @@ may also be `pp`.
   colours of each element, the proof sign-off box). It is stored and handed over as it is; the server reads nothing
   in it.
 - **Reading:** `GET .../artifacts` lists them, `GET .../artifacts/{artifactId}/download-url` returns a signed link.
+  `outdated`, in the list and only while the design waits for a review (`SALES_REVIEW`, `PENDING_REVIEW`): the
+  submitted file no longer fits the layout, template or print rule, so an approval would answer
+  `DESIGN_FILES_OUTDATED`; absent for any other file.
   Before the link is issued:
   - a file of the **approved** bundle is checked against its checksum: missing or changed is 409 `CONFLICT`;
   - any other file (a draft's) is checked only for being there: missing is 503 `STORAGE_ERROR`.
@@ -252,6 +258,7 @@ a quote asked with a submission is the project's request (BR-25.1). For each des
 | `POST /api/v1/design-project-quote-requests/{id}/closure` | `design-quote-requests:UPDATE` | `{reason}`: close a request without a quote (BR-25.3) |
 | `POST /api/v1/design-project-quote-requests/{id}/quote` | `sales-quotes:CREATE` | Draw the DRAFT quote once every line is approved; the request closes |
 | `GET /api/v1/design-snapshots` | `design-snapshots:READ` | Approved designs and their own SKUs by customer |
+| `GET /api/v1/design-snapshots/{id}/preview` | `design-snapshots:READ` | `?customerId=`: a signed link to the picture the customer confirmed, with `designId`, the design it is of |
 
 **Templates and their `.glb` (`/api/v1/products/{productId}/variants/{variantId}/customization-templates`):**
 
