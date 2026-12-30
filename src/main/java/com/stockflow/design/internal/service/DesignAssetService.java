@@ -19,9 +19,11 @@ import com.stockflow.common.storage.UploadSlotRequest;
 import com.stockflow.design.internal.domain.DesignReadRights;
 import com.stockflow.design.internal.domain.CustomerDesignRules;
 import com.stockflow.design.internal.domain.ImageAnalysis;
+import com.stockflow.design.internal.domain.PlacedImages;
 import com.stockflow.design.internal.entity.DesignAssetJpaEntity;
 import com.stockflow.design.internal.entity.DesignDraftJpaEntity;
 import com.stockflow.design.internal.repository.DesignAssetJpaRepository;
+import com.stockflow.design.internal.repository.DesignDocumentJpaRepository;
 import com.stockflow.design.internal.repository.DesignDraftJpaRepository;
 import com.stockflow.design.internal.repository.DesignProjectAssetJpaRepository;
 import com.stockflow.design.internal.entity.DesignProjectAssetJpaEntity;
@@ -67,6 +69,7 @@ public class DesignAssetService {
 
     private final DesignDraftJpaRepository drafts;
     private final DesignAssetJpaRepository assets;
+    private final DesignDocumentJpaRepository documents;
     private final DesignProjectAssetJpaRepository library;
     private final PrintConfigs printConfigs;
     private final FileTransfers files;
@@ -77,11 +80,12 @@ public class DesignAssetService {
     private final DesignImageAnalysisService imageAnalysis;
 
     public DesignAssetService(DesignDraftJpaRepository drafts, DesignAssetJpaRepository assets,
-                              DesignProjectAssetJpaRepository library, PrintConfigs printConfigs, FileTransfers files,
+                              DesignDocumentJpaRepository documents, DesignProjectAssetJpaRepository library, PrintConfigs printConfigs, FileTransfers files,
                               StagedUploads staged, TransactionOperations tx, EntityManager entityManager,
                               Clock clock, DesignImageAnalysisService imageAnalysis) {
         this.drafts = drafts;
         this.assets = assets;
+        this.documents = documents;
         this.library = library;
         this.printConfigs = printConfigs;
         this.files = files;
@@ -92,9 +96,12 @@ public class DesignAssetService {
         this.imageAnalysis = imageAnalysis;
     }
 
-    /** An image of a design, as the studio reads it: its size in pixels is the server's measurement, upright. */
+    /**
+     * An image of a design, as the studio reads it: its size in pixels is the server's measurement, upright.
+     * {@code inLayout}: whether the design's layout places it, told by {@link #list} only.
+     */
     public record AssetView(UUID assetId, UUID designId, String originalName, String contentType, long sizeBytes,
-                            String checksum, int widthPx, int heightPx, Instant storedAt) {
+                            String checksum, int widthPx, int heightPx, Instant storedAt, Boolean inLayout) {
     }
 
     /**
@@ -206,8 +213,10 @@ public class DesignAssetService {
     @Transactional(readOnly = true)
     public List<AssetView> list(UUID designId, UUID userId, DesignReadRights rights) {
         readable(designId, userId, rights);
+        Set<String> placed = documents.findById(designId).map(layout -> PlacedImages.idsIn(layout.getDocument()))
+                .orElse(Set.of());
         return assets.findByDraftIdOrderByCreatedAtDescIdDesc(designId).stream()
-                .map(DesignAssetService::view).toList();
+                .map(asset -> view(asset, placed.contains(asset.getAssetId().toString()))).toList();
     }
 
     /**
@@ -340,8 +349,12 @@ public class DesignAssetService {
     }
 
     private static AssetView view(DesignAssetJpaEntity asset) {
+        return view(asset, null);
+    }
+
+    private static AssetView view(DesignAssetJpaEntity asset, Boolean inLayout) {
         return new AssetView(asset.getAssetId(), asset.getDraftId(), asset.getOriginalName(), asset.getContentType(),
                 asset.getSizeBytes(), asset.getChecksum(), asset.getWidthPx(), asset.getHeightPx(),
-                asset.getCreatedAt());
+                asset.getCreatedAt(), inLayout);
     }
 }

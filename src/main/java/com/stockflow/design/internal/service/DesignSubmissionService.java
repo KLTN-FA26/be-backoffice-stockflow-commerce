@@ -11,6 +11,7 @@ import com.stockflow.common.storage.FileStorage;
 import com.stockflow.design.api.DesignArtifactRole;
 import com.stockflow.design.internal.domain.CustomerDesignRules;
 import com.stockflow.design.internal.domain.DesignDecisionType;
+import com.stockflow.design.internal.domain.DesignStatus;
 import com.stockflow.design.internal.domain.DesignWorkflow;
 import com.stockflow.design.internal.domain.ImageAnalysis;
 import com.stockflow.design.internal.domain.LayoutPreflight;
@@ -478,6 +479,34 @@ public class DesignSubmissionService {
         }
         outdated.sort(String::compareTo);
         return outdated;
+    }
+
+    /**
+     * The submitted files of a design under review, by id, each with whether it no longer fits its layout, its
+     * template or its print rule ({@link #outdatedFiles}): what Sales' forward and the coordinator's approval refuse,
+     * told to whoever reads the design before they decide. A print method no longer offered outdates them all, since
+     * both steps refuse it too. Empty for a design no review is about. The caller has checked the reader.
+     */
+    @Transactional(readOnly = true)
+    public Map<UUID, Boolean> outdatedAtReview(UUID designId) {
+        DesignDraftJpaEntity draft = drafts.findById(designId)
+                .filter(found -> found.getTemplateId() != null && (found.getStatus() == DesignStatus.SALES_REVIEW
+                        || found.getStatus() == DesignStatus.PENDING_REVIEW))
+                .orElse(null);
+        if (draft == null) {
+            return Map.of();
+        }
+        Map<DesignArtifactRole, DesignArtifactJpaEntity> files = currentFiles(draft);
+        files.keySet().retainAll(SUBMITTED_FILES);
+        String layout = documents.findById(designId).map(DesignDocumentJpaEntity::getChecksum).orElse("");
+        Long printVersion = printConfigs.byId(draft.getTemplateId()).map(PrintConfig::printVersion).orElse(null);
+        String rule = printRules.effective(draft.getTemplateId(), draft.getPrintMethodCode(), draft.getPrintLayout())
+                .map(PrintRules.Rule::fingerprint).orElse(null);
+        Set<String> outdated = printVersion == null || rule == null
+                ? files.keySet().stream().map(Enum::name).collect(Collectors.toSet())
+                : Set.copyOf(outdatedFiles(files, layout, printVersion, rule));
+        return files.entrySet().stream().collect(Collectors.toMap(file -> file.getValue().getId(),
+                file -> outdated.contains(file.getKey().name())));
     }
 
     /** The design's current file of each role, its own. */

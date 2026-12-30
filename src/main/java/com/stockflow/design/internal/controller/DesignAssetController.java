@@ -151,7 +151,8 @@ class DesignAssetController {
 
     private static DesignAssetResponse toResponse(DesignAssetService.AssetView view) {
         return new DesignAssetResponse(view.assetId(), view.designId(), view.originalName(), view.contentType(),
-                view.sizeBytes(), view.checksum(), view.widthPx(), view.heightPx(), view.storedAt());
+                view.sizeBytes(), view.checksum(), view.widthPx(), view.heightPx(), view.storedAt(),
+                view.inLayout());
     }
 
     private static UUID actor(CurrentUser user) {

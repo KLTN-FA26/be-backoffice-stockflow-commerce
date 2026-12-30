@@ -34,7 +34,8 @@ class DesignArtifactHttpTest {
         var users = mock(CurrentUserProvider.class);
         when(users.current()).thenReturn(Optional.empty());
         var messages = new StaticMessageSource();
-        var mvc = MockMvcBuilders.standaloneSetup(new DesignController(artifacts, new DesignArtifactWebMapper(),
+        var mvc = MockMvcBuilders.standaloneSetup(new DesignController(artifacts,
+                mock(com.stockflow.design.internal.service.DesignSubmissionService.class), new DesignArtifactWebMapper(),
                 new DesignReaders(org.mockito.Mockito.mock(com.stockflow.customer.api.SalesReach.class))))
                 .setCustomArgumentResolvers(new AuthenticatedUserArgumentResolver(users))
                 .setControllerAdvice(new GlobalExceptionHandler(new Messages(messages), messages)).build();
@@ -50,7 +51,8 @@ class DesignArtifactHttpTest {
         when(users.current()).thenReturn(Optional.of(new CurrentUser(UUID.randomUUID(), "owner",
                 Set.of(), Set.of(), DataScope.OWN, Set.of())));
         var messages = new StaticMessageSource();
-        var mvc = MockMvcBuilders.standaloneSetup(new DesignController(artifacts, new DesignArtifactWebMapper(),
+        var mvc = MockMvcBuilders.standaloneSetup(new DesignController(artifacts,
+                mock(com.stockflow.design.internal.service.DesignSubmissionService.class), new DesignArtifactWebMapper(),
                 new DesignReaders(org.mockito.Mockito.mock(com.stockflow.customer.api.SalesReach.class))))
                 .setCustomArgumentResolvers(new AuthenticatedUserArgumentResolver(users))
                 .setControllerAdvice(new GlobalExceptionHandler(new Messages(messages), messages)).build();
