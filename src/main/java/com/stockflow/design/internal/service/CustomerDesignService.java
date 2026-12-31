@@ -312,6 +312,9 @@ public class CustomerDesignService {
      * <p>Either way with {@code designable} and {@code hasCartonSpec} as they are now ({@link TemplateAvailability}, the
      * submission's own rule), never frozen: they answer "would a submission be refused for the variant", which the
      * studio asks before it offers "Gửi duyệt" (FE request 2026-11-18 BE-11).</p>
+     *
+     * <p>{@code frozen} tells the two apart: a design approved before snapshots kept their template answers the
+     * template as it is now with {@code frozen: false}.</p>
      */
     @Transactional(readOnly = true)
     public String template(UUID id, UUID actor, DesignReadRights rights) {
@@ -326,12 +329,12 @@ public class CustomerDesignService {
             var frozen = snapshots.findByDraftId(id).map(snapshot -> snapshot.getTemplate());
             if (frozen.isPresent() && frozen.get() != null) {
                 return TemplateShapes.withAvailability(TemplateShapes.forReader(frozen.get(), this::modelLink),
-                        available);
+                        available, true);
             }
         }
         return TemplateShapes.withAvailability(TemplateShapes.forReader(TemplateShapes.json(printConfigs
                 .byId(draft.getTemplateId()).orElseThrow(() -> new BusinessException(ErrorCode.PRINT_CONFIG_NOT_FOUND))),
-                this::modelLink), available);
+                this::modelLink), available, false);
     }
 
     /**

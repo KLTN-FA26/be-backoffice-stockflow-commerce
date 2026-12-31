@@ -285,11 +285,24 @@ class DesignReviewIntegrationTest {
         mvc.perform(get(base)).andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("PENDING_REVIEW"));
         mvc.perform(get(base + "/document")).andExpect(status().isOk());
         mvc.perform(get(base + "/template")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.code").value("CUP12-BODY"));
+                .andExpect(jsonPath("$.data.code").value("CUP12-BODY"))
+                .andExpect(jsonPath("$.data.frozen").value(false));
+        // The layout places the logo; a second upload the customer never used says so (12 §3).
+        tx.executeWithoutResult(s -> jdbc.update("INSERT INTO design.design_asset (id, draft_id, storage_key, "
+                + "original_name, content_type, size_bytes, checksum, width_px, height_px, created_at, created_by) "
+                + "SELECT gen_random_uuid(), draft_id, storage_key || '-unused', 'unused.png', "
+                + "content_type, size_bytes, checksum, width_px, height_px, created_at - interval '1 minute', created_by "
+                + "FROM design.design_asset WHERE draft_id = ?::uuid", design));
         mvc.perform(get(base + "/assets")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data[0].assetId").value(logo));
+                .andExpect(jsonPath("$.data[0].assetId").value(logo))
+                .andExpect(jsonPath("$.data[0].inLayout").value(true))
+                .andExpect(jsonPath("$.data[1].originalName").value("unused.png"))
+                .andExpect(jsonPath("$.data[1].inLayout").value(false));
         String artifact = data(mvc.perform(get(base + "/artifacts")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.length()").value(3))).get(0).get("artifactId").asText();
+                .andExpect(jsonPath("$.data.length()").value(3))
+                .andExpect(jsonPath("$.data[*].outdated").value(org.hamcrest.Matchers.everyItem(
+                        org.hamcrest.Matchers.is(false)))))
+                .get(0).get("artifactId").asText();
         // "Xem" opens the file in a tab: a link of its own, given to whoever may read the design.
         doReturn(new DownloadLink("https://storage.example/inline", java.time.Instant.now().plusSeconds(300)))
                 .when(files).viewLink(anyString());
@@ -360,6 +373,12 @@ class DesignReviewIntegrationTest {
         decide(version(), true, "In đúng màu Pantone 186C")
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("APPROVED"));
+
+        // Decided: no review is about the files any more, and the layout still names the images it placed.
+        mvc.perform(get("/api/v1/designs/" + design + "/artifacts")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[*].outdated").isEmpty());
+        mvc.perform(get("/api/v1/designs/" + design + "/assets"))
+                .andExpect(jsonPath("$.data[0].inLayout").value(true));
 
         as(owner, false);
         JsonNode snapshot = data(mvc.perform(get("/api/v1/designs/" + design + "/snapshot")).andExpect(status().isOk()));
@@ -446,7 +465,24 @@ class DesignReviewIntegrationTest {
         // The approved design reopens on the template as approved, whatever happens to the template since.
         tx.executeWithoutResult(s -> jdbc.update("UPDATE product.customization_templates SET name = 'Đổi tên' "
                 + "WHERE id = ?::uuid", templateId));
-        mvc.perform(get("/api/v1/designs/" + design + "/template")).andExpect(jsonPath("$.data.name").value("Ly 12oz"));
+        mvc.perform(get("/api/v1/designs/" + design + "/template")).andExpect(jsonPath("$.data.name").value("Ly 12oz"))
+                .andExpect(jsonPath("$.data.frozen").value(true));
+
+        // The snapshot's picture names the design it was approved from: the customer SKU page reads its 2D and 3D there.
+        doReturn(new DownloadLink("https://storage.example/inline", java.time.Instant.now().plusSeconds(300)))
+                .when(files).viewLink(anyString());
+        mvc.perform(get("/api/v1/design-snapshots/" + snapshotId + "/preview").param("customerId", customerId.toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.designId").value(design));
+
+        // A design approved before snapshots kept their template is read on today's, and says so.
+        tx.executeWithoutResult(s -> {
+            jdbc.execute("SET LOCAL session_replication_role = replica");   // a snapshot never changes
+            jdbc.update("UPDATE design.design_snapshot SET document = NULL, document_checksum = NULL, assets = NULL, "
+                    + "template = NULL WHERE id = ?", snapshotId);
+        });
+        mvc.perform(get("/api/v1/designs/" + design + "/template")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.name").value("Đổi tên"))
+                .andExpect(jsonPath("$.data.frozen").value(false));
     }
 
     @Test
@@ -534,6 +570,7 @@ class DesignReviewIntegrationTest {
         tx.executeWithoutResult(s -> jdbc.update("UPDATE product.customization_templates SET print_version = "
                 + "print_version + 1 WHERE id = ?::uuid", templateId));
         as(coordinator, true);
+        filesSay(true);
 
         mvc.perform(post("/api/v1/designs/" + design + "/reviews").header("Accept-Language", "vi")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -1087,6 +1124,17 @@ class DesignReviewIntegrationTest {
                 .andExpect(jsonPath("$.data.outcomes[0].outcome").value("NOT_FORWARDED"))
                 .andExpect(jsonPath("$.data.outcomes[0].errorCode").value("DESIGN_FILES_OUTDATED"));
         mvc.perform(get("/api/v1/designs/" + design)).andExpect(jsonPath("$.data.status").value("SALES_REVIEW"));
+        // The customer reads the same word on their own files.
+        as(owner, false);
+        filesSay(true);
+    }
+
+    /** Every submitted file the list tells about says whether an approval would refuse it as outdated. */
+    private void filesSay(boolean outdated) throws Exception {
+        JsonNode files = data(mvc.perform(get("/api/v1/designs/" + design + "/artifacts")).andExpect(status().isOk()));
+        assertThat(java.util.stream.StreamSupport.stream(files.spliterator(), false)
+                .filter(file -> file.has("outdated")).map(file -> file.get("outdated").asBoolean()))
+                .hasSize(3).containsOnly(outdated);
     }
 
     @Test

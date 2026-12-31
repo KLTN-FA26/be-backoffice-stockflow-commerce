@@ -18,6 +18,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import com.stockflow.design.internal.controller.dto.ArtifactDownloadResponse;
 import com.stockflow.design.internal.controller.dto.DesignArtifactResponse;
 import com.stockflow.design.internal.service.DesignArtifactService;
+import com.stockflow.design.internal.service.DesignSubmissionService;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -46,12 +47,15 @@ import com.stockflow.design.api.DesignArtifactRole;
         Action.APPROVE})
 class DesignController {
     private final DesignArtifactService artifacts;
+    private final DesignSubmissionService submissions;
     private final DesignArtifactWebMapper mapper;
 
     private final DesignReaders readers;
 
-    DesignController(DesignArtifactService artifacts, DesignArtifactWebMapper mapper, DesignReaders readers) {
+    DesignController(DesignArtifactService artifacts, DesignSubmissionService submissions,
+                     DesignArtifactWebMapper mapper, DesignReaders readers) {
         this.artifacts = artifacts;
+        this.submissions = submissions;
         this.mapper = mapper;
         this.readers = readers;
     }
@@ -102,8 +106,9 @@ class DesignController {
     @RequiresPermission(resource = DesignResources.DESIGNS, action = Action.READ)
     public ApiResponse<List<DesignArtifactResponse>> list(@PathVariable UUID designId,
                                                          @AuthenticatedUser CurrentUser user) {
-        return ApiResponse.ok(artifacts.list(designId, user == null ? null : user.userId(),
-                readers.of(user)).stream().map(mapper::toResponse).toList());
+        var files = artifacts.list(designId, user == null ? null : user.userId(), readers.of(user));
+        var outdated = submissions.outdatedAtReview(designId);
+        return ApiResponse.ok(files.stream().map(file -> mapper.toResponse(file, outdated.get(file.id()))).toList());
     }
 
     @GetMapping("/{artifactId}/preflight")

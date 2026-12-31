@@ -60,6 +60,7 @@ class DesignAssetServiceTest {
     private final Clock clock = Clock.fixed(Instant.parse("2026-11-08T03:00:00Z"), ZoneOffset.UTC);
     private final DesignImageAnalysisService imageAnalysis = mock(DesignImageAnalysisService.class);
     private final DesignAssetService service = new DesignAssetService(drafts, assets,
+            mock(com.stockflow.design.internal.repository.DesignDocumentJpaRepository.class),
             mock(com.stockflow.design.internal.repository.DesignProjectAssetJpaRepository.class), printConfigs, files,
             staged, TransactionOperations.withoutTransaction(), mock(EntityManager.class), clock, imageAnalysis);
 

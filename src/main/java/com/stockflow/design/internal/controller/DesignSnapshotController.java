@@ -71,7 +71,7 @@ class DesignSnapshotController {
         var p = snapshots.preview(user, snapshotId, customerId);
         // The body carries a bearer URL: never kept by a shared cache or the browser's.
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.ok(new SnapshotPreviewResponse(
-                p.snapshotId(), p.artifactId(), p.originalName(), p.contentType(), p.sizeBytes(), p.checksum(), p.url(),
-                p.expiresAt())));
+                p.snapshotId(), p.designId(), p.artifactId(), p.originalName(), p.contentType(), p.sizeBytes(), p.checksum(),
+                p.url(), p.expiresAt())));
     }
 }

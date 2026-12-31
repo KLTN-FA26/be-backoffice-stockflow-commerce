@@ -97,16 +97,19 @@ final class TemplateShapes {
     /**
      * {@code read} - what {@link #forReader} answered - with {@code designable} and {@code hasCartonSpec} added. Added
      * on the way out, never by {@link #json}: they describe the variant now, so a snapshot freezing them would answer a
-     * question about the past.
+     * question about the past. {@code frozen} says whether {@code read} is the template as approved: an approved design
+     * whose snapshot kept none is read on the template as it is now, which must not be shown as what was approved
+     * (kltn-docs 12 §4.4 step 13).
      */
     @SuppressWarnings("unchecked")
-    static String withAvailability(String read, TemplateAvailability.Availability available) {
+    static String withAvailability(String read, TemplateAvailability.Availability available, boolean frozen) {
         if (!(CanonicalJson.parse(read) instanceof Map<?, ?> parsed)) {
             return read;
         }
         Map<String, Object> shape = new LinkedHashMap<>((Map<String, Object>) parsed);
         shape.put("designable", available.designable());
         shape.put("hasCartonSpec", available.hasCartonSpec());
+        shape.put("frozen", frozen);
         return CanonicalJson.canonical(shape);
     }
 

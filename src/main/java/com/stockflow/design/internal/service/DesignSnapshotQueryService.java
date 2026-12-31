@@ -66,8 +66,8 @@ public class DesignSnapshotQueryService {
     }
 
     /** A short-lived link to the snapshot's CUSTOMER_PREVIEW, verified against the snapshot's checksum first. */
-    public record Preview(UUID snapshotId, UUID artifactId, String originalName, String contentType, long sizeBytes,
-                          String checksum, String url, Instant expiresAt) {
+    public record Preview(UUID snapshotId, UUID designId, UUID artifactId, String originalName, String contentType,
+                          long sizeBytes, String checksum, String url, Instant expiresAt) {
     }
 
     /**
@@ -112,7 +112,7 @@ public class DesignSnapshotQueryService {
         }
         FulfillmentArtifact file = designs.fulfillmentDownload(snapshot.getId(), snapshot.getChecksum(),
                 DesignArtifactRole.CUSTOMER_PREVIEW);
-        return new Preview(snapshot.getId(), file.artifactId(), file.originalName(), file.contentType(),
+        return new Preview(snapshot.getId(), draft.getId(), file.artifactId(), file.originalName(), file.contentType(),
                 file.sizeBytes(), file.checksum(), file.url(), file.expiresAt());
     }
 

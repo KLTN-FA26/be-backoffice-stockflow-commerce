@@ -26,6 +26,7 @@ import com.stockflow.design.internal.domain.DesignSnapshotSourceFile;
 import com.stockflow.design.internal.domain.DesignStatus;
 import com.stockflow.design.internal.domain.DesignWorkflow;
 import com.stockflow.design.internal.domain.LayoutPreflight;
+import com.stockflow.design.internal.domain.PlacedImages;
 import com.stockflow.design.internal.domain.PrintArtwork;
 import com.stockflow.design.internal.entity.DesignArtifactJpaEntity;
 import com.stockflow.design.internal.entity.DesignDecisionJpaEntity;
@@ -57,7 +58,6 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -513,19 +513,7 @@ public class DesignReviewService {
 
     /** The images the approved layout places, as the snapshot keeps them. */
     private List<DesignSnapshotAsset> placedImages(UUID designId, String layout) {
-        Set<String> named = new HashSet<>();
-        if (CanonicalJson.parse(layout) instanceof Map<?, ?> root && root.get("surfaces") instanceof Map<?, ?> surfaces) {
-            for (Object surface : surfaces.values()) {
-                if (surface instanceof Map<?, ?> content && content.get("elements") instanceof List<?> elements) {
-                    for (Object element : elements) {
-                        if (element instanceof Map<?, ?> map && "image".equals(map.get("type"))
-                                && map.get("assetId") instanceof String assetId) {
-                            named.add(assetId);
-                        }
-                    }
-                }
-            }
-        }
+        Set<String> named = PlacedImages.idsIn(layout);
         return assets.findByDraftIdOrderByCreatedAtDescIdDesc(designId).stream()
                 .filter(asset -> named.contains(asset.getAssetId().toString()))
                 .map(asset -> new DesignSnapshotAsset(asset.getAssetId(), asset.getStorageKey(), asset.getOriginalName(),
