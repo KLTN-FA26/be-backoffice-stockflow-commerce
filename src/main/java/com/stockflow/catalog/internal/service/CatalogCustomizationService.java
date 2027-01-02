@@ -82,6 +82,25 @@ public class CatalogCustomizationService {
         return customizationOf(productId, sku, title);
     }
 
+    /**
+     * The print options of one variant, for its page as a guest reads it: the customization without the template and
+     * without the link to its {@code .glb}, which only a signed-in user gets. Empty when nothing can be printed on it.
+     */
+    @Transactional(readOnly = true)
+    public List<PrintOption> variantPrintOptions(UUID productId, String sku) {
+        var product = products.read(productId);
+        // The projection may lag a variant taken off the storefront by an event (13 BR-19).
+        if (product.status() != ProductStatus.PUBLISHED
+                || product.skus().stream().noneMatch(marked -> marked.sku().equals(sku))) {
+            throw new BusinessException(ErrorCode.NOT_FOUND);
+        }
+        if (product.kind() != ProductKind.CUSTOMIZABLE) {
+            return List.of();
+        }
+        return printConfigs.activeOfProduct(productId).stream().filter(config -> config.sku().equals(sku))
+                .flatMap(config -> printMethods.optionsOf(config.templateId()).stream()).toList();
+    }
+
     /** {@code onlySku} null: every marked variant's templates (the product page); else that variant's alone. */
     private Customization customizationOf(UUID productId, String onlySku, String title) {
         var product = products.read(productId);

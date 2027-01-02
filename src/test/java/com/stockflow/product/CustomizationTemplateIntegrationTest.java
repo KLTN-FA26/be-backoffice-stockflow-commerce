@@ -322,6 +322,15 @@ class CustomizationTemplateIntegrationTest {
                 .containsExactly("TOP", "FRONT", "BACK", "LEFT", "RIGHT", "BOTTOM");
         assertThat(template.get("model").size()).isEqualTo(5);
         assertThat(offered(template.get("printOptions"))).containsExactlyInAnyOrderElementsOf(BOX_OFFERS);
+        // A guest's page reads the same options, without the template or the rule behind them.
+        JsonNode guest = data(mvc.perform(get("/api/v1/catalog/variants/" + slug + "/print-options"))
+                .andExpect(status().isOk()));
+        assertThat(offered(guest)).containsExactlyInAnyOrderElementsOf(BOX_OFFERS);
+        assertThat(guest).allSatisfy(option -> {
+            assertThat(option.get("maxColours").asInt()).isPositive();
+            assertThat(option.has("templateId")).isFalse();
+            assertThat(option.has("fingerprint")).isFalse();
+        });
         assertThat(template.get("printOptions")).allSatisfy(option -> {
             assertThat(option.get("productTypeCode").asText()).isEqualTo("BOX_KRAFT_WHITE");
             assertThat(option.has("frameWidthMm")).isFalse();

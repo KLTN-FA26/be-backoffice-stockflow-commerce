@@ -169,6 +169,12 @@ public class CatalogVariantService {
         return customizations.variantCustomization(entry.productId(), entry.sku(), entry.title());
     }
 
+    /** How the variant may be printed; empty when it offers nothing to choose. */
+    public List<com.stockflow.product.api.PrintOption> printOptions(String slug) {
+        Entry entry = visible(slug);
+        return customizations.variantPrintOptions(entry.productId(), entry.sku());
+    }
+
     /** A group of the "new design" chooser: a product and its variants a design may start on. */
     public record DesignableProduct(UUID productId, String productName, String imageUrl,
                                     List<DesignableVariant> variants) {}

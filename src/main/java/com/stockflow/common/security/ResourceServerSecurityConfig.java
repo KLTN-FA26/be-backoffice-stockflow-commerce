@@ -218,6 +218,12 @@ public class ResourceServerSecurityConfig {
                         // account) and the active print methods' public facts (nothing about cost). Read only,
                         // rate-limited per address, cacheable.
                         .requestMatchers(HttpMethod.GET, "/api/v1/public/seller", "/api/v1/public/print-facts").permitAll()
+                        // The storefront's variant pages (owner decision 2027-01-02): a guest browses what is published,
+                        // no price and no stock. Not /customization, which links to the template's 3D file, and named
+                        // one by one so that a path added under /variants later stays closed.
+                        .requestMatchers(HttpMethod.GET, "/api/v1/catalog/variants", "/api/v1/catalog/variants/*",
+                                "/api/v1/catalog/variants/*/gallery", "/api/v1/catalog/variants/*/alternatives",
+                                "/api/v1/catalog/variants/*/print-options").permitAll()
                         // The mail provider's delivery reports (SCRUM-352): it cannot hold a token, so its Svix
                         // signature is the credential, checked by the endpoint. POST only.
                         .requestMatchers(HttpMethod.POST, "/api/v1/notifications/webhooks/resend").permitAll()

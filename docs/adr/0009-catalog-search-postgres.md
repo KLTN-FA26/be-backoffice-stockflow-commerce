@@ -4,7 +4,7 @@ Status: accepted (2026-10-13, plan decision §6 #9). SCRUM-170, 181, 182; docs 1
 
 ## Context
 
-The B2B portal needs a search box on the catalogue (docs 13 §4.2: signed-in customers only, published
+The B2B portal needs a search box on the catalogue (docs 13 §4.2: signed-in customers only - guests too since 2027-01-02 -, published
 products only, sort by newest / popular / price). SCRUM-170 was written for Elasticsearch, which the
 code never used: it appears only in the development `docker-compose.yml`, and the production compose
 already drops it. The catalogue is a wholesale range of cups and packaging: hundreds of products, not

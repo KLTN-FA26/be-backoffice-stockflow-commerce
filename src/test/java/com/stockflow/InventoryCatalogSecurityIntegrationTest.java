@@ -138,8 +138,17 @@ values (?,?,'Table','DRAFT')
     }
 
     @Test
-    void anonymousCannotReadB2bCatalogOrManageProducts() throws Exception {
-        mvc.perform(get("/api/v1/catalog/variants")).andExpect(status().isUnauthorized());
+    void anonymousBrowsesTheStorefrontButNotStockTheStudioOrProductManagement() throws Exception {
+        mvc.perform(get("/api/v1/catalog/variants")).andExpect(status().isOk());
+        // Past the filter chain: the slug is what is not found.
+        for (String page : List.of("", "/gallery", "/print-options")) {
+            mvc.perform(get("/api/v1/catalog/variants/no-such-variant" + page)).andExpect(status().isNotFound());
+        }
+        mvc.perform(get("/api/v1/catalog/variants/no-such-variant/alternatives")).andExpect(status().isOk());
+        for (String closed : List.of("/variants/no-such-variant/customization", "/designable-products",
+                "/products/availability?sku=X", "/standard-prices")) {
+            mvc.perform(get("/api/v1/catalog" + closed)).andExpect(status().isUnauthorized());
+        }
         mvc.perform(get("/api/v1/products/" + UUID.randomUUID() + "/variants/" + UUID.randomUUID() + "/ecommerce"))
                 .andExpect(status().isUnauthorized());
     }
