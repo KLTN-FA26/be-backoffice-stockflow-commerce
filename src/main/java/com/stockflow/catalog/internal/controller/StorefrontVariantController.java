@@ -5,9 +5,11 @@ import com.stockflow.catalog.internal.controller.dto.CatalogGalleryResponse;
 import com.stockflow.catalog.internal.controller.dto.CatalogFacts;
 import com.stockflow.catalog.internal.controller.dto.CatalogVariantCardResponse;
 import com.stockflow.catalog.internal.controller.dto.CatalogVariantResponse;
+import com.stockflow.catalog.internal.controller.dto.VariantPrintOptionResponse;
 import com.stockflow.catalog.internal.service.CatalogVariantService;
 import com.stockflow.common.api.ApiResponse;
 import com.stockflow.common.api.PageResponse;
+import com.stockflow.common.ratelimit.RateLimit;
 import com.stockflow.product.api.StorefrontProduct;
 import io.swagger.v3.oas.annotations.Operation;
 import org.springframework.http.CacheControl;
@@ -22,11 +24,20 @@ import java.util.List;
 
 /**
  * The storefront by variant (kltn-docs 13 chốt lại 2026-12-02, BR-19): each card and page is one variant marked for
- * the storefront. Signed-in customers and staff. No-store: what is on the storefront follows publication live.
+ * the storefront. No-store: what is on the storefront follows publication live.
+ *
+ * <p>Guests read the pages too (owner decision 2027-01-02; {@code permitAll} for GET in the security configuration):
+ * no price, no stock and no customer's own SKU is on them. Only {@code customization} needs a sign-in, because it links
+ * to the template's 3D file; a guest reads {@code print-options} instead. The open endpoints are rate-limited with
+ * {@code Key.USER}, which is the address for a guest and the account once signed in, so that colleagues behind one
+ * office address do not share a guest's budget.</p>
  */
 @RestController
 @RequestMapping("/api/v1/catalog/variants")
 class StorefrontVariantController {
+
+    /** Per endpoint and minute: each call reaches the database. */
+    private static final int GUEST_LIMIT = 120;
 
     private final CatalogVariantService variants;
     private final CatalogCommerceWebMapper mapper;
@@ -42,6 +53,7 @@ class StorefrontVariantController {
     @GetMapping
     @Operation(summary = "List or search the variants on the storefront",
             description = "sort: relevance (default with q), newest (default without) or title.")
+    @RateLimit(limit = GUEST_LIMIT, perSeconds = 60, key = RateLimit.Key.USER)
     public ResponseEntity<ApiResponse<PageResponse<CatalogVariantCardResponse>>> list(
             @RequestParam(required = false) String q,
             @RequestParam(required = false) String sort,
@@ -53,6 +65,7 @@ class StorefrontVariantController {
 
     @GetMapping("/{slug}")
     @Operation(summary = "A variant's page: the variant, its product's facts and its siblings on the storefront")
+    @RateLimit(limit = GUEST_LIMIT, perSeconds = 60, key = RateLimit.Key.USER)
     public ResponseEntity<ApiResponse<CatalogVariantResponse>> detail(@PathVariable String slug) {
         var v = variants.detail(slug);
         var page = v.page();
@@ -72,15 +85,26 @@ class StorefrontVariantController {
     @GetMapping("/{slug}/alternatives")
     @Operation(summary = "The other variants of a slug's product on the storefront, for its \"no longer available\" "
             + "page (13 Q8); empty for an unknown slug or a product off the storefront, never 404")
+    @RateLimit(limit = GUEST_LIMIT, perSeconds = 60, key = RateLimit.Key.USER)
     public ResponseEntity<ApiResponse<List<CatalogVariantCardResponse>>> alternatives(@PathVariable String slug) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.ok(
                 variants.alternatives(slug).stream().map(StorefrontVariantController::card).toList()));
     }
 
     @GetMapping("/{slug}/gallery")
+    @RateLimit(limit = GUEST_LIMIT, perSeconds = 60, key = RateLimit.Key.USER)
     public ResponseEntity<ApiResponse<CatalogGalleryResponse>> gallery(@PathVariable String slug) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .body(ApiResponse.ok(mapper.toGalleryResponse(variants.gallery(slug))));
+    }
+
+    @GetMapping("/{slug}/print-options")
+    @Operation(summary = "How the variant may be printed: method, layout, colours, minimum order, lead time; empty when "
+            + "it offers nothing to choose")
+    @RateLimit(limit = GUEST_LIMIT, perSeconds = 60, key = RateLimit.Key.USER)
+    public ResponseEntity<ApiResponse<List<VariantPrintOptionResponse>>> printOptions(@PathVariable String slug) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.ok(
+                variants.printOptions(slug).stream().map(VariantPrintOptionResponse::of).toList()));
     }
 
     @GetMapping("/{slug}/customization")

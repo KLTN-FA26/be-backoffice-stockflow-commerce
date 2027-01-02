@@ -429,9 +429,9 @@ class CatalogSearchIntegrationTest {
     // ---- who may call it ------------------------------------------------------------------
 
     @Test
-    void anonymousCallersGetNothing() throws Exception {
-        mvc.perform(get(LIST)).andExpect(status().isUnauthorized());
-        mvc.perform(get(LIST).param("q", "ly nhua")).andExpect(status().isUnauthorized());
+    void guestsMaySearch() throws Exception {
+        mvc.perform(get(LIST)).andExpect(status().isOk());
+        mvc.perform(get(LIST).param("q", "ly nhua")).andExpect(status().isOk());
     }
 
     @Test
@@ -578,12 +578,12 @@ class CatalogSearchIntegrationTest {
     }
 
     @Test
-    void staffReadTheSameFieldsAndAnonymousIsRefused() throws Exception {
+    void staffAndGuestsReadTheSameFields() throws Exception {
         String m = marker();
         UUID id = publish("Đĩa " + m, null, sku(m, 1));
         var card = row(body(asStaff(LIST, "q", m).andExpect(status().isOk())), id);
         assertThat(card.get("primaryImageUrl").asText()).isEqualTo("https://example.test/search.jpg");
-        http().anonymous(get(LIST)).andExpect(status().isUnauthorized());
+        assertThat(row(body(http().anonymous(get(LIST).param("q", m)).andExpect(status().isOk())), id)).isEqualTo(card);
     }
 
     // ---- logging --------------------------------------------------------------------------

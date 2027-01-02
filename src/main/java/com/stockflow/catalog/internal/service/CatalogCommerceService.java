@@ -15,7 +15,7 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * A product's storefront listing: its SEO content, publication and the pages a signed-in customer reads.
+ * A product's storefront listing: its SEO content, publication and the pages customers and guests read.
  *
  * <p>Nothing here carries a price or a stock figure (kltn-docs 13 BR-04, BR-11): a variant (quy cách) is only looked at
  * and designed on, and a variant's standard price is staff-only ({@link StandardPriceService}). A

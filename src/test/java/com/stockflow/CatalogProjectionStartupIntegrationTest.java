@@ -96,7 +96,8 @@ class CatalogProjectionStartupIntegrationTest {
         // No manual project/publish call before these assertions: ApplicationReadyEvent did the backfill.
         String auth = authorization();
         // The storefront shows the marked variants (kltn-docs 13 chốt lại 2026-12-02): the cup's blank and the box's two.
-        mvc.perform(get("/api/v1/catalog/variants")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/v1/catalog/variants"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalElements").value(3));
         mvc.perform(get("/api/v1/catalog/variants").header("Authorization", auth))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalElements").value(3))
                 .andExpect(jsonPath("$.data.items.length()").value(3));

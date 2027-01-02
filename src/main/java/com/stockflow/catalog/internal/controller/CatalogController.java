@@ -25,7 +25,7 @@ import java.util.List;
  * Catalog reads for signed-in, active portal customers (SCRUM-429).
  *
  * <p>Not under {@code /api/v1/public/**}. Since 2026-10-06 the business sells only to wholesale
- * customers it has onboarded, so there is no anonymous shopper to serve, and stock levels are
+ * customers it has onboarded: a guest may browse the variant pages, but not stock levels, which are
  * commercially sensitive — a competitor polling an open endpoint could read a customer's run
  * rate off them. Both the authenticated subject and its customer profile are checked.</p>
  *
